@@ -708,3 +708,63 @@ def test_a_reconnect_attempt_does_not_log_above_debug(tmp_path, monkeypatch, cap
     assert chatter, "walked nothing: the attempt lines were not emitted at all"
     loud = [r.getMessage() for r in chatter if r.levelno > logging.DEBUG]
     assert not loud, f"per-attempt lines above DEBUG: {loud}"
+
+
+def test_a_repeated_refusal_is_logged_once_not_every_retry(
+        tmp_path, monkeypatch, caplog):
+    """A stale token is not fixed by waiting, so the extension's backoff
+    delivers the same refusal again and again. One WARNING says it; the rest
+    are the same event and must not fill the log."""
+    import logging
+
+    from tests.fakes.api_client import ApiTestClient
+    from assistant.io.api import extension_ws as ews
+
+    ews._reset_refusal_log()
+    monkeypatch.setattr(ews, "read_token", lambda *a, **k: GOOD_TOKEN)
+    app = _app_with(tmp_path, GOOD_DIGEST, {8790: "extension"})
+    client = ApiTestClient(app, base_url="http://127.0.0.1:8790")
+
+    with caplog.at_level(logging.DEBUG):
+        for _ in range(5):
+            with client.websocket_connect(
+                "/drover", headers={"origin": GOOD_ORIGIN}
+            ) as sock:
+                sock.send_text(json.dumps(hello(token="not-the-token")))
+                assert json.loads(sock.receive_text())["type"] == proto.Frame.REJECT
+
+    refused = [r for r in caplog.records if "refused" in r.getMessage()
+               and "[DROVER]" in r.getMessage()]
+    assert len(refused) == 5, "walked nothing: the refusals were not logged"
+    loud = [r for r in refused if r.levelno >= logging.WARNING]
+    assert len(loud) == 1, f"{len(loud)} identical refusals logged at WARNING"
+    ews._reset_refusal_log()
+
+
+def test_a_different_refusal_is_not_swallowed_by_the_first(tmp_path, monkeypatch,
+                                                            caplog):
+    """The throttle is keyed on the reason. A new failure after a stale-token
+    one is news, and silencing it would hide the second problem behind the
+    first."""
+    import logging
+
+    from tests.fakes.api_client import ApiTestClient
+    from assistant.io.api import extension_ws as ews
+
+    ews._reset_refusal_log()
+    monkeypatch.setattr(ews, "read_token", lambda *a, **k: GOOD_TOKEN)
+    app = _app_with(tmp_path, GOOD_DIGEST, {8790: "extension"})
+    client = ApiTestClient(app, base_url="http://127.0.0.1:8790")
+
+    with caplog.at_level(logging.DEBUG):
+        for bad in (hello(token="nope"), hello(protocolVersion=99)):
+            with client.websocket_connect(
+                "/drover", headers={"origin": GOOD_ORIGIN}
+            ) as sock:
+                sock.send_text(json.dumps(bad))
+                sock.receive_text()
+
+    loud = [r for r in caplog.records if r.levelno >= logging.WARNING
+            and "refused" in r.getMessage()]
+    assert len(loud) == 2
+    ews._reset_refusal_log()

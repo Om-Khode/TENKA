@@ -91,6 +91,42 @@ def mint_token(home: Path | None = None) -> str:
     return token
 
 
+# ─── Refusal logging ─────────────────────────────────────────────────────────
+#
+# The extension reconnects on a backoff for as long as it is refused. A stale
+# token is not something waiting fixes, so the same refusal arrived five times a
+# minute and filled the log with one sentence until someone restarted a browser.
+# The first occurrence is the event; the rest are the same event again, so they
+# go to DEBUG with a count, and a line at WARNING resurfaces every interval so a
+# refusal that is still happening is never wholly silent.
+
+_REFUSAL_LOG_INTERVAL_S = 600.0
+_refusals: dict[tuple, tuple[float, int]] = {}
+
+
+def note_refusal(key: tuple, *, now: float | None = None) -> tuple[bool, int]:
+    """Should this refusal be logged loudly, and how many were held back?
+
+    Returns `(loud, suppressed)`. `suppressed` is the number of identical
+    refusals swallowed since the last loud one, so the line that does appear can
+    say how much it stands for.
+    """
+    import time
+
+    now = time.monotonic() if now is None else now
+    last, held = _refusals.get(key, (None, 0))
+    if last is not None and now - last < _REFUSAL_LOG_INTERVAL_S:
+        _refusals[key] = (last, held + 1)
+        return False, 0
+    _refusals[key] = (now, 0)
+    return True, held
+
+
+def _reset_refusal_log() -> None:
+    """For tests: forget what has been logged."""
+    _refusals.clear()
+
+
 def read_token(home: Path | None = None) -> str | None:
     """The stored credential, or `None` if there is not a usable one.
 
