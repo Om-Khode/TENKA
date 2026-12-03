@@ -673,7 +673,7 @@ def create_app(runtime: StudioRuntime, vault: TokenVault, *,
 
         from .extension_ws import (
             DroverConnection, evaluate_handshake, evict_if_dead, is_occupied,
-            read_token, register, unregister,
+            note_refusal, read_token, register, unregister,
         )
         from ...core import drover_protocol as drover_proto
 
@@ -748,8 +748,11 @@ def create_app(runtime: StudioRuntime, vault: TokenVault, *,
             occupied=is_occupied(),
         )
         if not verdict.ok:
-            logger.warning(
+            loud, held = note_refusal((verdict.code, verdict.reason))
+            logger.log(
+                logging.WARNING if loud else logging.DEBUG,
                 f"[DROVER] refused: {verdict.reason} (code={verdict.code})"
+                + (f" -- {held} identical refusals held back" if held else ""),
             )
             try:
                 await websocket.send_text(json.dumps({
