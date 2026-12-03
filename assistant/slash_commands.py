@@ -470,8 +470,18 @@ def _studio_pair(label: str) -> str:
     # (`endpoint/pair#code`) -- a phone scanning either QR lands on the
     # same pairing URL, with the code in the fragment so it is never sent
     # to a server, proxy, or tunnel in between.
-    endpoint = f"http://127.0.0.1:{config.STUDIO_API_PORT}"
+    #
+    # The endpoint is a running transport's published URL when there is one.
+    # It used to be loopback unconditionally, so a phone that scanned the QR
+    # tried its own 127.0.0.1 and reported "refused to connect" -- a code
+    # that could never be redeemed from the device it was minted for.
+    endpoint, reachable_off_machine = _pairing_endpoint(main_mod)
     ascii_qr = _pair_code_ascii_qr(f"{endpoint}/pair#{pair_code.code}")
+    reach = (
+        "" if reachable_off_machine else
+        "That address only works on this machine. For a phone, start the "
+        "tailnet transport in Studio (Settings), then run /studio pair again.\n"
+    )
 
     # The code is deliberately NOT on the first line. main.py speaks (and,
     # before this task, logged) only `response.split("\n", 1)[0]` for every
@@ -489,8 +499,40 @@ def _studio_pair(label: str) -> str:
         f"Expires at {expires_at.isoformat()} (~{int(remaining)}s from now).\n"
         f"Code: {pair_code.code}\n"
         f"Scan at {endpoint}/pair or enter the code manually.\n"
+        f"{reach}"
         f"{ascii_qr}"
     )
+
+
+def _pairing_endpoint(main_mod) -> "tuple[str, bool]":
+    """Where a pairing QR should point, and whether a phone can reach it.
+
+    A running transport that may carry a pairing (`policy.pairable`, a field and
+    not a name comparison) wins, in the order the listener map declares them --
+    so the tailnet is offered before a public funnel. With none running the
+    answer is the loopback address and `False`: that still serves a browser on
+    this machine, and the caller says plainly that it will not serve a phone.
+
+    Reads `running()`, which is already filtered to sessions that are serving
+    and have published a hostname, so a transport that is mid-start never
+    yields a URL nothing answers on.
+    """
+    from .io.api.listeners import LISTENER_OFFSETS
+    from .io.api.policy import POLICIES
+
+    loopback = f"http://127.0.0.1:{config.STUDIO_API_PORT}"
+    manager = getattr(main_mod, "_studio_transports", None)
+    try:
+        running = manager.running() if manager is not None else {}
+    except Exception:
+        return loopback, False
+
+    for name in sorted(running, key=lambda n: LISTENER_OFFSETS.get(n, 1 << 30)):
+        policy = POLICIES.get(name)
+        url = getattr(running[name], "url", None)
+        if policy is not None and policy.pairable and url:
+            return url, True
+    return loopback, False
 
 
 def _pair_code_ascii_qr(payload: str) -> str:

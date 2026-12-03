@@ -449,3 +449,100 @@ async def test_speak_redacts_a_secret_shaped_string_before_logging(monkeypatch, 
         "redact_secrets() must actually have replaced the value, not just "
         "have been imported"
     )
+
+
+# ─── /studio pair: where the QR points ───────────────────────────────────────
+# Live-test regression: the QR always encoded `http://127.0.0.1:<port>/pair`, so
+# a phone that scanned it tried its own loopback and reported "refused to
+# connect" -- a code that could never be redeemed from the device it was minted
+# for.
+
+def _transports(monkeypatch, **running):
+    """Install a fake transport manager whose `running()` returns `running`,
+    given as `{policy_name: url_or_None}`."""
+    import types
+
+    import assistant.main as main_mod
+
+    sessions = {name: types.SimpleNamespace(url=url)
+                for name, url in running.items()}
+    monkeypatch.setattr(
+        main_mod, "_studio_transports",
+        types.SimpleNamespace(running=lambda: sessions))
+
+
+@pytest.fixture()
+def qr_payload(monkeypatch):
+    """Capture what the QR actually encodes, not what the text around it says."""
+    seen = []
+    monkeypatch.setattr(
+        slash_commands, "_pair_code_ascii_qr",
+        lambda payload: seen.append(payload) or "[qr]")
+    return seen
+
+
+def test_a_running_tailnet_is_what_the_qr_points_at(
+        running_pair_store, monkeypatch, qr_payload):
+    _transports(monkeypatch, tailnet="https://om.tail1234.ts.net")
+    out = slash_commands.handle("/studio pair phone")
+
+    code = running_pair_store.current().code
+    assert qr_payload == [f"https://om.tail1234.ts.net/pair#{code}"]
+    assert "Scan at https://om.tail1234.ts.net/pair" in out
+    assert "only works on this machine" not in out
+
+
+def test_with_no_transport_the_qr_is_loopback_and_the_output_says_so(
+        running_pair_store, monkeypatch, qr_payload):
+    _transports(monkeypatch)
+    out = slash_commands.handle("/studio pair phone")
+
+    assert qr_payload and qr_payload[0].startswith("http://127.0.0.1:")
+    assert "only works on this machine" in out
+    assert "tailnet" in out
+
+
+def test_the_tailnet_is_offered_before_a_public_funnel(
+        running_pair_store, monkeypatch, qr_payload):
+    _transports(monkeypatch, funnel="https://om.funnel.example",
+                tailnet="https://om.tail1234.ts.net")
+    slash_commands.handle("/studio pair phone")
+    assert qr_payload[0].startswith("https://om.tail1234.ts.net/pair#")
+
+
+def test_a_transport_that_may_not_carry_a_pairing_is_never_offered(
+        running_pair_store, monkeypatch, qr_payload):
+    """`pairable` is a field on the policy. The extension listener carries a
+    target, not a principal, and a QR pointing at it would be a code nothing
+    there accepts."""
+    from assistant.io.api.policy import POLICIES
+
+    assert POLICIES["extension"].pairable is False, "the premise changed"
+    _transports(monkeypatch, extension="http://127.0.0.1:8790")
+    out = slash_commands.handle("/studio pair phone")
+    assert "8790" not in qr_payload[0]
+    assert "only works on this machine" in out
+
+
+def test_a_session_with_no_published_url_is_not_offered(
+        running_pair_store, monkeypatch, qr_payload):
+    _transports(monkeypatch, tailnet=None)
+    out = slash_commands.handle("/studio pair phone")
+    assert qr_payload[0].startswith("http://127.0.0.1:")
+    assert "only works on this machine" in out
+
+
+def test_a_manager_that_raises_falls_back_to_loopback(
+        running_pair_store, monkeypatch, qr_payload):
+    import types
+
+    import assistant.main as main_mod
+
+    def boom():
+        raise RuntimeError("manager torn down")
+
+    monkeypatch.setattr(main_mod, "_studio_transports",
+                        types.SimpleNamespace(running=boom))
+    out = slash_commands.handle("/studio pair phone")
+    assert qr_payload[0].startswith("http://127.0.0.1:")
+    assert "Pair code minted" in out
