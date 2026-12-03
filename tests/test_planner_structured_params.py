@@ -203,3 +203,56 @@ def test_the_prompt_teaches_parameters_without_a_test_case_in_it():
     assert '"parameters"' in prompt
     for word in ("india", "volcanoes"):
         assert word not in prompt.lower()
+
+
+# ─── THE rule: the prompt is generated from the manifest, not written per tool ─
+
+def test_rule_19_names_no_tool():
+    """The rule teaches the mechanism. A tool's own guidance lives on its
+    manifest row, so adding a tool never means editing prompt prose."""
+    prompt = pl._PLAN_SYSTEM_PROMPT.format(tool_descriptions="", region_hint="")
+    rule_19 = prompt[prompt.index("19."):prompt.index("Respond ONLY")]
+    named = [t for t in pl.TOOL_MANIFEST if t in rule_19]
+    assert not named, f"rule 19 names tool(s) {named}; that guidance belongs in the manifest"
+
+
+def test_a_tools_parameters_and_hints_are_listed_from_its_row():
+    listing = pl._render_tool_descriptions()
+    line = next(l for l in listing.splitlines() if "create_note:" in l)
+    assert "Parameters:" in line
+    for key, hint in pl.TOOL_MANIFEST["create_note"]["structured_params"].items():
+        assert f"{key} ({hint})" in line
+
+
+def test_a_tool_with_no_declared_parameters_lists_none():
+    listing = pl._render_tool_descriptions()
+    line = next(l for l in listing.splitlines() if "web_search:" in l)
+    assert "Parameters:" not in line
+
+
+def test_a_new_row_alone_teaches_the_tool_and_filters_its_values(monkeypatch):
+    """The test for the claim: a tool added with a manifest row and nothing else
+    is described to the planner, and a plan's values for it are accepted and
+    filtered -- with no change to the prompt text or to any function."""
+    monkeypatch.setitem(pl.TOOL_MANIFEST, "zz_new_tool", {
+        "description": "Do a new thing.",
+        "param_key": "goal", "context_key": None, "inline_refs": True,
+        "sink": pl.SINK_LOCAL, "interactive": False,
+        "structured_params": {"alpha": "the first value"},
+    })
+
+    line = next(l for l in pl._render_tool_descriptions().splitlines()
+                if "zz_new_tool:" in l)
+    assert "alpha (the first value)" in line
+    assert pl._structured_params(
+        "zz_new_tool", {"alpha": "v", "beta": "nope"}) == {"alpha": "v"}
+
+
+def test_both_planning_prompts_use_the_one_renderer():
+    """The recovery planner builds its tool list too. Two hand-rolled copies is
+    how one of them stops listing a tool's parameters."""
+    import inspect
+
+    assert "tool_desc_parts" not in inspect.getsource(pl)
+    assert inspect.getsource(pl).count(
+        "tool_descriptions = _render_tool_descriptions()") == 2
