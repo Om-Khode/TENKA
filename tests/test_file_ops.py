@@ -582,3 +582,95 @@ async def test_the_list_op_lists_a_sandbox_folder_by_bare_name(
 
     assert "India.txt" in out, f"the folder was not listed: {out!r}"
     assert "couldn't find or access" not in out
+
+
+# ─── 2e. a numbered copy is the same note written again ──────────────────────
+# `create_note` never overwrites: a taken title becomes `Title (2)`. A plan that
+# wrote "About India" and reads "About India" back must read what it just
+# wrote, not the older file that held the name.
+
+def _sandbox_with(tmp_path, files):
+    """`files` is `{relative_name: mtime}`; returns the sandbox root."""
+    sandbox = tmp_path / "sandbox"
+    (sandbox / "Notes").mkdir(parents=True)
+    for rel, mtime in files.items():
+        path = sandbox / "Notes" / rel
+        path.write_text(rel, encoding="utf-8")
+        os.utime(path, (mtime, mtime))
+    return sandbox
+
+
+def _resolve_in(sandbox, name):
+    from assistant.actions.file_ops import _resolve_file_path
+
+    with patch("assistant.file_manager.find_files", return_value=[]), \
+         patch("assistant.config.SANDBOX_DIR", sandbox):
+        return _resolve_file_path(name)
+
+
+def test_the_newer_numbered_copy_is_what_the_original_name_resolves_to(tmp_path):
+    sandbox = _sandbox_with(tmp_path, {
+        "India.txt": 1_000_000, "India (2).txt": 2_000_000})
+    assert _resolve_in(sandbox, "India") == sandbox / "Notes" / "India (2).txt"
+
+
+def test_it_works_with_the_extension_given(tmp_path):
+    sandbox = _sandbox_with(tmp_path, {
+        "India.txt": 1_000_000, "India (2).txt": 2_000_000})
+    assert _resolve_in(sandbox, "India.txt") == sandbox / "Notes" / "India (2).txt"
+
+
+def test_the_newest_of_several_copies_wins(tmp_path):
+    sandbox = _sandbox_with(tmp_path, {
+        "India.txt": 1_000_000, "India (2).txt": 2_000_000,
+        "India (3).txt": 3_000_000})
+    assert _resolve_in(sandbox, "India") == sandbox / "Notes" / "India (3).txt"
+
+
+def test_newest_means_newest_not_highest_number(tmp_path):
+    """The rule is recency, as for any other match. A user who edited the
+    original last asked about the original."""
+    sandbox = _sandbox_with(tmp_path, {
+        "India.txt": 3_000_000, "India (2).txt": 2_000_000})
+    assert _resolve_in(sandbox, "India") == sandbox / "Notes" / "India.txt"
+
+
+def test_asking_for_the_numbered_name_gets_that_file(tmp_path):
+    sandbox = _sandbox_with(tmp_path, {
+        "India.txt": 3_000_000, "India (2).txt": 2_000_000})
+    assert _resolve_in(sandbox, "India (2)") == sandbox / "Notes" / "India (2).txt"
+
+
+@pytest.mark.parametrize("other", [
+    "India (draft).txt", "India Gandhi.txt", "India (2) notes.txt",
+    "India(2).txt", "India  (2).txt", "India (x).txt", "My India (2).txt",
+])
+def test_only_the_writers_own_numbering_counts(tmp_path, other):
+    """Exact convention: one space, parentheses, digits. Anything else is a
+    different file, and reading or deleting it would act on something nobody
+    named."""
+    sandbox = _sandbox_with(tmp_path, {other: 9_000_000})
+    assert _resolve_in(sandbox, "India") is None
+
+
+def test_a_different_suffix_is_not_a_copy(tmp_path):
+    sandbox = _sandbox_with(tmp_path, {"India (2).csv": 9_000_000})
+    assert _resolve_in(sandbox, "India.txt") is None
+
+
+def test_the_matcher_agrees_with_what_the_writer_actually_produces(tmp_path):
+    """The two halves of one convention live in different modules. Pinned
+    against the writer's real output so a change to `_unused_note_path`'s
+    naming reds here instead of quietly re-opening the stale read."""
+    from assistant.actions.file_ops import _is_numbered_copy_of
+    from assistant.actions.simple import _unused_note_path
+
+    taken = tmp_path / "About India.txt"
+    taken.write_text("old", encoding="utf-8")
+    second = _unused_note_path(taken)
+    second.write_text("new", encoding="utf-8")
+    third = _unused_note_path(taken)
+
+    assert second.name == "About India (2).txt"
+    assert _is_numbered_copy_of(second.name, "about india")
+    assert _is_numbered_copy_of(third.name, "about india")
