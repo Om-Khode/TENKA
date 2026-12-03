@@ -15,6 +15,19 @@ including me — has forgotten the context.
 >   three explicit sites are the recording guard, a policy refusal and the security skip.
 >   It maps to `CANCELLED`. Telemetry V25 carries **two** columns, not four.
 >
+> **Live-tested 2026-12-03/04.** Item 1 ran against the real database and a paired phone:
+> a permitted turn got a Task and a `succeeded` row, small talk and refused turns got none,
+> and a tunnel caller's `code_executor` was refused once with the usual sentence. Both
+> structural sweeps (`test_6a5_predispatch_gate.py`, `test_6b_principal.py`) stayed green.
+> That session also found and fixed six defects no unit test had: a stale-token log spam
+> (`95e829f`), a question phrase ("what time") replacing "it" in the next turn
+> (`2c57ab6`), a `/studio pair` QR that always encoded loopback (`967fa4f`), the file tool
+> being unable to find notes TENKA wrote (`3b04f98`, `ff13b78`), a refused dispatch recorded
+> as `success` (`e9e1611`), and `create_note` re-parsing a sentence into a title of "Plan
+> Note" (`3c7ec85`, `b8c64d3`). Still open from it: `file_task` guesses a file name from a
+> sentence rather than receiving one, and the final spoken reply can blend a step's status
+> text into its summary.
+>
 > **Item 2's premise is stale.** `conv_context` is not unfenced: since `543ed2d`,
 > `storage/repos/memory.py:build_recent_context` redacts strictly and fences its output.
 > Wiring `planning` through `core.context.build` would double-fence it. What remains is
