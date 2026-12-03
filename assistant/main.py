@@ -54,6 +54,7 @@ from .io import messaging_bridge
 from . import recording
 from .io.audio import speaker_verify
 from . import telemetry as _telemetry
+from .brain import task_store as _task_store
 from . import knowledge_graph
 from datetime import datetime as _dt
 from .core.abort import abort
@@ -1514,6 +1515,11 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
     )
     _tracker.latency_stt_ms = stt_ms
     _tracker_token = _telemetry.set_current_tracker(_tracker)
+    # The turn's Task, opened at dispatch and closed in the `finally` below.
+    # `None` for every turn that never dispatches -- slash commands, teaching,
+    # small talk, a policy refusal -- and for a dispatch whose Task could not be
+    # created. See `brain/task_store.py` for why creation never gates.
+    _task = None
     # Same token pattern as the tracker above, and reset in the same
     # `finally`. Every intent this turn dispatches -- including the ones a
     # planner step re-enters with -- is checked against this set.
@@ -2456,6 +2462,8 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
             # `execute_action("planner", ...)`, which is the one site in the
             # tree that resolves a handler, and every step re-enters the same
             # way.
+            _task = _task_store.begin("planner", source)
+            _tracker.task_id = _task.task_id if _task else None
             _t0_action = _time.monotonic()
             from .brain import plan_runner as _plan_runner
             from .io.status_broadcaster import status as _status
@@ -2530,6 +2538,8 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                 _tracker.action_outcome = "success"
         else:
             # Tool execution — run the matched handler (async for computer agent)
+            _task = _task_store.begin(intent_result.intent, source)
+            _tracker.task_id = _task.task_id if _task else None
             _t0_action = _time.monotonic()
             response_text = await execute_action(
                 intent_result.intent,
@@ -2874,6 +2884,11 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
         except Exception:
             pass
     finally:
+        # Before the tracker is saved, so the row and the Task agree on how the
+        # turn ended. `finish` never raises: a bookkeeping error here would
+        # mask whatever the turn was already reporting.
+        _tracker.final_task_status = _task_store.finish(
+            _task, _tracker.action_outcome)
         _tracker.save()
         _telemetry.reset_current_tracker(_tracker_token)
         # The three authority resets used to sit here. They are `run_turn`'s

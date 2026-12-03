@@ -45,6 +45,8 @@ class TelemetryRepo:
         recovery_count: int = 0,
         verification_tiers: str | None = None,
         context_bytes_by_profile: str | None = None,
+        task_id: str | None = None,
+        final_task_status: str | None = None,
     ) -> int:
         cursor = self._db.execute(
             "INSERT INTO interaction_events ("
@@ -57,9 +59,9 @@ class TelemetryRepo:
             "  fallback_chain_depth, vision_calls_count,"
             "  llm_providers_used, llm_models_used,"
             "  llm_purposes, replan_count, recovery_count, verification_tiers,"
-            "  context_bytes_by_profile"
+            "  context_bytes_by_profile, task_id, final_task_status"
             ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-            "          ?, ?, ?, ?, ?, ?, ?)",
+            "          ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 # transcript is redacted at the write, not the read: it stores the
                 # raw utterance, and a credential pasted into the chat used to land
@@ -75,7 +77,7 @@ class TelemetryRepo:
                 fallback_chain_depth, vision_calls_count,
                 llm_providers_used, llm_models_used,
                 llm_purposes, replan_count, recovery_count, verification_tiers,
-                context_bytes_by_profile,
+                context_bytes_by_profile, task_id, final_task_status,
             ),
         )
         self._db.commit()

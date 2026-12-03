@@ -69,7 +69,7 @@ class Database:
 
     # --- Schema versioning ---
 
-    _LATEST_VERSION = 24
+    _LATEST_VERSION = 25
 
     def _get_version(self) -> int:
         row = self._conn.execute(
@@ -121,6 +121,7 @@ class Database:
             22: self._migrate_v22,
             23: self._migrate_v23,
             24: self._migrate_v24,
+            25: self._migrate_v25,
         }
 
         for v in range(current + 1, self._LATEST_VERSION + 1):
@@ -810,6 +811,30 @@ class Database:
             )
         self._conn.commit()
 
+
+    def _migrate_v25(self) -> None:
+        """V25: `task_id` and `final_task_status` on the telemetry row.
+
+        P14 declined all six Task-keyed columns for the reason it gave in V23:
+        a field that is always null is not observability, and nothing created a
+        Task. Something does now -- `brain/task_store.py` opens one at dispatch
+        -- so the two columns that Task can fill earn their place.
+
+        **Two, not four.** `affordance` and `operation` stay out: the turn path
+        has no affordance resolution, so both would be NULL on every row. `step_id`
+        stays out because a turn row has no single step; `task_steps` carries
+        step-level data. `task_id` is NULL for a turn that never dispatched,
+        which is honest rather than always-null.
+        """
+        for column in ("task_id", "final_task_status"):
+            try:
+                self._conn.execute(
+                    f"ALTER TABLE interaction_events ADD COLUMN {column} TEXT"
+                )
+            except Exception as e:
+                if "duplicate column" not in str(e).lower():
+                    raise
+        self._conn.commit()
 
     def _migrate_v24(self) -> None:
         """V24: `context_bytes_by_profile`.
