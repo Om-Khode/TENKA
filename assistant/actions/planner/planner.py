@@ -56,6 +56,10 @@ class PlanStep:
     # and the synthesis must not read the reply as a product. See
     # `_synthesize_result`.
     answered: bool = False
+    # Structured values the planner chose for this step, filtered to the keys
+    # its tool's manifest row declares in `structured_params`. The executor
+    # lays them over whatever it would otherwise re-derive from `goal`.
+    parameters: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -252,6 +256,12 @@ TOOL_MANIFEST = {
         "description": "Save a text note to disk. Needs title and content.",
         "param_key": "goal",
         "context_key": None,
+        # The planner states these as fields instead of describing them in the
+        # goal sentence, which `_extract_note_params` would have to re-parse --
+        # and did, into a title of "Plan Note" and a body that was the
+        # instruction itself. Only the keys listed here are ever accepted from
+        # a plan; see `_structured_params`.
+        "structured_params": ("title", "content"),
         "inline_refs": True,
         "sink": SINK_LOCAL,
         "interactive": False,
@@ -634,6 +644,7 @@ re-plan the remaining work using your summary as context.
 "store_memory" tool for each fact. Do NOT use "create_note" for storing facts. \
 "remember X and remember Y" = two store_memory steps. create_note is for \
 titled documents, not fact storage.
+19. A tool whose description says it "needs" named values (create_note: title and content) takes them in an optional "parameters" object on the step, not only in the goal sentence. For create_note, "title" is a short name and "content" is the actual text to save: when the user named only a topic, write the note's text yourself rather than repeating the instruction. A later step that must use that note refers to it by the same exact title.
 
 {region_hint}
 
@@ -641,6 +652,7 @@ Respond ONLY with a JSON array of step objects. No explanation. No markdown.
 
 Step format:
 {{"step_id": 1, "tool": "tool_name", "goal": "description with $step_N refs", "depends_on": [], "condition": null}}
+A step may also carry "parameters": {{"name": "value"}} where its tool takes them (rule 19).
 
 EXAMPLES:
 
@@ -666,6 +678,12 @@ Goal: "Read my emails and tell me which ones are urgent"
 [
   {{"step_id": 1, "tool": "code_executor", "goal": "read my unread emails", "depends_on": [], "condition": null}},
   {{"step_id": 2, "tool": "synthesize", "goal": "From these emails: $step_1 — which ones are urgent or need immediate attention?", "depends_on": [1], "condition": null}}
+]
+
+Goal: "Save a packing list for the trip and then tell me what is on it"
+[
+  {{"step_id": 1, "tool": "create_note", "goal": "Save a packing list for the trip", "parameters": {{"title": "Trip packing list", "content": "Passport, charger, toothbrush, two shirts, rain jacket"}}, "depends_on": [], "condition": null}},
+  {{"step_id": 2, "tool": "file_task", "goal": "Read the note titled 'Trip packing list'", "depends_on": [1], "condition": null}}
 ]
 
 Goal: "Scan this document and extract the text"
@@ -1006,6 +1024,7 @@ async def _attempt_recovery(
                 goal=sd.get("goal", ""),
                 depends_on=sd.get("depends_on") or [],
                 condition=sd.get("condition"),
+                parameters=_structured_params(tool, sd.get("parameters")),
             ))
 
         if recovery_steps:
@@ -1446,6 +1465,30 @@ def _evaluate_condition(condition: str, plan: Plan) -> bool:
 #  UTILITIES
 # ═══════════════════════════════════════════════════════════════════════════════
 
+_MAX_STRUCTURED_PARAM_CHARS = 4000
+
+
+def _structured_params(tool: str, raw) -> dict:
+    """The values a plan step may carry as fields, for `tool`.
+
+    Declared per tool in the manifest (`structured_params`), so what a plan can
+    set is data one reviewer can read, not behaviour. A tool that declares
+    nothing accepts nothing: the plan is model output, and a model that can name
+    arbitrary keys can name `url`, `_planner_goal` or whatever a handler happens
+    to read. Values must be strings -- a note's title and body are text, and a
+    nested object has no business reaching a handler's params.
+    """
+    allowed = TOOL_MANIFEST.get(tool, {}).get("structured_params") or ()
+    if not allowed or not isinstance(raw, dict):
+        return {}
+    out: dict = {}
+    for key in allowed:
+        value = raw.get(key)
+        if isinstance(value, str) and value.strip():
+            out[key] = value.strip()[:_MAX_STRUCTURED_PARAM_CHARS]
+    return out
+
+
 def _extract_note_params(goal: str) -> dict:
     """Extract title and content from a natural-language note goal."""
     m = re.match(r"title:\s*(.+?),\s*content:\s*(.+)", goal, re.IGNORECASE | re.DOTALL)
@@ -1558,6 +1601,7 @@ async def _generate_plan(goal: str, llm_func,
                 goal=sd.get("goal", ""),
                 depends_on=sd.get("depends_on") or [],
                 condition=sd.get("condition"),
+                parameters=_structured_params(tool, sd.get("parameters")),
             ))
 
         if not steps:

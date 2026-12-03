@@ -129,6 +129,18 @@ async def execute_step(
     # instruction, which is the user's own words.
     resolved_goal, step_context = _split_references(step.goal, plan, step.tool)
 
+    # A structured value the planner chose (a note's body) can carry a `$step_N`
+    # too -- "save $step_1 as a note" is the feature whether the model wrote it
+    # in the goal or in `parameters.content`. It goes through the same function
+    # with the same tool row, so it is fenced, inlined or refused by exactly the
+    # rule the goal is, and a value cannot be a way around it.
+    step_parameters: dict = {}
+    for _key, _value in (getattr(step, "parameters", None) or {}).items():
+        _resolved_value, _ = _split_references(_value, plan, step.tool)
+        step_parameters[_key] = _resolved_value
+        if _resolved_value.startswith(EGRESS_REFUSED)                 and not resolved_goal.startswith(EGRESS_REFUSED):
+            resolved_goal = _resolved_value
+
     # An egress param (a URL to navigate to, a query shipped to a search
     # provider) would not reduce to one -- 6a.5 review H1. Fail the step here
     # rather than hand a planted document to the network. The reason is the
@@ -195,7 +207,7 @@ async def execute_step(
             # sentence stops being the meaning -- without a second merge
             # written here by someone who did not read the first one.
             params = build_step_params(
-                getattr(step, "parameters", None),
+                step_parameters,
                 getattr(step, "constraints", None),
                 resolved_goal,
                 goal_key=param_key,
@@ -234,7 +246,7 @@ async def execute_step(
                 # the phase that built the seam.
                 params = build_step_params(
                     {**_extract_note_params(resolved_goal),
-                     **(getattr(step, "parameters", None) or {})},
+                     **step_parameters},
                     getattr(step, "constraints", None),
                     goal="",
                     goal_key=param_key,
