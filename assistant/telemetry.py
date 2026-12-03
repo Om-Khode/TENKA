@@ -198,6 +198,10 @@ class TurnTracker:
         self.action_dispatched: str | None = None
         self.action_outcome: str = "skipped"
         self.error_class: str | None = None
+        # The turn's Task, when dispatch opened one (`brain/task_store.py`).
+        # NULL on a turn that never dispatched -- honest, not always-null.
+        self.task_id: str | None = None
+        self.final_task_status: str | None = None
 
         # Capabilities a refusal named during this turn, wherever it happened.
         # Written by `actions._note_refusal`, read by the turn loop to decide
@@ -352,6 +356,8 @@ class TurnTracker:
                 recovery_count=self.recovery_count,
                 verification_tiers=tiers_json,
                 context_bytes_by_profile=context_json,
+                task_id=self.task_id,
+                final_task_status=self.final_task_status,
             )
         except Exception as e:
             logger.warning(f"[TELEMETRY] Failed to save event: {e}")

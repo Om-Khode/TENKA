@@ -37,16 +37,20 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 _NEW_COLUMNS = ("llm_purposes", "replan_count", "recovery_count",
-                "verification_tiers", "context_bytes_by_profile")
+                "verification_tiers", "context_bytes_by_profile",
+                "task_id", "final_task_status")
 
 # The five §15 fields deliberately not added, and why. Named so the omission is
 # a decision on the record rather than something that looks forgotten.
+#
+# `task_id` and `final_task_status` left this table in V25, when
+# `brain/task_store.py` began opening a Task at dispatch. The three that remain
+# are still always-NULL: a turn row has no single step, and the turn path does
+# no affordance resolution.
 _DEFERRED = {
-    "task_id": "no Task is created per turn (create_task has no caller)",
-    "step_id": "same",
-    "affordance": "same",
+    "step_id": "a turn row has no single step; task_steps carries step data",
+    "affordance": "the turn path does no affordance resolution",
     "operation": "same",
-    "final_task_status": "same",
 }
 
 # `context_bytes_by_profile` was here. It left when the Context Builder gained
@@ -83,7 +87,7 @@ def test_the_column_exists_after_migration(db, column):
 
 
 def test_the_schema_version_moved(db):
-    assert db._get_version() == 24
+    assert db._get_version() == 25
 
 
 def test_context_bytes_are_recorded_by_the_real_builder(tracker):
@@ -303,10 +307,11 @@ def test_a_deferred_field_was_not_added_as_a_null_column(db, column):
         f"{column} was added but nothing can populate it: {_DEFERRED[column]}")
 
 
-def test_nothing_creates_a_task_per_turn_yet():
-    """The fact the deferral rests on, asserted rather than remembered. When
-    this goes red, the five Task-dependent fields have become populatable and
-    should be added."""
+def test_the_only_caller_of_create_task_is_the_task_store():
+    """V25's premise, asserted rather than remembered: `task_id` and
+    `final_task_status` are populatable because one module opens a Task per
+    dispatched turn. A second caller is a second place deciding when a Task
+    exists, which is how `main.py` and the store would drift apart."""
     import ast
 
     hits = []
@@ -318,9 +323,7 @@ def test_nothing_creates_a_task_per_turn_yet():
         for node in ast.walk(tree):
             if (isinstance(node, ast.Call)
                     and getattr(node.func, "id", None) == "create_task"):
-                hits.append(str(path.relative_to(_ROOT)))
+                hits.append(path.relative_to(_ROOT).as_posix())
 
-    assert not hits, (
-        f"create_task now has callers ({hits}) -- a Task exists per turn, so "
-        "task_id/step_id/affordance/operation/final_task_status can be "
-        "populated and belong in the schema")
+    assert hits == ["assistant/brain/task_store.py"], (
+        f"create_task callers are {hits}; expected only the task store")

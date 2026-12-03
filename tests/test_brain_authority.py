@@ -261,7 +261,7 @@ def test_the_background_runners_cannot_reach_the_resume_path():
     new module in `brain/` that can construct or resume a Task has to be added
     to `_FORBIDDEN` here, and the test's own docstring is the reminder.
     """
-    _FORBIDDEN = ("authority", "task")
+    _FORBIDDEN = ("authority", "task", "task_store")
     _ALLOWED = ("turn",)
 
     for name in ("scheduler.py", "automation/event_bus.py"):

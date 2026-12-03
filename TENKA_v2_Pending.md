@@ -1,8 +1,25 @@
 # TENKA v2 — what is left, and what to read first
 
-**Written 2026-08-31, at the point work paused.** `TENKA-v2.md` is the specification and
-records what shipped; this file is the resumption note for the three items that did not,
-written on the assumption that whoever reads it — including me — has forgotten the context.
+**Written 2026-08-31, at the point work paused. Corrected 2026-12-03** — see the two
+banners below; both were found by reading the tree before acting on this note.
+`TENKA-v2.md` is the specification and records what shipped; this file is the resumption
+note for the items that did not, written on the assumption that whoever reads it —
+including me — has forgotten the context.
+
+> **Item 1 is done** (`feat/task-per-turn`). The design below is kept for the reasoning, but
+> two of its instructions were wrong and the shipped code differs:
+> - It said to create the Task right after `intent_detected`. That precedes the multi-step
+>   override (`intent_result.intent = "planner"`), so the Task would record one intent while
+>   dispatch checks another. The Task is opened at the two **dispatch sites** instead.
+> - It treated `skipped` as the three KI-28 sites. It is the tracker's *default*, and the
+>   three explicit sites are the recording guard, a policy refusal and the security skip.
+>   It maps to `CANCELLED`. Telemetry V25 carries **two** columns, not four.
+>
+> **Item 2's premise is stale.** `conv_context` is not unfenced: since `543ed2d`,
+> `storage/repos/memory.py:build_recent_context` redacts strictly and fences its output.
+> Wiring `planning` through `core.context.build` would double-fence it. What remains is
+> measurement (`context_bytes_by_profile`) and one notice instead of two — observability,
+> not containment. Not scheduled.
 Each section says what is missing, why it stopped, the design decisions already made, and
 the traps found while investigating.
 
