@@ -691,11 +691,14 @@ def create_app(runtime: StudioRuntime, vault: TokenVault, *,
             except Exception:
                 pass
 
+        # DEBUG, not INFO: the extension reconnects on a backoff for as long as
+        # the daemon is unreachable or refusing it, so a line per attempt is a
+        # line every few seconds that says nothing the outcome line does not.
+        # `connected`, `refused` and `disconnected` below are the events.
         origin_header = websocket.headers.get("origin")
-        logger.info(
+        logger.debug(
             f"[DROVER] connection attempt: origin={origin_header!r} "
-            f"server={websocket.scope.get('server')} "
-            f"registry={app.state.listener_policies}"
+            f"server={websocket.scope.get('server')}"
         )
 
         policy = policy_for_scope(websocket.scope, app.state.listener_policies)
@@ -723,7 +726,7 @@ def create_app(runtime: StudioRuntime, vault: TokenVault, *,
             await _close_quietly()
             return
 
-        logger.info(
+        logger.debug(
             f"[DROVER] hello received: browser={first.get('browser')!r} "
             f"protocol={first.get('protocolVersion')!r} "
             f"digest={str(first.get('domQuerySha256'))[:12]}... "

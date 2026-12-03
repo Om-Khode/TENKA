@@ -678,3 +678,33 @@ def test_the_route_probes_before_refusing_a_second_client():
         "the probe runs after the handshake verdict, which has already refused "
         "the newcomer by then"
     )
+
+
+def test_a_reconnect_attempt_does_not_log_above_debug(tmp_path, monkeypatch, caplog):
+    """The extension retries on a backoff for as long as it is refused, so a
+    per-attempt line at INFO is a line every few seconds saying nothing the
+    outcome line does not. `connected`, `refused` and `disconnected` are the
+    events; the attempt and the hello are diagnostics."""
+    import logging
+
+    from tests.fakes.api_client import ApiTestClient
+    from assistant.io.api import extension_ws as ews
+
+    monkeypatch.setattr(ews, "read_token", lambda *a, **k: GOOD_TOKEN)
+    app = _app_with(tmp_path, GOOD_DIGEST, {8790: "extension"})
+    client = ApiTestClient(app, base_url="http://127.0.0.1:8790")
+
+    with caplog.at_level(logging.DEBUG):
+        for _ in range(3):
+            with client.websocket_connect(
+                "/drover", headers={"origin": GOOD_ORIGIN}
+            ) as sock:
+                sock.send_text(json.dumps(hello()))
+                sock.receive_text()
+
+    chatter = [r for r in caplog.records
+               if ("connection attempt" in r.getMessage()
+                   or "hello received" in r.getMessage())]
+    assert chatter, "walked nothing: the attempt lines were not emitted at all"
+    loud = [r.getMessage() for r in chatter if r.levelno > logging.DEBUG]
+    assert not loud, f"per-attempt lines above DEBUG: {loud}"
