@@ -88,6 +88,38 @@ _ENTITY_LABELS = {"PERSON", "ORG", "GPE", "EVENT", "WORK_OF_ART", "LOC",
 _MAX_STACK = 3
 _DECAY_TURNS = 5
 
+# An interrogative-led chunk is a question, not a topic. "what time is it" left
+# "what time" on top of the stack, and the next turn's "read it back" became
+# "read what time back" -- the planner was then asked to read the time, and the
+# note it had just written was never mentioned. Tag-based rather than a word
+# list: Penn tags WDT/WP/WP$/WRB mark wh-words in any sentence the model can
+# parse, which is also why bare "what" needed no entry of its own.
+_WH_TAGS = frozenset({"WDT", "WP", "WP$", "WRB"})
+
+# Pronouns that point at a *place* keep resolving against the stack even when a
+# noun precedes them: "what's the weather there" has "the weather" before
+# "there", and that is not what "there" refers to.
+_PLACE_PRONOUNS = frozenset({"there", "here"})
+
+
+def _is_referent_chunk(chunk) -> bool:
+    """Could this noun chunk be what a later pronoun in the same sentence means?
+
+    A chunk qualifies when its head is a noun, it is not led by a wh-word, and it
+    is not led by a demonstrative determiner. The last exclusion is the same
+    one `resolve_query` already makes for `this`/`that`: "this week" and "that
+    bet" are deictic, they point at the moment rather than introduce something to
+    refer back to.
+    """
+    if chunk.root.pos_ not in {"NOUN", "PROPN"}:
+        return False
+    first = chunk[0]
+    if first.tag_ in _WH_TAGS:
+        return False
+    if first.lower_ in _DEMONSTRATIVES and first.dep_ == "det":
+        return False
+    return True
+
 
 # ─── Module-level singleton accessor (Session 2 Issue 1) ─────────────
 # main.py registers the live tracker here at boot so other domain modules
@@ -157,6 +189,7 @@ class TopicTracker:
                                            "he", "she", "them", "this", "that",
                                            "what", "who", "which", "where",
                                            "when", "how", "there", "here"}
+                    and chunk[0].tag_ not in _WH_TAGS
                     and len(chunk_text) > 1
                     and not (len(chunk) == 1 and chunk.root.dep_ == "ROOT")
                     and not any(
@@ -235,12 +268,35 @@ class TopicTracker:
                 tail = text[m.end():m.end() + 30]
                 if _FOLLOWED_BY_WORD_RE.match(tail):
                     continue
+            if (word not in _PLACE_PRONOUNS
+                    and self._has_local_antecedent(text[:m.start()])):
+                # The sentence already says what this refers to ("write a note
+                # about India and then read it back"). The stack holds the
+                # *previous* turn's topic, and reaching past a referent that is
+                # right there is how "it" became "what time".
+                logger.debug(f"[TOPIC] '{m.group(0)}' has an antecedent in the "
+                             f"same utterance; not resolving from the stack")
+                continue
             resolved = text[:m.start()] + top_entity + text[m.end():]
             logger.debug(
                 f"[TOPIC] Resolved '{text}' → '{resolved}' (topic: {top_entity})"
             )
             return resolved
         return text
+
+    def _has_local_antecedent(self, before: str) -> bool:
+        """Does the text preceding a pronoun already introduce something?
+
+        Parses only the prefix, so a noun that comes *after* the pronoun ("she
+        likes Figma") is not mistaken for its antecedent. A named entity or a
+        referent chunk counts.
+        """
+        if not before.strip():
+            return False
+        doc = self._ensure_nlp()(before)
+        if any(ent.label_ in _ENTITY_LABELS for ent in doc.ents):
+            return True
+        return any(_is_referent_chunk(chunk) for chunk in doc.noun_chunks)
 
     def get_topic_hint(self) -> str | None:
         if not self._stack:
