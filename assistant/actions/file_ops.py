@@ -243,6 +243,27 @@ def _resolve_file_path(name: str) -> Path | None:
 _SANDBOX_SEARCH_DEPTH = 3
 
 
+def _is_numbered_copy_of(fname: str, name_lower: str) -> bool:
+    """Is `fname` what `create_note` made when `name_lower` was already taken?
+
+    `_unused_note_path` (simple.py) writes `<stem> (<n>)<suffix>` beside an
+    existing note rather than overwriting it. A request for the original name
+    then has two files that are one note written twice, and the older one is
+    stale: a plan that wrote "India" and reads "India" back must read what it
+    just wrote, which is `India (2)`. The convention is the writer's, so it is
+    matched exactly -- digits only, one space, parentheses -- and "India (draft)"
+    or "India Gandhi" are different files.
+    """
+    stem, suffix = Path(fname).stem.lower(), Path(fname).suffix.lower()
+    wanted = Path(name_lower)
+    base, wanted_suffix = wanted.stem, wanted.suffix
+    # "india" matches "india (2).txt"; "india.txt" matches only the same suffix.
+    if wanted_suffix and wanted_suffix != suffix:
+        return False
+    pattern = re.compile(rf"{re.escape(base if wanted_suffix else name_lower)} \(\d+\)")
+    return bool(pattern.fullmatch(stem))
+
+
 def _find_in_sandbox(name: str) -> Path | None:
     """A file under TENKA's own folder, by exact name or stem.
 
@@ -251,7 +272,9 @@ def _find_in_sandbox(name: str) -> Path | None:
     was invisible to her own reader, and "write a note then read it back" failed
     at the read. Exact name or stem only, never substring, for the reason the
     Tier-1 loop below states. Several matches resolve to the most recently
-    modified: the one just written is the one asked about.
+    modified: the one just written is the one asked about. A numbered copy
+    (`India (2)`) counts as a match for `India`, so that holds when a title was
+    already taken.
     """
     from .. import config as _config
 
@@ -268,7 +291,8 @@ def _find_in_sandbox(name: str) -> Path | None:
         for fname in filenames:
             candidate = Path(dirpath) / fname
             if (fname.lower() == name_lower
-                    or candidate.stem.lower() == name_lower):
+                    or candidate.stem.lower() == name_lower
+                    or _is_numbered_copy_of(fname, name_lower)):
                 found.append(candidate)
 
     if not found:
