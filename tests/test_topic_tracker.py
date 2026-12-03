@@ -273,3 +273,61 @@ while True:
         text = "so about that documentary\nwho actually won it"
         resolved = tracker.resolve_query(text)
         assert "World War" in resolved
+
+
+class TestAQuestionIsNotATopic:
+    """Live-test regression. "what time is it" left "what time" on top of the
+    stack, and the next turn's "read it back" reached the planner as "read what
+    time back" -- so the note it had just written was never mentioned."""
+
+    def test_an_interrogative_chunk_is_not_pushed(self, tracker):
+        tracker.push_turn("what time is it", turn_number=1)
+        hint = tracker.get_topic_hint()
+        assert hint is None or "what time" not in hint.lower(), (
+            f"a wh-led chunk became a topic: {hint!r}")
+
+    def test_a_wh_led_chunk_is_not_pushed_for_any_wh_word(self, tracker):
+        """By part-of-speech tag, not by a word list: `which`, `whose` and a
+        wh-word nobody listed behave the same way."""
+        tracker.push_turn("which book is it", turn_number=1)
+        hint = tracker.get_topic_hint()
+        assert hint is None or "which book" not in hint.lower()
+
+    def test_a_real_topic_after_a_question_still_wins(self, tracker):
+        tracker.push_turn("what time is it", turn_number=1)
+        tracker.push_turn("tell me about Mars", turn_number=2)
+        assert "Mars" in tracker.get_topic_hint()
+
+
+class TestAnAntecedentInTheSentenceBeatsTheStack:
+    def test_the_exact_sentence_that_broke_is_left_alone(self, tracker):
+        """Both halves at once: the question is not a topic, and `it` has an
+        antecedent in the sentence (`a note`) that the stack must not override."""
+        tracker.push_turn("what time is it", turn_number=1)
+        text = "write a note about india and then read it back"
+        assert tracker.resolve_query(text) == text
+
+    def test_a_local_antecedent_wins_even_over_a_real_topic(self, tracker):
+        """Isolated from the wh fix: the stack holds a genuine topic, and the
+        sentence still names its own referent."""
+        tracker.push_turn("Tell me about Mars", turn_number=1)
+        text = "open the browser and then close it"
+        resolved = tracker.resolve_query(text)
+        assert "Mars" not in resolved, (
+            f"`it` was resolved past a referent in the same sentence: {resolved!r}")
+
+    def test_a_pronoun_with_nothing_before_it_still_resolves(self, tracker):
+        """The permitted path. A change that stopped resolving altogether would
+        satisfy every test above."""
+        tracker.push_turn("Tell me about Mars", turn_number=1)
+        assert "Mars" in tracker.resolve_query("how far away is it")
+
+    def test_a_noun_after_the_pronoun_is_not_its_antecedent(self, tracker):
+        tracker.push_turn("My friend Karan", turn_number=1)
+        assert "Karan" in tracker.resolve_query("she likes Figma")
+
+    def test_a_place_pronoun_resolves_past_a_noun_before_it(self, tracker):
+        """`the weather` precedes `there` and is not what `there` means."""
+        tracker.push_turn("I am in Pune", turn_number=1)
+        resolved = tracker.resolve_query("what's the weather there?")
+        assert "Pune" in resolved
