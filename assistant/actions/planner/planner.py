@@ -261,7 +261,15 @@ TOOL_MANIFEST = {
         # and did, into a title of "Plan Note" and a body that was the
         # instruction itself. Only the keys listed here are ever accepted from
         # a plan; see `_structured_params`.
-        "structured_params": ("title", "content"),
+        # A mapping, not a tuple: each key carries the sentence a model is shown
+        # beside it in the tool list, so guidance about *this* tool's values
+        # lives with the tool and the prompt text never has to name one.
+        "structured_params": {
+            "title": "a short name for the note",
+            "content": "the full text to save; when the user named only a "
+                       "topic, write the text yourself rather than repeating "
+                       "the instruction",
+        },
         "inline_refs": True,
         "sink": SINK_LOCAL,
         "interactive": False,
@@ -644,7 +652,10 @@ re-plan the remaining work using your summary as context.
 "store_memory" tool for each fact. Do NOT use "create_note" for storing facts. \
 "remember X and remember Y" = two store_memory steps. create_note is for \
 titled documents, not fact storage.
-19. A tool whose description says it "needs" named values (create_note: title and content) takes them in an optional "parameters" object on the step, not only in the goal sentence. For create_note, "title" is a short name and "content" is the actual text to save: when the user named only a topic, write the note's text yourself rather than repeating the instruction. A later step that must use that note refers to it by the same exact title.
+19. A tool listed with Parameters takes those values in an optional \
+"parameters" object on the step, as well as in the goal. Put the real values \
+there, not a description of them. A later step that uses something an \
+earlier step created refers to it by the exact name that step gave it.
 
 {region_hint}
 
@@ -652,7 +663,7 @@ Respond ONLY with a JSON array of step objects. No explanation. No markdown.
 
 Step format:
 {{"step_id": 1, "tool": "tool_name", "goal": "description with $step_N refs", "depends_on": [], "condition": null}}
-A step may also carry "parameters": {{"name": "value"}} where its tool takes them (rule 19).
+A step may also carry "parameters": {{"name": "value"}} for a tool that lists Parameters (rule 19).
 
 EXAMPLES:
 
@@ -741,7 +752,9 @@ failed. Change the approach: add a preparatory step, use a different tool, \
 modify the goal.
 4. If the error is a fundamental capability issue (no API key, hardware \
 disabled, service not configured), return [] — these need user action.
-5. Use the same JSON step format. step_id should continue from {next_step_id}.
+5. Use the same JSON step format. step_id should continue from {next_step_id}. \
+A step whose tool lists Parameters may carry them in an optional "parameters" \
+object.
 
 Respond ONLY with a JSON array of recovery steps, or [] if unrecoverable. \
 No explanation. No markdown.
@@ -948,10 +961,7 @@ async def _attempt_recovery(
             )
             return []
 
-    tool_desc_parts = []
-    for name, info in TOOL_MANIFEST.items():
-        tool_desc_parts.append(f"  - {name}: {info['description']}")
-    tool_descriptions = "\n".join(tool_desc_parts)
+    tool_descriptions = _render_tool_descriptions()
 
     # 6a.5 review H4. This prompt asks a model to emit NEW tool+goal JSON, so
     # it is an instruction position for a PLAN-GENERATING model -- strictly
@@ -1468,6 +1478,25 @@ def _evaluate_condition(condition: str, plan: Plan) -> bool:
 _MAX_STRUCTURED_PARAM_CHARS = 4000
 
 
+def _render_tool_descriptions() -> str:
+    """The tool list a planning prompt shows, one line per manifest row.
+
+    A tool that declares `structured_params` gets them listed on its own line,
+    each with its hint -- so the prompt teaches a tool's parameters from the
+    manifest, and a tool added with a row and nothing else is described
+    completely. No tool is named in the prompt's prose for this to work.
+    """
+    lines = []
+    for name, info in TOOL_MANIFEST.items():
+        line = f"  - {name}: {info['description']}"
+        declared = info.get("structured_params") or {}
+        if declared:
+            line += " Parameters: " + "; ".join(
+                f"{key} ({hint})" for key, hint in declared.items()) + "."
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def _structured_params(tool: str, raw) -> dict:
     """The values a plan step may carry as fields, for `tool`.
 
@@ -1478,7 +1507,7 @@ def _structured_params(tool: str, raw) -> dict:
     to read. Values must be strings -- a note's title and body are text, and a
     nested object has no business reaching a handler's params.
     """
-    allowed = TOOL_MANIFEST.get(tool, {}).get("structured_params") or ()
+    allowed = TOOL_MANIFEST.get(tool, {}).get("structured_params") or {}
     if not allowed or not isinstance(raw, dict):
         return {}
     out: dict = {}
@@ -1536,10 +1565,7 @@ async def _generate_plan(goal: str, llm_func,
     never joined to `goal`, because `goal` becomes `Plan.original_goal` --
     the field the rest of the planner treats as the user's own words.
     """
-    tool_desc_parts = []
-    for name, info in TOOL_MANIFEST.items():
-        tool_desc_parts.append(f"  - {name}: {info['description']}")
-    tool_descriptions = "\n".join(tool_desc_parts)
+    tool_descriptions = _render_tool_descriptions()
 
     from ...core.geolocation import get_cached_region, format_region_hint
     _region_hint = format_region_hint(get_cached_region())
