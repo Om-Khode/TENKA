@@ -827,6 +827,23 @@ async def _drain_and_announce_notifications(bridge: UnityBridge):
 _PROC_OUTCOME_TO_TELEMETRY: dict = {}
 
 
+def _dispatch_outcome(response_text) -> str:
+    """What a dispatch that reported nothing for itself should be recorded as.
+
+    `"refused"` when `execute()` stopped the turn at the capability gate, else
+    `"success"`. The refusal comes back as the dispatch's whole return value --
+    `tests/test_refusal_is_a_failure.py` pins that it is never wrapped -- so
+    `is_capability_refusal` is the right question, and it was never asked here:
+    a remote caller's refused `code_executor` was stored as a success, and the
+    row is what the correction detector and the Task's final status read.
+
+    The pre-dispatch branches already wrote `"refused"` through `_gate`; this is
+    the same word for the same event, reached the other way.
+    """
+    return ("refused" if _actions_module.is_capability_refusal(response_text)
+            else "success")
+
+
 def _init_proc_outcome_map() -> None:
     """Populated at import, in a function so the import stays local to it."""
     from .core.verdict import Outcome
@@ -2535,7 +2552,7 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
             _tracker.latency_action_ms = int((_time.monotonic() - _t0_action) * 1000)
             _tracker.action_dispatched = "planner"
             if _tracker.action_outcome not in _telemetry.HANDLER_REPORTED:
-                _tracker.action_outcome = "success"
+                _tracker.action_outcome = _dispatch_outcome(response_text)
         else:
             # Tool execution — run the matched handler (async for computer agent)
             _task = _task_store.begin(intent_result.intent, source)
@@ -2557,7 +2574,7 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
             # row. The set lives in `telemetry` so a third value cannot be
             # added there and silently fail to work here.
             if _tracker.action_outcome not in _telemetry.HANDLER_REPORTED:
-                _tracker.action_outcome = "success"
+                _tracker.action_outcome = _dispatch_outcome(response_text)
 
         if not _use_streaming:
             try:

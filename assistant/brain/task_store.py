@@ -65,13 +65,18 @@ _repo: Optional["TaskRepo"] = None
 # was a decision. `CANCELLED` is legal from every non-terminal state and means
 # "did not run to completion" without implying it tried.
 #
-# `"refused"` is absent on purpose: a refused turn has no Task, so it never
-# reaches this table.
+# `"refused"` -> `CANCELLED` for the same reason, and it is present because the
+# first draft of this table said it never occurs and was wrong. `begin()` asks
+# the predicate `capability_refusal`; dispatch can also ask
+# `durable_capability_refusal` for an intent in `PERSISTS_AUTHORITY`, which a
+# raised device passes at creation and fails at dispatch. That turn has a Task
+# and ends refused, and an unmapped value would have recorded it `UNCERTAIN`.
 _OUTCOME_TO_STATUS: dict[str, TaskStatus] = {
     "success": TaskStatus.SUCCEEDED,
     "failure": TaskStatus.FAILED,
     "uncertain": TaskStatus.UNCERTAIN,
     "skipped": TaskStatus.CANCELLED,
+    "refused": TaskStatus.CANCELLED,
 }
 
 
