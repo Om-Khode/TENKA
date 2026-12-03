@@ -1,6 +1,7 @@
 """File operations handler: find, read, list, open, write, rename, move, delete."""
 
 import logging
+import os
 import re
 from pathlib import Path
 
@@ -198,7 +199,9 @@ def _resolve_file_path(name: str) -> Path | None:
     1. Absolute path (if given and exists)
     2. SANDBOX_DIR exact match
     3. Current working directory exact match
-    4. Tier-1 find_files with EXACT name matching only
+    4. Anywhere under SANDBOX_DIR (a few levels deep), by exact name or stem --
+       the files TENKA wrote herself, which Tier-1 never looks at
+    5. Tier-1 find_files with EXACT name matching only
        (stem match or full name match — never substring)
     """
     from .. import file_manager
@@ -218,6 +221,10 @@ def _resolve_file_path(name: str) -> Path | None:
     if cwd_candidate.exists():
         return cwd_candidate
 
+    own = _find_in_sandbox(name)
+    if own is not None:
+        return own
+
     matches = file_manager.find_files(name, tier=1)
     name_lower = name.lower()
     for m in matches:
@@ -227,6 +234,76 @@ def _resolve_file_path(name: str) -> Path | None:
             return m
 
     return None
+
+
+# How far below the sandbox root a file TENKA wrote may sit. Notes, sessions and
+# manifests are one or two levels down; the index and database directories are
+# not somewhere a user asks her to read a file from, and an unbounded walk of
+# them on every miss is a cost with no caller.
+_SANDBOX_SEARCH_DEPTH = 3
+
+
+def _find_in_sandbox(name: str) -> Path | None:
+    """A file under TENKA's own folder, by exact name or stem.
+
+    `create_note` writes `<sandbox>/Notes/<title>.txt`, and Tier-1 searches only
+    the user's Desktop, Documents and the like -- so a note she had just written
+    was invisible to her own reader, and "write a note then read it back" failed
+    at the read. Exact name or stem only, never substring, for the reason the
+    Tier-1 loop below states. Several matches resolve to the most recently
+    modified: the one just written is the one asked about.
+    """
+    from .. import config as _config
+
+    name_lower = name.strip().lower()
+    root = _config.SANDBOX_DIR
+    if not name_lower or not root.is_dir():
+        return None
+
+    found: list[Path] = []
+    root_depth = len(root.parts)
+    for dirpath, dirnames, filenames in os.walk(root):
+        if len(Path(dirpath).parts) - root_depth >= _SANDBOX_SEARCH_DEPTH:
+            dirnames[:] = []
+        for fname in filenames:
+            candidate = Path(dirpath) / fname
+            if (fname.lower() == name_lower
+                    or candidate.stem.lower() == name_lower):
+                found.append(candidate)
+
+    if not found:
+        return None
+    try:
+        return max(found, key=lambda p: p.stat().st_mtime)
+    except OSError:
+        return found[0]
+
+
+def _resolve_folder_path(folder: str) -> Path:
+    """A folder named in a `list` request, as a path.
+
+    A path that exists is used as given. A bare name that does not exist falls
+    back to a folder of that name directly under TENKA's own directory,
+    case-insensitively: the planner asks to list "notes" and the folder is
+    `<sandbox>/Notes`. Anything unresolved is returned unchanged, so the
+    caller's "couldn't find that folder" still says what it always said.
+    """
+    from .. import config as _config
+
+    path = Path(folder)
+    if path.exists():
+        return path
+
+    wanted = folder.strip().lower()
+    root = _config.SANDBOX_DIR
+    if wanted and root.is_dir():
+        try:
+            for child in root.iterdir():
+                if child.is_dir() and child.name.lower() == wanted:
+                    return child
+        except OSError:
+            pass
+    return path
 
 
 def _resolve_dest_folder(dest: str) -> list[Path]:
@@ -478,7 +555,7 @@ async def handle_file_task(params: dict, llm_response: str, bridge=None) -> str:
 
     elif op == "list":
         folder_str = op_data.get("folder", desktop)
-        folder_path = Path(folder_str)
+        folder_path = _resolve_folder_path(folder_str)
         logger.info(f"[FILE] Listing: '{folder_path}'")
         items = file_manager.list_folder(folder_path)
         if not items:

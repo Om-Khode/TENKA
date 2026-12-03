@@ -19,6 +19,8 @@ import time
 from pathlib import Path
 from unittest.mock import patch, MagicMock, AsyncMock
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
@@ -427,3 +429,156 @@ def test_execute_destructive_no_pending():
         assert "no pending" in result.lower()
     finally:
         actions.pending_destructive.clear()
+
+
+# ─── 2c. TENKA's own files are findable ──────────────────────────────────────
+# Live-test regression: "write a note about india and then read it back" wrote
+# `<sandbox>/Notes/India.txt` and then failed to read it -- Tier-1 searches the
+# user's Desktop/Documents/etc., never TENKA's own folder.
+
+def _sandbox_with_note(tmp_path):
+    sandbox = tmp_path / "sandbox"
+    (sandbox / "Notes").mkdir(parents=True)
+    note = sandbox / "Notes" / "India.txt"
+    note.write_text("a country", encoding="utf-8")
+    return sandbox, note
+
+
+def test_a_note_in_a_sandbox_subfolder_resolves_by_stem(tmp_path):
+    from assistant.actions.file_ops import _resolve_file_path
+
+    sandbox, note = _sandbox_with_note(tmp_path)
+    with patch("assistant.file_manager.find_files", return_value=[]), \
+         patch("assistant.config.SANDBOX_DIR", sandbox):
+        assert _resolve_file_path("India") == note
+
+
+def test_a_note_resolves_by_full_name_and_case_insensitively(tmp_path):
+    from assistant.actions.file_ops import _resolve_file_path
+
+    sandbox, note = _sandbox_with_note(tmp_path)
+    with patch("assistant.file_manager.find_files", return_value=[]), \
+         patch("assistant.config.SANDBOX_DIR", sandbox):
+        assert _resolve_file_path("india.TXT") == note
+
+
+def test_a_substring_does_not_resolve(tmp_path):
+    """Exact name or stem only. `Ind` finding `India.txt` would make a read or
+    a delete act on a file nobody named."""
+    from assistant.actions.file_ops import _resolve_file_path
+
+    sandbox, _ = _sandbox_with_note(tmp_path)
+    with patch("assistant.file_manager.find_files", return_value=[]), \
+         patch("assistant.config.SANDBOX_DIR", sandbox):
+        assert _resolve_file_path("Ind") is None
+
+
+def test_the_newest_of_several_matches_wins(tmp_path):
+    from assistant.actions.file_ops import _resolve_file_path
+
+    sandbox, old = _sandbox_with_note(tmp_path)
+    (sandbox / "Other").mkdir()
+    new = sandbox / "Other" / "India.txt"
+    new.write_text("newer", encoding="utf-8")
+    os.utime(old, (1_000_000, 1_000_000))
+
+    with patch("assistant.file_manager.find_files", return_value=[]), \
+         patch("assistant.config.SANDBOX_DIR", sandbox):
+        assert _resolve_file_path("India") == new
+
+
+def test_the_search_is_bounded_in_depth(tmp_path):
+    """The index and database directories are not where a read is asked for,
+    and an unbounded walk of them on every miss has no caller."""
+    from assistant.actions.file_ops import _resolve_file_path, _SANDBOX_SEARCH_DEPTH
+
+    sandbox = tmp_path / "sandbox"
+    deep = sandbox.joinpath(*["d"] * (_SANDBOX_SEARCH_DEPTH + 1))
+    deep.mkdir(parents=True)
+    (deep / "buried.txt").write_text("x", encoding="utf-8")
+
+    with patch("assistant.file_manager.find_files", return_value=[]), \
+         patch("assistant.config.SANDBOX_DIR", sandbox):
+        assert _resolve_file_path("buried") is None
+
+
+def test_a_listing_resolves_a_sandbox_folder_by_bare_name(tmp_path):
+    from assistant.actions.file_ops import _resolve_folder_path
+
+    sandbox, _ = _sandbox_with_note(tmp_path)
+    with patch("assistant.config.SANDBOX_DIR", sandbox):
+        assert _resolve_folder_path("notes") == sandbox / "Notes"
+
+
+def test_an_existing_folder_is_used_as_given(tmp_path):
+    from assistant.actions.file_ops import _resolve_folder_path
+
+    sandbox, _ = _sandbox_with_note(tmp_path)
+    elsewhere = tmp_path / "Notes"
+    elsewhere.mkdir()
+    with patch("assistant.config.SANDBOX_DIR", sandbox):
+        assert _resolve_folder_path(str(elsewhere)) == elsewhere
+
+
+def test_an_unknown_folder_comes_back_unchanged(tmp_path):
+    """So the caller's own "couldn't find that folder" still says what it
+    always said."""
+    from assistant.actions.file_ops import _resolve_folder_path
+
+    sandbox, _ = _sandbox_with_note(tmp_path)
+    with patch("assistant.config.SANDBOX_DIR", sandbox):
+        assert _resolve_folder_path("nowhere") == Path("nowhere")
+
+
+# ─── 2d. through the handler, not just the resolvers ─────────────────────────
+
+async def _run_file_task(monkeypatch, tmp_path, op_json, goal):
+    """`handle_file_task` over a real sandbox on disk, with only the two model
+    calls faked. The synthesis stub echoes its prompt, so what the handler
+    *read* is visible in what it returns."""
+    import assistant.actions.file_ops as file_ops
+    import assistant.llm.contracts as contracts
+    import assistant.memory as memory
+    import assistant.file_manager as fm
+
+    async def _intent(prompt, **kw):
+        return op_json
+
+    async def _synth(prompt, **kw):
+        return prompt
+
+    monkeypatch.setattr(contracts, "ask_for_intent", _intent)
+    monkeypatch.setattr(contracts, "ask_for_synthesis", _synth)
+    monkeypatch.setattr(memory, "get_recent", lambda n=2: [])
+    monkeypatch.setattr(fm, "find_files", lambda *a, **k: [])
+    monkeypatch.setattr(fm, "get_user_folder", lambda k: tmp_path / "nowhere")
+    return await file_ops.handle_file_task({"goal": goal}, "")
+
+
+@pytest.mark.asyncio
+async def test_the_read_op_reads_a_note_tenka_just_wrote(monkeypatch, tmp_path):
+    """The live failure, end to end: `{"op": "read", "name": "India"}` over a
+    sandbox holding `Notes/India.txt` used to answer "couldn't find a file"."""
+    sandbox, _ = _sandbox_with_note(tmp_path)
+    monkeypatch.setattr("assistant.config.SANDBOX_DIR", sandbox)
+
+    out = await _run_file_task(
+        monkeypatch, tmp_path, '{"op": "read", "name": "India"}',
+        "read the note about India")
+
+    assert "a country" in out, f"the note's body never reached the reply: {out!r}"
+    assert "couldn't find" not in out
+
+
+@pytest.mark.asyncio
+async def test_the_list_op_lists_a_sandbox_folder_by_bare_name(
+        monkeypatch, tmp_path):
+    sandbox, _ = _sandbox_with_note(tmp_path)
+    monkeypatch.setattr("assistant.config.SANDBOX_DIR", sandbox)
+
+    out = await _run_file_task(
+        monkeypatch, tmp_path, '{"op": "list", "folder": "notes"}',
+        "list my notes")
+
+    assert "India.txt" in out, f"the folder was not listed: {out!r}"
+    assert "couldn't find or access" not in out
