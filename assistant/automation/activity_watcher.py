@@ -163,3 +163,26 @@ class ActivityWatcher:
             self._thread.join(timeout=2)
             self._thread = None
         self._store.clear()
+
+
+# ─── Wiring ──────────────────────────────────────────────────────────────────
+
+class ActivityProvider:
+    """The summary as `brain.world` reads it."""
+
+    def snapshot(self):
+        return activity_store.get(now=time.monotonic(),
+                                  expiry_secs=config.ACTIVITY_EXPIRY_SECS)
+
+
+def start_if_enabled(bus, *, factory: Callable = ActivityWatcher):
+    """A running watcher, or `None` when the feature is off or cannot start."""
+    if not config.ACTIVITY_ENABLED:
+        return None
+    try:
+        watcher = factory(activity_store)
+        watcher.start(bus=bus)
+    except Exception as e:  # noqa: BLE001 -- optional; never stops startup
+        logger.warning("[ACTIVITY] could not start: %s", e)
+        return None
+    return watcher
