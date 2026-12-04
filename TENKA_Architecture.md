@@ -220,6 +220,7 @@ assistant/
     native.py              # Terminator wrapper (Windows UI Automation tree)
     event_bus.py           # Event-driven monitor pump
     event_sources/         # Media (SMTC), Window (WinEventHook), …
+    activity_watcher.py    # Activity awareness: triggers, policy, focused-control reader
     browser/               # Playwright + CDP
     vision/                # Vision-loop fallback (computer_task last resort)
 
@@ -325,6 +326,23 @@ core/  →  config  →  storage/, llm/  →  domain  →  automation/  →  act
 `io/` is parallel to domain and may import `core/`, `config` only. **`io/` may NEVER import `actions/` or `main.py`.** `config.py` may NEVER read SQLite directly. `io/api/` (the Studio remote-control surface, §15) holds to the same rule as its own dedicated contract, for the same reason: a shortcut into `actions/` from the API layer is exactly the shortcut the `io/` boundary as a whole exists to forbid.
 
 These boundaries are enforced by **`import-linter`** via `pyproject.toml`, currently five contracts, and run on every commit through a pre-commit hook. Violations are CI-blocking. Run `lint-imports` locally before pushing.
+
+---
+
+### Activity awareness (off by default)
+
+A silent, in-memory summary of what you are doing, shown by `/activity`. It never speaks
+first and nothing about it is written to disk.
+
+- **Triggers:** a pause after typing, or a window switch. Keys are counted, never read;
+  synthesised input is ignored. No timer calls a model.
+- **Read:** `automation/focus_reader.py` reads the focused control only (UI Automation),
+  nothing from password fields.
+- **Policy:** `activity_app_policies` maps a process name to `off`, `local` (default) or
+  `cloud`. Both the field's process and the window's must allow it; the stricter wins.
+  There is no fallback from `local` to a cloud model.
+- **Local only:** `activity_*` settings cannot be changed from Studio.
+- `brain/world.py` `snapshot()` returns the summary or `None`.
 
 ---
 
