@@ -7,6 +7,10 @@ from .event_sources.base import normalize_process_name
 _POLICIES = ("off", "local", "cloud")
 
 
+def stricter(first: str, second: str) -> str:
+    return min(first, second, key=_POLICIES.index)
+
+
 def policy_for(process_name: str, *, overrides: str, default: str) -> str:
     """`off`, `local` or `cloud`. Anything unreadable is `off`."""
     name = normalize_process_name(process_name or "")

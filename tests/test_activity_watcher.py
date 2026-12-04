@@ -19,6 +19,7 @@ class Rig:
     def __init__(self):
         self.now = 1000.0
         self.app, self.status = "someapp", "ok"
+        self.window_app = ""
         self.reply = REPLY
         self.reads, self.asks = 0, []
         self.during_ask = lambda: None
@@ -33,7 +34,7 @@ class Rig:
             return FocusText("not_allowed", self.app, "")
         self.reads += 1
         text = EXCERPT if self.status == "ok" else ""
-        return FocusText(self.status, self.app, text)
+        return FocusText(self.status, self.app, text, self.window_app or self.app)
 
     def ask(self, excerpt, app, *, route):
         self.asks.append((excerpt, app, route))
@@ -250,3 +251,62 @@ def test_start_wires_both_triggers_and_stop_unwires(rig):
     finally:
         rig.watcher.stop()
     assert built[0].running is False and bus._listeners == []
+
+
+@pytest.mark.parametrize("policies,route", [
+    ("outerapp:cloud", "local"),
+    ("someapp:cloud", "local"),
+    ("someapp:cloud,outerapp:cloud", "cloud"),
+    ("someapp:cloud,outerapp:off", None),
+])
+def test_route_is_the_stricter_of_element_and_window(rig, monkeypatch, policies, route):
+    monkeypatch.setattr(config, "ACTIVITY_APP_POLICIES", policies)
+    rig.window_app = "outerapp"
+    trigger(rig)
+    assert [a[2] for a in rig.asks] == ([route] if route else [])
+
+
+def test_window_app_switched_off_during_the_call_discards(rig, monkeypatch):
+    rig.window_app = "outerapp"
+    rig.during_ask = lambda: monkeypatch.setattr(
+        config, "ACTIVITY_APP_POLICIES", "outerapp:off")
+    trigger(rig)
+    assert rig.asks and rig.state() is None
+
+
+def test_injected_key_events_are_not_counted(rig):
+    built = []
+
+    class Listener:
+        def __init__(self, on_press):
+            self.on_press = on_press
+            built.append(self)
+
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+    rig.watcher.start(bus=EventBus(), listener_factory=Listener)
+    try:
+        for _ in range(20):
+            built[0].on_press("q", True)
+        assert rig.watcher._keys == 0
+        built[0].on_press("q", False)
+        assert rig.watcher._keys == 1
+    finally:
+        rig.watcher.stop()
+
+
+def test_pynput_hands_the_callback_its_injected_flag():
+    """Without this the `injected` argument is silently trimmed away."""
+    util = pytest.importorskip("pynput._util")
+    import inspect
+    seen = []
+    rig_callback = aw._key_callback(lambda: seen.append("counted"))
+    wrapped = util.AbstractListener._wrap(None, rig_callback, 2)
+    assert len(inspect.signature(wrapped).parameters) == 2
+    wrapped("q", True)
+    wrapped("q", False)
+    assert seen == ["counted"]

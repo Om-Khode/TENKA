@@ -16,8 +16,9 @@ from .event_sources.base import normalize_process_name
 @dataclass(frozen=True)
 class FocusText:
     status: str
-    app: str
+    app: str            # process of the focused element
     text: str
+    window_app: str = ""  # process of the window the user sees
 
 
 class _Constants:
@@ -76,6 +77,13 @@ def _process_name(pid: int) -> str:
         kernel32.CloseHandle(handle)
 
 
+def _foreground_name() -> str:
+    user32 = ctypes.windll.user32
+    pid = ctypes.wintypes.DWORD()
+    user32.GetWindowThreadProcessId(user32.GetForegroundWindow(), ctypes.byref(pid))
+    return _process_name(pid.value) if pid.value else ""
+
+
 def _get_focused():
     """`(element, constants)`. COM must be initialised on the calling thread."""
     import comtypes
@@ -96,16 +104,20 @@ def read_focused_control(
     allowed: Callable[[str], bool],
     get_focused: Callable = _get_focused,
     process_name: Callable[[int], str] = _process_name,
+    foreground_name: Callable[[], str] = _foreground_name,
 ) -> FocusText:
-    """`allowed(app)` is asked before the control's content is touched, with the
-    process of the element about to be read -- focus can move after a trigger."""
-    app = ""
+    """`allowed(app)` is asked before the control's content is touched, for the
+    process of the element about to be read and for the foreground window's.
+    Focus can move after a trigger, and some apps render through a host process,
+    so the app the user configured may be either one."""
+    app = window = ""
     try:
         element, uia = get_focused()
         app = process_name(element.CurrentProcessId)
-        if not app or not allowed(app):
-            return FocusText("not_allowed", app, "")
+        window = foreground_name()
+        if not app or not window or not allowed(app) or not allowed(window):
+            return FocusText("not_allowed", app, "", window)
         status, text = read_element(element, limit=limit, uia=uia)
     except Exception as e:  # noqa: BLE001
-        return FocusText(f"error:{type(e).__name__}", app, "")
-    return FocusText(status, app, text)
+        return FocusText(f"error:{type(e).__name__}", app, "", window)
+    return FocusText(status, app, text, window)
