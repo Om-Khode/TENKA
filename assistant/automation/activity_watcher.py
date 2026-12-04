@@ -70,7 +70,8 @@ class ActivityWatcher:
         self._keys = 0
         self._last_key = 0.0
         self._focus_at: float | None = None
-        self._last_attempt: float | None = None
+        self._last_call: float | None = None  # last time a model was asked
+        self._held = False                    # a trigger waiting for the gap
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._listener = None
@@ -103,15 +104,18 @@ class ActivityWatcher:
 
     def tick(self) -> None:
         now = self._clock()
-        if not self._take_trigger(now):
+        fired = self._take_trigger(now)
+        if not (fired or self._held):
             return
-        # Inside the gap the trigger is dropped, not saved up.
-        if (self._last_attempt is not None
-                and now - self._last_attempt < config.ACTIVITY_MIN_GAP_SECS):
-            logger.info("[ACTIVITY] trigger skipped: %ds since the last reading",
-                        now - self._last_attempt)
+        # The gap limits model calls. A trigger inside it waits and runs once.
+        if (self._last_call is not None
+                and now - self._last_call < config.ACTIVITY_MIN_GAP_SECS):
+            if not self._held:
+                logger.info("[ACTIVITY] trigger held: %ds since the last model call",
+                            now - self._last_call)
+                self._held = True
             return
-        self._last_attempt = now
+        self._held = False
         try:
             self._observe()
         except Exception as e:  # noqa: BLE001 -- type only: a message can quote text
@@ -131,6 +135,7 @@ class ActivityWatcher:
         route = _route(got.app, got.window_app)
         if route == "off":
             return
+        self._last_call = self._clock()
         raw = self._ask(excerpt, got.app, route=route)
         # The user may have switched it off while the model was answering.
         if not config.ACTIVITY_ENABLED or _route(got.app, got.window_app) != route:
@@ -173,6 +178,7 @@ class ActivityWatcher:
 
     def stop(self) -> None:
         self._stop.set()
+        self._held = False
         if self._listener is not None:
             self._listener.stop()
             self._listener = None
