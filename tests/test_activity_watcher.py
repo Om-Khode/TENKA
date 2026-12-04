@@ -20,6 +20,7 @@ class Rig:
         self.now = 1000.0
         self.app, self.status = "someapp", "ok"
         self.window_app = ""
+        self.edited = True  # False: the field holds the same text every time
         self.reply = REPLY
         self.reads, self.asks = 0, []
         self.during_ask = lambda: None
@@ -33,7 +34,8 @@ class Rig:
         if not allowed(self.app):
             return FocusText("not_allowed", self.app, "")
         self.reads += 1
-        text = EXCERPT if self.status == "ok" else ""
+        text = EXCERPT + (f" {self.reads}" if self.edited else "")
+        text = text if self.status == "ok" else ""
         return FocusText(self.status, self.app, text, self.window_app or self.app)
 
     def ask(self, excerpt, app, *, route):
@@ -369,3 +371,63 @@ def test_a_held_trigger_is_logged_once(rig, caplog):
         rig.type(10)
         rig.run(10)
     assert caplog.text.count("trigger held") == 1
+
+
+# Switching back to an untouched field must not cost another model call.
+def switch(rig, after):
+    rig.run(after)
+    rig.watcher.note_focus_change()
+    rig.run(5)
+
+
+def test_unchanged_text_refreshes_without_a_call(rig, caplog):
+    rig.edited = False
+    switch(rig, 0)
+    first = rig.state()
+    rig.reply = '{"activity":"reading","topic":"migration","confidence":0.9}'
+    with caplog.at_level(logging.INFO, logger="activity"):
+        switch(rig, 100)
+    got = rig.state()
+    assert len(rig.asks) == 1
+    assert got.activity == "writing" and got.since == first.since
+    assert got.observed_at > first.observed_at
+    assert "unchanged" in caplog.text and "zebramarker" not in caplog.text
+
+
+def test_unchanged_text_starts_no_gap(rig):
+    rig.edited = False
+    switch(rig, 0)
+    switch(rig, 100)
+    rig.edited = True
+    switch(rig, 1)
+    assert len(rig.asks) == 2
+
+
+@pytest.mark.parametrize("change", ["app", "policy", "expired", "no_reply"])
+def test_the_same_text_is_asked_again(rig, monkeypatch, change):
+    rig.edited = False
+    if change == "no_reply":
+        rig.reply = None
+    switch(rig, 0)
+    if change == "app":
+        rig.app = "otherapp"
+    if change == "policy":
+        monkeypatch.setattr(config, "ACTIVITY_APP_POLICIES", "someapp:cloud")
+    switch(rig, 700 if change == "expired" else 100)
+    assert len(rig.asks) == 2
+
+
+def test_another_apps_reading_replaces_the_remembered_one(rig):
+    rig.edited = False
+    switch(rig, 0)
+    rig.app = "otherapp"
+    switch(rig, 100)
+    rig.app = "someapp"
+    switch(rig, 100)
+    assert len(rig.asks) == 3 and rig.state().app == "someapp"
+
+
+def test_the_text_itself_is_not_kept(rig):
+    switch(rig, 0)
+    kept = repr(vars(rig.watcher))
+    assert "zebramarker" not in kept

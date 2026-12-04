@@ -335,7 +335,8 @@ A silent, in-memory summary of what you are doing, shown by `/activity`. It neve
 first and nothing about it is written to disk.
 
 - **Triggers:** a pause after typing, or a window switch. Keys are counted, never read;
-  synthesised input is ignored. No timer calls a model.
+  synthesised input is ignored. No timer calls a model,
+  at most one call per gap, and unchanged text is not sent again.
 - **Read:** `automation/focus_reader.py` reads the focused control only (UI Automation),
   nothing from password fields.
 - **Policy:** `activity_app_policies` maps a process name to `off`, `local` (default) or
