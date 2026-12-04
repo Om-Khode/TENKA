@@ -1933,3 +1933,32 @@ removes one way to reach the hazard and none of the hazard.
 long enough that the only way to stop it is the abort key is a reply that puts
 users on the most dangerous path in the system. The project rule -- TTS under
 120 characters -- is not about politeness.
+
+## KI-45: A plan that types an earlier step's text types the placeholder and reports success
+
+**Severity:** Medium. **Status:** open.
+
+**Symptom.** "open notepad and write about india in 1500 words" produced a
+three-step plan: open the app, write the essay, type it. Notepad received the
+words "the text generated in the output of step two into the currently open
+Notepad window." and all three steps reported `SUCCESS`.
+
+**Mechanism.**
+
+- `computer_task` accepts no prior-step output, deliberately (the planner's data
+  fence). The reference is dropped and logged, and the goal keeps a bare "the
+  output of step two".
+- The planner still generates plans that depend on such a reference.
+- The router's type shortcut treats a long text after "type" as literal content,
+  so it types the leftover phrase without asking a model.
+- Nothing checks that what was typed is the text that was asked for.
+
+**Effect.** Any "generate something, then put it into an app" request writes the
+wrong text into the user's document and claims it worked.
+
+**Shape of a fix, not a prescription.** Keep the fence. A step whose reference
+was dropped should fail with a message saying so, not run. Supporting the
+request properly needs a data path that delivers the earlier output as literal
+text to a typing action, never as part of a goal a model reads.
+
+**Found** 2026-12-04 during an unrelated live test.
