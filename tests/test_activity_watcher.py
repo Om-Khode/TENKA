@@ -95,15 +95,48 @@ def test_focus_change_reads_once_after_settling(rig):
     assert rig.reads == 1
 
 
-def test_trigger_inside_the_gap_is_dropped_not_queued(rig):
+def test_triggers_inside_the_gap_are_held_and_run_once(rig):
     rig.watcher.note_focus_change()
     rig.run(10)
     rig.watcher.note_focus_change()
+    rig.run(5)
+    rig.type(10)
+    rig.run(10)
+    assert len(rig.asks) == 1, "asked again inside the gap"
     rig.run(300)
-    assert rig.reads == 1
+    assert len(rig.asks) == 2, "held triggers must run exactly once"
+
+
+@pytest.mark.parametrize("setup", [{"status": "empty"}, {"app": "offapp"}])
+def test_a_reading_that_reaches_no_model_starts_no_gap(rig, monkeypatch, setup):
+    monkeypatch.setattr(config, "ACTIVITY_APP_POLICIES", "offapp:off")
+    for key, value in setup.items():
+        setattr(rig, key, value)
     rig.watcher.note_focus_change()
     rig.run(5)
-    assert rig.reads == 2
+    rig.app, rig.status = "someapp", "ok"
+    rig.type(10)
+    rig.run(6)
+    assert len(rig.asks) == 1
+
+
+def test_a_call_with_no_reply_still_starts_the_gap(rig):
+    rig.reply = None
+    rig.watcher.note_focus_change()
+    rig.run(10)
+    rig.watcher.note_focus_change()
+    rig.run(20)
+    assert len(rig.asks) == 1
+
+
+def test_stop_forgets_a_held_trigger(rig):
+    rig.watcher.note_focus_change()
+    rig.run(10)
+    rig.watcher.note_focus_change()
+    rig.run(5)
+    rig.watcher.stop()
+    rig.run(300)
+    assert len(rig.asks) == 1
 
 
 def test_synthetic_typing_is_not_counted(rig):
@@ -329,10 +362,10 @@ def test_each_outcome_is_logged_without_content(rig, caplog, setup, expected):
     assert "zebramarker" not in caplog.text and "migration" not in caplog.text
 
 
-def test_a_dropped_trigger_is_logged(rig, caplog):
+def test_a_held_trigger_is_logged_once(rig, caplog):
     rig.watcher.note_focus_change()
     rig.run(10)
     with caplog.at_level(logging.INFO, logger="activity"):
         rig.type(10)
         rig.run(10)
-    assert "trigger skipped" in caplog.text
+    assert caplog.text.count("trigger held") == 1

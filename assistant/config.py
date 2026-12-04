@@ -749,7 +749,7 @@ ACTIVITY_PAUSE_SECS = _runtime_setting(
 )
 ACTIVITY_MIN_GAP_SECS = _runtime_setting(
     "activity_min_gap_secs", 60.0, cast=float,
-    description="Shortest time between two readings.",
+    description="Shortest time between two model calls.",
     local_only=True,
 )
 ACTIVITY_EXPIRY_SECS = _runtime_setting(
