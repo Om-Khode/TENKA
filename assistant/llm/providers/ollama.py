@@ -12,7 +12,7 @@ import logging
 import requests
 
 from ... import config
-from .base import ProviderResult
+from .base import ProviderResult, is_sensitive, safe_error
 
 logger = logging.getLogger("llm")
 
@@ -21,6 +21,7 @@ logger = logging.getLogger("llm")
 
 class OllamaProvider:
     name = "ollama"
+    supports_sensitive = True
 
     def is_available(self) -> bool:
         # Ollama has no API key — availability depends on the server being up.
@@ -58,13 +59,18 @@ class OllamaProvider:
             },
         }
 
+        if is_sensitive():
+            # A thinking model otherwise spends the token budget before answering.
+            payload["think"] = False
+
         try:
             resp = requests.post(url, json=payload, timeout=config.LLM_TIMEOUT)
             resp.raise_for_status()
 
             data = resp.json()
             text = data.get("message", {}).get("content", "").strip()
-            logger.info(f'[LLM] Falling back to Ollama — response: "{text[:100]}..."')
+            if not is_sensitive():
+                logger.info(f'[LLM] Falling back to Ollama — response: "{text[:100]}..."')
             if not text:
                 return None
             return ProviderResult(
@@ -80,7 +86,7 @@ class OllamaProvider:
             )
             return None
         except Exception as e:
-            logger.error(f"[LLM] Ollama error: {e}")
+            logger.error(f"[LLM] Ollama error: {safe_error(e)}")
             return None
 
     async def stream(
