@@ -122,9 +122,10 @@ def test_whitespace_is_collapsed_and_blank_is_empty():
     assert read(element("   \r\n   ")) == ("empty", "")
 
 
-def focused(el, allowed):
+def focused(el, allowed, window="someapp"):
     return read_focused_control(limit=100, allowed=allowed,
                                 get_focused=lambda: (el, UIA),
+                                foreground_name=lambda: window,
                                 process_name=lambda pid: {7: "someapp"}.get(pid, ""))
 
 
@@ -132,7 +133,7 @@ def test_policy_follows_the_process_of_the_element_read():
     asked = []
     got = focused(element("words"), lambda app: asked.append(app) or True)
     assert (got.app, got.status, got.text) == ("someapp", "ok", "words")
-    assert asked == ["someapp"]
+    assert asked == ["someapp", "someapp"]  # element, then window
 
 
 def test_disallowed_app_is_never_read():
@@ -151,3 +152,21 @@ def test_no_focused_element_reads_nothing():
         raise OSError("elevated window")
     got = read_focused_control(limit=10, allowed=lambda a: True, get_focused=boom)
     assert got.text == "" and got.status == "error:OSError"
+
+
+# A host process can own the focused element of another app's window.
+def test_the_window_app_must_be_allowed_too():
+    el = element("words")
+    got = focused(el, lambda app: app != "outerapp", window="outerapp")
+    assert got.status == "not_allowed" and el.asked == []
+
+
+def test_the_window_app_is_reported():
+    got = focused(element("words"), lambda app: True, window="outerapp")
+    assert (got.app, got.window_app, got.status) == ("someapp", "outerapp", "ok")
+
+
+def test_unnamed_window_is_never_read():
+    el = element("words")
+    assert focused(el, lambda app: True, window="").status == "not_allowed"
+    assert el.asked == []

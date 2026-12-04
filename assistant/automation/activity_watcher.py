@@ -16,7 +16,7 @@ from .. import config
 from ..core.activity import ActivityStore, parse_reading
 from ..core.redact import redact_secrets_strict
 from ..llm.contracts import ask_for_activity
-from .activity_policy import policy_for
+from .activity_policy import policy_for, stricter
 from .focus_reader import read_focused_control
 
 logger = logging.getLogger("activity")
@@ -39,6 +39,19 @@ def _synthetic_input() -> bool:
 def _policy(app: str) -> str:
     return policy_for(app, overrides=config.ACTIVITY_APP_POLICIES,
                       default=config.ACTIVITY_DEFAULT_POLICY)
+
+
+def _route(app: str, window_app: str) -> str:
+    return stricter(_policy(app), _policy(window_app or app))
+
+
+def _key_callback(note: Callable[[], None]) -> Callable:
+    """The key is received and deliberately not passed on. `injected` marks
+    synthesised input, TENKA's own included, whichever code path sent it."""
+    def on_press(_key, injected=False):
+        if not injected:
+            note()
+    return on_press
 
 
 class ActivityWatcher:
@@ -113,12 +126,12 @@ class ActivityWatcher:
             logger.debug("[ACTIVITY] nothing read from %s: %s", got.app, got.status)
             return
         excerpt = redact_secrets_strict(got.text)
-        route = _policy(got.app)
+        route = _route(got.app, got.window_app)
         if route == "off":
             return
         raw = self._ask(excerpt, got.app, route=route)
         # The user may have switched it off while the model was answering.
-        if not config.ACTIVITY_ENABLED or _policy(got.app) != route:
+        if not config.ACTIVITY_ENABLED or _route(got.app, got.window_app) != route:
             return
         self._store.update(
             parse_reading(got.app, raw, min_confidence=config.ACTIVITY_MIN_CONFIDENCE),
@@ -135,8 +148,7 @@ class ActivityWatcher:
             from pynput import keyboard
             listener_factory = keyboard.Listener
 
-        # The key is received and deliberately not passed on.
-        self._listener = listener_factory(on_press=lambda _key: self.note_key())
+        self._listener = listener_factory(on_press=_key_callback(self.note_key))
         self._listener.daemon = True
         self._listener.start()
         self._bus = bus
