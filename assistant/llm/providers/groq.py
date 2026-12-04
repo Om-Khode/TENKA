@@ -14,7 +14,7 @@ import os
 import requests
 
 from ... import config
-from .base import ProviderResult
+from .base import ProviderResult, is_sensitive, safe_error
 
 logger = logging.getLogger("llm")
 
@@ -41,6 +41,7 @@ _current_groq_key = next(_groq_key_cycle) if _groq_key_cycle else None
 
 class GroqProvider:
     name = "groq"
+    supports_sensitive = True
 
     def is_available(self) -> bool:
         return bool(_current_groq_key or getattr(config, "GROQ_API_KEY", ""))
@@ -133,7 +134,8 @@ class GroqProvider:
                 text = _re.sub(r'<think>.*?</think>\s*', '', text, flags=_re.DOTALL).strip()
             if not text:
                 raise ValueError("Groq response empty after stripping think tags")
-            logger.info(f'[LLM] Using Groq ({target_model}) — response: "{text[:100]}..."')
+            if not is_sensitive():
+                logger.info(f'[LLM] Using Groq ({target_model}) — response: "{text[:100]}..."')
             _tin = _tout = None
             try:
                 _tin = response.usage.prompt_tokens
@@ -148,9 +150,9 @@ class GroqProvider:
         except Exception as e:
             error_str = str(e).lower()
             if "429" in error_str or "rate" in error_str:
-                logger.warning(f"[LLM] Groq rate-limited: {e}")
+                logger.warning(f"[LLM] Groq rate-limited: {safe_error(e)}")
             else:
-                logger.error(f"[LLM] Groq error: {e}")
+                logger.error(f"[LLM] Groq error: {safe_error(e)}")
             return None
 
     async def stream(
