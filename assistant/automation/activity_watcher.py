@@ -6,6 +6,7 @@ variables for one pass and is neither stored nor logged.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import sys
 import threading
@@ -72,6 +73,7 @@ class ActivityWatcher:
         self._focus_at: float | None = None
         self._last_call: float | None = None  # last time a model was asked
         self._held = False                    # a trigger waiting for the gap
+        self._last_read = None                # (digest, Reading), never the text
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._listener = None
@@ -135,7 +137,17 @@ class ActivityWatcher:
         route = _route(got.app, got.window_app)
         if route == "off":
             return
-        self._last_call = self._clock()
+        # An untouched field: refresh "last seen" and ask nobody.
+        digest = hashlib.sha256(
+            repr((got.app, route, excerpt)).encode("utf-8", "replace")).digest()
+        now = self._clock()
+        if (self._last_read is not None and self._last_read[0] == digest
+                and self._store.get(now=now, expiry_secs=config.ACTIVITY_EXPIRY_SECS)):
+            logger.info("[ACTIVITY] %s: unchanged", got.app)
+            self._store.update(self._last_read[1], now=now,
+                               expiry_secs=config.ACTIVITY_EXPIRY_SECS)
+            return
+        self._last_call = now
         raw = self._ask(excerpt, got.app, route=route)
         # The user may have switched it off while the model was answering.
         if not config.ACTIVITY_ENABLED or _route(got.app, got.window_app) != route:
@@ -147,6 +159,8 @@ class ActivityWatcher:
                    else "unusable reply" if raw else "no reply")
         logger.info("[ACTIVITY] %s (%s, %d chars): %s",
                     got.app, route, len(excerpt), outcome)
+        if reading:
+            self._last_read = (digest, reading)
         self._store.update(reading, now=self._clock(),
                            expiry_secs=config.ACTIVITY_EXPIRY_SECS)
 
