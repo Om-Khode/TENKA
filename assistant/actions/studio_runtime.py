@@ -415,6 +415,11 @@ class LiveSettingsRuntime:
             if meta is None:
                 rejected[key] = "unknown setting"
                 continue
+            # Settings that widen what leaves the machine, or what is read on
+            # it, are changed by someone at the keyboard only.
+            if meta.get("local_only"):
+                rejected[key] = "only settable at this computer"
+                continue
             # No env check. runtime_config resolves DB before env, so a stored
             # value legitimately takes precedence over an environment one --
             # refusing the save here would invent a rule the assistant does not
