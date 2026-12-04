@@ -42,6 +42,9 @@ def _policy(app: str) -> str:
                       default=config.ACTIVITY_DEFAULT_POLICY)
 
 
+_MIN_TEXT_CHARS = 20  # less than this says nothing about an activity
+
+
 def _route(app: str, window_app: str) -> str:
     return stricter(_policy(app), _policy(window_app or app))
 
@@ -136,6 +139,10 @@ class ActivityWatcher:
         excerpt = redact_secrets_strict(got.text)
         route = _route(got.app, got.window_app)
         if route == "off":
+            return
+        if len(excerpt.strip()) < _MIN_TEXT_CHARS:
+            logger.info("[ACTIVITY] %s: too short (%d chars)",
+                        got.app, len(excerpt.strip()))
             return
         # An untouched field: refresh "last seen" and ask nobody.
         digest = hashlib.sha256(
