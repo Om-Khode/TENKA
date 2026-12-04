@@ -23,7 +23,7 @@ from typing import Optional
 from . import config, settings
 
 
-RESERVED = {"help", "config", "set", "reset", "compress", "promote", "studio"}
+RESERVED = {"help", "config", "set", "reset", "compress", "promote", "studio", "activity"}
 
 
 # ─── Resolving the running `assistant.main` ────────────────────────────────
@@ -92,6 +92,7 @@ HELP_TEXT = """Runtime config commands:
   /reset <key>               — revert to default
   /compress                  — compress conversation history
   /promote                   — trigger a manifest-based promotion cycle (background)
+  /activity                  — what TENKA thinks you are doing
   /studio devices            — list Studio device tokens
   /studio pair [label]       — mint a pairing code + QR for a new device
   /studio revoke <device_id> — revoke one Studio device
@@ -148,6 +149,9 @@ def handle(text: str) -> str:
 
     if cmd == "studio":
         return _studio_command(parts[1:])
+
+    if cmd == "activity":
+        return _activity_summary()
 
     # Shortcut form: /<key> [value]
     key = cmd
@@ -299,6 +303,35 @@ def _promote_me1() -> str:
         )
         return f"manifest-based promotion scheduling failed: {e}"
     return "manifest-based promotion cycle scheduled. Results will be logged."
+
+
+# ─── Activity summary ────────────────────────────────────────────────────────
+
+
+def _activity_summary() -> str:
+    """The first line is fixed: a voice-sourced command speaks only that line,
+    and what the user is doing must not be read out to the room."""
+    import time
+
+    from .brain import world
+
+    first = "Activity shown on console."
+    if not config.ACTIVITY_ENABLED:
+        return (f"{first}\nActivity awareness is off. "
+                "/set activity_enabled true, then restart.")
+    state = world.snapshot()
+    if state is None:
+        return f"{first}\nI don't know what you're doing right now."
+
+    lines = [first, f"app: {state.app}", f"activity: {state.activity}"]
+    if state.topic:
+        lines.append(f"topic: {state.topic}")
+    if state.guess:
+        lines.append(f"guess: {state.guess} (guess)")
+    now = time.monotonic()
+    lines.append(f"for: {int((now - state.since) // 60)} min "
+                 f"(last seen {int(now - state.observed_at)}s ago)")
+    return "\n".join(lines)
 
 
 # ─── Studio device revocation ──────────────────────────────────────────────

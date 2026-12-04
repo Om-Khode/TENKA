@@ -10,7 +10,7 @@ import base64
 import logging
 
 from ... import config
-from .base import ProviderResult
+from .base import ProviderResult, is_sensitive, safe_error
 
 logger = logging.getLogger("llm")
 
@@ -54,6 +54,7 @@ def _close_genai_client(client) -> None:
 
 class GeminiProvider:
     name = "gemini"
+    supports_sensitive = True
 
     def is_available(self) -> bool:
         return bool(getattr(config, "GEMINI_API_KEY", ""))
@@ -140,7 +141,8 @@ class GeminiProvider:
                 text = _re.sub(r'<think>.*?</think>\s*', '', text, flags=_re.DOTALL).strip()
             if not text:
                 raise ValueError("Gemini returned empty content")
-            logger.info(f'[LLM] Using Gemini ({target_model}) — response: "{text[:100]}..."')
+            if not is_sensitive():
+                logger.info(f'[LLM] Using Gemini ({target_model}) — response: "{text[:100]}..."')
             _tin = _tout = None
             try:
                 um = response.usage_metadata
@@ -156,11 +158,11 @@ class GeminiProvider:
         except Exception as e:
             error_str = str(e).lower()
             if "429" in error_str or "rate" in error_str or "quota" in error_str or "resource_exhausted" in error_str:
-                logger.warning(f"[LLM] Gemini rate-limited: {e}")
+                logger.warning(f"[LLM] Gemini rate-limited: {safe_error(e)}")
             elif "503" in error_str or "unavailable" in error_str or "overloaded" in error_str:
-                logger.warning(f"[LLM] Gemini transiently unavailable (503), falling back: {e}")
+                logger.warning(f"[LLM] Gemini transiently unavailable (503), falling back: {safe_error(e)}")
             else:
-                logger.error(f"[LLM] Gemini error: {e}")
+                logger.error(f"[LLM] Gemini error: {safe_error(e)}")
             return None
         finally:
             _close_genai_client(client)

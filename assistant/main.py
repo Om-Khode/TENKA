@@ -3815,6 +3815,13 @@ async def async_main():
     except Exception as e:
         logger.warning("[event-monitor] EventBus failed to start (non-critical): %s", e)
 
+    # Activity awareness (off unless `activity_enabled`)
+    from .automation import activity_watcher as _activity
+    from .brain import world as _world
+    _activity_watcher = _activity.start_if_enabled(_event_bus)
+    if _activity_watcher is not None:
+        _world.register(_activity.ActivityProvider())
+
     # Telemetry
     _telemetry.init_telemetry_db()
     try:
@@ -4039,6 +4046,8 @@ async def async_main():
         proactive.stop_analyzer()
         reminders.stop()
         scheduler.stop()
+        if _activity_watcher is not None:
+            _activity_watcher.stop()
         try:
             _event_bus.stop()
         except Exception:

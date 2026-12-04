@@ -4,7 +4,33 @@ llm/providers/base.py — Provider protocol and shared result type.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import NamedTuple, Protocol, runtime_checkable
+
+
+# ─── Sensitive calls ─────────────────────────────────────────────────────────
+# Inside `sensitive_call()` a provider logs neither the reply nor an exception's
+# message: both can repeat the prompt.
+
+_sensitive: ContextVar[bool] = ContextVar("llm_sensitive", default=False)
+
+
+@contextmanager
+def sensitive_call():
+    token = _sensitive.set(True)
+    try:
+        yield
+    finally:
+        _sensitive.reset(token)
+
+
+def is_sensitive() -> bool:
+    return _sensitive.get()
+
+
+def safe_error(error: Exception) -> str:
+    return type(error).__name__ if is_sensitive() else str(error)
 
 
 # ─── Result Type ─────────────────────────────────────────────────────────────
