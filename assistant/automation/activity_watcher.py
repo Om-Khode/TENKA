@@ -1,0 +1,165 @@
+"""Notice a typing pause or an app switch, then label what is in front of the user.
+
+Listeners only record that something happened; one worker thread does the
+reading. Which keys were pressed is never looked at. The excerpt lives in local
+variables for one pass and is neither stored nor logged.
+"""
+from __future__ import annotations
+
+import logging
+import sys
+import threading
+import time
+from typing import Callable
+
+from .. import config
+from ..core.activity import ActivityStore, parse_reading
+from ..core.redact import redact_secrets_strict
+from ..llm.contracts import ask_for_activity
+from .activity_policy import policy_for
+from .focus_reader import read_focused_control
+
+logger = logging.getLogger("activity")
+
+_FOCUS_SETTLE_SECS = 1.0
+_TICK_SECS = 0.5
+
+activity_store = ActivityStore()
+
+
+def _synthetic_input() -> bool:
+    """TENKA is typing. A module that was never imported cannot be."""
+    for module, flag in (("assistant.automation.vision.agent", "_agent_typing"),
+                         ("assistant.automation.native", "_app_typing")):
+        if getattr(sys.modules.get(module), flag, False):
+            return True
+    return False
+
+
+def _policy(app: str) -> str:
+    return policy_for(app, overrides=config.ACTIVITY_APP_POLICIES,
+                      default=config.ACTIVITY_DEFAULT_POLICY)
+
+
+class ActivityWatcher:
+    def __init__(
+        self,
+        store: ActivityStore,
+        *,
+        reader: Callable = read_focused_control,
+        ask: Callable = ask_for_activity,
+        clock: Callable[[], float] = time.monotonic,
+        synthetic: Callable[[], bool] = _synthetic_input,
+    ) -> None:
+        self._store, self._reader, self._ask = store, reader, ask
+        self._clock, self._synthetic = clock, synthetic
+        self._lock = threading.Lock()
+        self._keys = 0
+        self._last_key = 0.0
+        self._focus_at: float | None = None
+        self._last_attempt: float | None = None
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._listener = None
+        self._bus = None
+
+    # ─── Triggers ────────────────────────────────────────────────────────
+
+    def note_key(self) -> None:
+        if self._synthetic():
+            return
+        with self._lock:
+            self._keys += 1
+            self._last_key = self._clock()
+
+    def note_focus_change(self) -> None:
+        with self._lock:
+            self._focus_at = self._clock()
+
+    def _take_trigger(self, now: float) -> bool:
+        with self._lock:
+            due = False
+            if self._focus_at is not None and now - self._focus_at >= _FOCUS_SETTLE_SECS:
+                self._focus_at = None
+                due = True
+            if (self._keys >= config.ACTIVITY_MIN_CHARS
+                    and now - self._last_key >= config.ACTIVITY_PAUSE_SECS):
+                self._keys = 0
+                due = True
+            return due
+
+    def tick(self) -> None:
+        now = self._clock()
+        if not self._take_trigger(now):
+            return
+        # Inside the gap the trigger is dropped, not saved up.
+        if (self._last_attempt is not None
+                and now - self._last_attempt < config.ACTIVITY_MIN_GAP_SECS):
+            return
+        self._last_attempt = now
+        try:
+            self._observe()
+        except Exception as e:  # noqa: BLE001 -- type only: a message can quote text
+            logger.warning("[ACTIVITY] reading failed: %s", type(e).__name__)
+
+    # ─── One reading ─────────────────────────────────────────────────────
+
+    def _observe(self) -> None:
+        if not config.ACTIVITY_ENABLED:
+            return
+        got = self._reader(limit=config.ACTIVITY_EXCERPT_CHARS,
+                           allowed=lambda app: _policy(app) != "off")
+        if got.status != "ok":
+            logger.debug("[ACTIVITY] nothing read from %s: %s", got.app, got.status)
+            return
+        excerpt = redact_secrets_strict(got.text)
+        route = _policy(got.app)
+        if route == "off":
+            return
+        raw = self._ask(excerpt, got.app, route=route)
+        # The user may have switched it off while the model was answering.
+        if not config.ACTIVITY_ENABLED or _policy(got.app) != route:
+            return
+        self._store.update(
+            parse_reading(got.app, raw, min_confidence=config.ACTIVITY_MIN_CONFIDENCE),
+            now=self._clock(), expiry_secs=config.ACTIVITY_EXPIRY_SECS)
+
+    # ─── Lifecycle ───────────────────────────────────────────────────────
+
+    def _on_bus_event(self, event: dict) -> None:
+        if event.get("event_type") == "window_focus":
+            self.note_focus_change()
+
+    def start(self, *, bus, listener_factory: Callable | None = None) -> None:
+        if listener_factory is None:
+            from pynput import keyboard
+            listener_factory = keyboard.Listener
+
+        # The key is received and deliberately not passed on.
+        self._listener = listener_factory(on_press=lambda _key: self.note_key())
+        self._listener.daemon = True
+        self._listener.start()
+        self._bus = bus
+        bus.add_event_listener(self._on_bus_event)
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, name="activity-watcher",
+                                        daemon=True)
+        self._thread.start()
+        logger.info("[ACTIVITY] watching")
+
+    def _run(self) -> None:
+        while not self._stop.wait(_TICK_SECS):
+            self.tick()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._listener is not None:
+            self._listener.stop()
+            self._listener = None
+        if self._bus is not None:
+            self._bus.remove_event_listener(self._on_bus_event)
+            self._bus = None
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+            self._thread = None
+        self._store.clear()

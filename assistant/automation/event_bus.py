@@ -123,6 +123,16 @@ class EventBus:
         # Injected by `main.py` at startup. See `set_turn_dispatcher`.
         self._run_turn: Callable | None = None
         self._debounce_events: dict[int, tuple[dict, dict]] = {}
+        self._listeners: list[Callable] = []
+
+    def add_event_listener(self, fn) -> None:
+        """Observe every event. For in-process observers, not user monitors:
+        a listener gets no condition, cooldown or action."""
+        self._listeners.append(fn)
+
+    def remove_event_listener(self, fn) -> None:
+        if fn in self._listeners:
+            self._listeners.remove(fn)
 
     def set_turn_dispatcher(self, dispatcher) -> None:
         """Install the callable that runs a fired monitor's action as a turn.
@@ -255,6 +265,11 @@ class EventBus:
         etype = event.get("event_type", "?")
         logger.debug("[event-monitor] Event received: %s | %s", etype, make_dedup_key(event))
         now = time.time()
+        for listener in list(self._listeners):
+            try:
+                listener(event)
+            except Exception as e:
+                logger.debug("[event-monitor] listener raised: %s", type(e).__name__)
         for monitor in self._active_monitors:
             if not check_dispatch(monitor, event, now=now):
                 continue
