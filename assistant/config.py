@@ -705,6 +705,69 @@ PROACTIVE_IDLE_THRESHOLD_MINUTES = _runtime_setting(
     description="Minutes of silence before an idle nudge fires.",
 )
 
+# ─── Activity awareness ────
+ACTIVITY_ENABLED = _runtime_setting(
+    "activity_enabled", False, cast=bool,
+    description="Silently work out what you are doing, for /activity. Off by default.",
+    needs_restart=True,  # gates the watcher's startup
+    local_only=True,
+)
+ACTIVITY_DEFAULT_POLICY = _runtime_setting(
+    "activity_default_policy", "local", cast=str,
+    description="off, local or cloud for apps not listed in activity_app_policies.",
+    local_only=True,
+)
+ACTIVITY_APP_POLICIES = _runtime_setting(
+    "activity_app_policies", "", cast=str,
+    description="Per app, as name:policy,name:policy (off, local, cloud).",
+    local_only=True,
+)
+ACTIVITY_CLOUD_PROVIDER = _runtime_setting(
+    "activity_cloud_provider", "gemini", cast=str,
+    description="Cloud provider for apps set to cloud.",
+    local_only=True,
+)
+ACTIVITY_CLOUD_MODEL = _runtime_setting(
+    "activity_cloud_model", "gemini-2.5-flash-lite", cast=str,
+    description="Cloud model for apps set to cloud.",
+    local_only=True,
+)
+ACTIVITY_LOCAL_MODEL = _runtime_setting(
+    "activity_local_model", "qwen3.5:2b", cast=str,
+    description="Ollama model for apps set to local.",
+    local_only=True,
+)
+ACTIVITY_MIN_CHARS = _runtime_setting(
+    "activity_min_chars", 40, cast=int,
+    description="Keys typed before a pause triggers a reading.",
+    local_only=True,
+)
+ACTIVITY_PAUSE_SECS = _runtime_setting(
+    "activity_pause_secs", 5.0, cast=float,
+    description="Typing pause that triggers a reading.",
+    local_only=True,
+)
+ACTIVITY_MIN_GAP_SECS = _runtime_setting(
+    "activity_min_gap_secs", 60.0, cast=float,
+    description="Shortest time between two readings.",
+    local_only=True,
+)
+ACTIVITY_EXPIRY_SECS = _runtime_setting(
+    "activity_expiry_secs", 600.0, cast=float,
+    description="Forget the summary after this long without a reading.",
+    local_only=True,
+)
+ACTIVITY_EXCERPT_CHARS = _runtime_setting(
+    "activity_excerpt_chars", 600, cast=int,
+    description="Characters read before the cursor.",
+    local_only=True,
+)
+ACTIVITY_MIN_CONFIDENCE = _runtime_setting(
+    "activity_min_confidence", 0.6, cast=float,
+    description="Below this the activity is reported as unknown.",
+    local_only=True,
+)
+
 # ─── Verification Layer ────
 VERIFY_ENABLED = _runtime_setting(
     "verify_enabled", True, cast=bool,
@@ -946,6 +1009,21 @@ def reload_runtime_settings() -> None:
     PROACTIVE_MODE = new_values.get("proactive_mode", PROACTIVE_MODE)
     PROACTIVE_INTERVAL_MINUTES = new_values.get("proactive_interval_minutes", PROACTIVE_INTERVAL_MINUTES)
     PROACTIVE_IDLE_THRESHOLD_MINUTES = new_values.get("proactive_idle_threshold_minutes", PROACTIVE_IDLE_THRESHOLD_MINUTES)
+    global ACTIVITY_ENABLED, ACTIVITY_DEFAULT_POLICY, ACTIVITY_APP_POLICIES, ACTIVITY_CLOUD_PROVIDER
+    global ACTIVITY_CLOUD_MODEL, ACTIVITY_LOCAL_MODEL, ACTIVITY_MIN_CHARS, ACTIVITY_PAUSE_SECS
+    global ACTIVITY_MIN_GAP_SECS, ACTIVITY_EXPIRY_SECS, ACTIVITY_EXCERPT_CHARS, ACTIVITY_MIN_CONFIDENCE
+    ACTIVITY_ENABLED = new_values.get("activity_enabled", ACTIVITY_ENABLED)
+    ACTIVITY_DEFAULT_POLICY = new_values.get("activity_default_policy", ACTIVITY_DEFAULT_POLICY)
+    ACTIVITY_APP_POLICIES = new_values.get("activity_app_policies", ACTIVITY_APP_POLICIES)
+    ACTIVITY_CLOUD_PROVIDER = new_values.get("activity_cloud_provider", ACTIVITY_CLOUD_PROVIDER)
+    ACTIVITY_CLOUD_MODEL = new_values.get("activity_cloud_model", ACTIVITY_CLOUD_MODEL)
+    ACTIVITY_LOCAL_MODEL = new_values.get("activity_local_model", ACTIVITY_LOCAL_MODEL)
+    ACTIVITY_MIN_CHARS = new_values.get("activity_min_chars", ACTIVITY_MIN_CHARS)
+    ACTIVITY_PAUSE_SECS = new_values.get("activity_pause_secs", ACTIVITY_PAUSE_SECS)
+    ACTIVITY_MIN_GAP_SECS = new_values.get("activity_min_gap_secs", ACTIVITY_MIN_GAP_SECS)
+    ACTIVITY_EXPIRY_SECS = new_values.get("activity_expiry_secs", ACTIVITY_EXPIRY_SECS)
+    ACTIVITY_EXCERPT_CHARS = new_values.get("activity_excerpt_chars", ACTIVITY_EXCERPT_CHARS)
+    ACTIVITY_MIN_CONFIDENCE = new_values.get("activity_min_confidence", ACTIVITY_MIN_CONFIDENCE)
     MESSAGING_NOTIFY_DEBOUNCE = new_values.get("messaging_notify_debounce", MESSAGING_NOTIFY_DEBOUNCE)
     MESSAGING_SUPPRESS_WINDOW = new_values.get("messaging_suppress_window", MESSAGING_SUPPRESS_WINDOW)
     INCOMING_READ_THRESHOLD = new_values.get("incoming_read_threshold", INCOMING_READ_THRESHOLD)

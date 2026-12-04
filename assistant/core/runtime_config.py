@@ -34,16 +34,20 @@ def setting(
     cast=str,
     description: str = "",
     needs_restart: bool = False,
+    local_only: bool = False,
 ) -> Any:
     """Register and resolve a runtime-configurable setting.
 
     Precedence: DB value -> env var (uppercase key) -> hardcoded default.
+
+    `local_only` marks a setting no remote surface may write.
     """
     REGISTRY[key] = {
         "default": default,
         "cast": cast,
         "description": description,
         "needs_restart": needs_restart,
+        "local_only": local_only,
     }
 
     db_value = _get_db_value(key)
@@ -79,6 +83,7 @@ def reload_all() -> dict[str, Any]:
             key, meta["default"], cast=meta["cast"],
             description=meta["description"],
             needs_restart=meta.get("needs_restart", False),
+            local_only=meta.get("local_only", False),
         )
     return results
 
