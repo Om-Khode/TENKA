@@ -203,9 +203,9 @@ def test_unreadable_control_asks_nothing(rig):
 
 
 def test_excerpt_is_redacted_before_the_model(rig, monkeypatch):
-    monkeypatch.setattr(aw, "redact_secrets_strict", lambda t: "clean")
+    monkeypatch.setattr(aw, "redact_secrets_strict", lambda t: "clean replacement text here")
     trigger(rig)
-    assert rig.asks[0][0] == "clean"
+    assert rig.asks[0][0] == "clean replacement text here"
 
 
 def test_redaction_failure_sends_nothing(rig, monkeypatch):
@@ -431,3 +431,15 @@ def test_the_text_itself_is_not_kept(rig):
     switch(rig, 0)
     kept = repr(vars(rig.watcher))
     assert "zebramarker" not in kept
+
+
+# A character or two says nothing about what the user is doing.
+@pytest.mark.parametrize("text,asked", [("a" * 19, 0), (" a " + " " * 40, 0), ("a" * 20, 1)])
+def test_too_little_text_reaches_no_model(rig, monkeypatch, caplog, text, asked):
+    rig.watcher._reader = lambda **kw: FocusText("ok", "someapp", text, "someapp")
+    with caplog.at_level(logging.INFO, logger="activity"):
+        rig.watcher.note_focus_change()
+        rig.run(5)
+    assert len(rig.asks) == asked
+    assert ("too short" in caplog.text) == (not asked)
+    assert (rig.watcher._last_call is None) == (not asked), "gap started without a call"
