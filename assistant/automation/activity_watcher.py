@@ -108,6 +108,8 @@ class ActivityWatcher:
         # Inside the gap the trigger is dropped, not saved up.
         if (self._last_attempt is not None
                 and now - self._last_attempt < config.ACTIVITY_MIN_GAP_SECS):
+            logger.info("[ACTIVITY] trigger skipped: %ds since the last reading",
+                        now - self._last_attempt)
             return
         self._last_attempt = now
         try:
@@ -123,7 +125,7 @@ class ActivityWatcher:
         got = self._reader(limit=config.ACTIVITY_EXCERPT_CHARS,
                            allowed=lambda app: _policy(app) != "off")
         if got.status != "ok":
-            logger.debug("[ACTIVITY] nothing read from %s: %s", got.app, got.status)
+            logger.info("[ACTIVITY] nothing read from %s: %s", got.app, got.status)
             return
         excerpt = redact_secrets_strict(got.text)
         route = _route(got.app, got.window_app)
@@ -133,9 +135,15 @@ class ActivityWatcher:
         # The user may have switched it off while the model was answering.
         if not config.ACTIVITY_ENABLED or _route(got.app, got.window_app) != route:
             return
-        self._store.update(
-            parse_reading(got.app, raw, min_confidence=config.ACTIVITY_MIN_CONFIDENCE),
-            now=self._clock(), expiry_secs=config.ACTIVITY_EXPIRY_SECS)
+        reading = parse_reading(got.app, raw,
+                                min_confidence=config.ACTIVITY_MIN_CONFIDENCE)
+        # Never the text, the topic or the guess: only how far it got.
+        outcome = (f"stored {reading.activity}" if reading
+                   else "unusable reply" if raw else "no reply")
+        logger.info("[ACTIVITY] %s (%s, %d chars): %s",
+                    got.app, route, len(excerpt), outcome)
+        self._store.update(reading, now=self._clock(),
+                           expiry_secs=config.ACTIVITY_EXPIRY_SECS)
 
     # ─── Lifecycle ───────────────────────────────────────────────────────
 

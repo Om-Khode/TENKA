@@ -310,3 +310,29 @@ def test_pynput_hands_the_callback_its_injected_flag():
     wrapped("q", True)
     wrapped("q", False)
     assert seen == ["counted"]
+
+
+# Every way a trigger can end must be visible in debug.log, without content.
+@pytest.mark.parametrize("setup,expected", [
+    ({}, "stored writing"),
+    ({"status": "no_caret"}, "nothing read from someapp: no_caret"),
+    ({"reply": None}, "no reply"),
+    ({"reply": "not json"}, "unusable reply"),
+])
+def test_each_outcome_is_logged_without_content(rig, caplog, setup, expected):
+    for key, value in setup.items():
+        setattr(rig, key, value)
+    with caplog.at_level(logging.INFO, logger="activity"):
+        rig.type(10)
+        rig.run(10)
+    assert expected in caplog.text
+    assert "zebramarker" not in caplog.text and "migration" not in caplog.text
+
+
+def test_a_dropped_trigger_is_logged(rig, caplog):
+    rig.watcher.note_focus_change()
+    rig.run(10)
+    with caplog.at_level(logging.INFO, logger="activity"):
+        rig.type(10)
+        rig.run(10)
+    assert "trigger skipped" in caplog.text
