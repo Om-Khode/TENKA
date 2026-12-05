@@ -280,6 +280,15 @@ class UiBus:
         self._flush()
         return True
 
+    def confirm_answers(self, card_id: str) -> "tuple[str, ...] | None":
+        """The answers of confirmation card `card_id` if it is on screen now;
+        `None` for any other card, or one not (or no longer) shown."""
+        with self._lock:
+            event = self._open.get(card_id)
+            if event is None or event.get("type") != "confirm":
+                return None
+            return tuple(event["answers"])
+
     def is_open(self, card_id: str) -> bool:
         with self._lock:
             return card_id in self._open or card_id in self._awaiting
