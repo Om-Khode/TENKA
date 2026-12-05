@@ -1,6 +1,6 @@
 // Expanded: header with tabs and collapse, then the tab's content.
-// Tabs come from the bridge: Chat, and a private tab (Key, Token, Pairing)
-// only while a private card is open; Settings (Task 8) joins them there.
+// Tabs come from the bridge: Chat, Settings, and a private tab (Key, Token,
+// Pairing) only while a private card is open.
 import QtQuick
 
 Column {
@@ -24,5 +24,6 @@ Column {
     }
     Rectangle { width: parent.width; height: 1; color: Theme.divider }
     ChatView { visible: notch.tab === "chat"; width: parent.width }
+    SettingsView { visible: notch.tab === "settings"; width: parent.width }
     PrivateView { visible: notch.tab === "private" }   // sets its own inset width
 }

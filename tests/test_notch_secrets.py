@@ -538,7 +538,7 @@ def key_card(b, forbidden, card_id="pending:backup_confirm_phrase:1"):
 
 def test_done_is_locked_until_a_save_succeeds(bridge, forbidden, tmp_path):
     cid = key_card(bridge, forbidden)
-    assert bridge.tabs == ["chat", "private"] and bridge.privateLabel == "Key"
+    assert bridge.tabs == ["chat", "settings", "private"] and bridge.privateLabel == "Key"
     assert not bridge.privateCard["canDone"]
     bridge.finish(cid)
     assert bridge.sent == []
@@ -637,12 +637,12 @@ def test_nothing_on_a_card_works_while_locked(bridge, forbidden, tmp_path):
 
 
 def test_the_private_tab_exists_only_while_a_card_is_open(bridge, forbidden):
-    assert bridge.tabs == ["chat"]
+    assert bridge.tabs == ["chat", "settings"]
     cid = key_card(bridge, forbidden)
     bridge.openPrivate()
     assert bridge.tab == "private"
     bridge.apply({"type": "close_card", "card_id": cid, "reason": "expired"})
-    assert bridge.tabs == ["chat"] and bridge.tab == "chat"
+    assert bridge.tabs == ["chat", "settings"] and bridge.tab == "chat"
     assert bridge.privateCard == {} and bridge.cards == []
 
 

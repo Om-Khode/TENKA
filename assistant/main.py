@@ -67,7 +67,7 @@ from .io.esc_monitor import esc_monitor
 from .io.status_broadcaster import status, StatusPhase
 from .io.ui_bus import ui_bus
 from .overlay_manager import overlay_manager
-from .notch_control import NotchControl
+from .notch_control import NotchControl, StudioStatus
 from .quick_settings import default_quick_settings
 from .io.audio.streaming import stop_streaming
 
@@ -465,6 +465,7 @@ async def _start_studio_daemon() -> "asyncio.Task | None":
     (e.g. forcing serve() to fail) without booting the assistant.
     """
     global _studio_dispatch, _studio_vault, _studio_pair_store, _studio_transports
+    global _studio_has_pages
     try:
         from .actions.studio_runtime import build_studio_runtime
         from .io.api.events import EventHub
@@ -549,6 +550,7 @@ async def _start_studio_daemon() -> "asyncio.Task | None":
         # undo it in, because the assignment that would need undoing simply
         # has not happened yet.
         _pair_store = PairCodeStore()
+        _ui_bundle = _resolve_studio_ui()
         _studio_task = serve_studio_api(
             build_studio_runtime(_studio_dispatch),
             _studio_vault,
@@ -560,7 +562,7 @@ async def _start_studio_daemon() -> "asyncio.Task | None":
             # *before* serve() so an unreadable bundle is one WARNING and a
             # UI-less daemon, never a daemon that failed to start: the API is
             # the product and the pages are a convenience.
-            ui_bundle=_resolve_studio_ui(),
+            ui_bundle=_ui_bundle,
             pair_store=_pair_store,
             # Same argument as `ui_bundle` above, for the same reason: the
             # vendored dom_query.js lives under `automation/` and `io/api` may
@@ -574,6 +576,7 @@ async def _start_studio_daemon() -> "asyncio.Task | None":
             extension_digest=_resolve_dom_query_digest(),
         )
         _studio_pair_store = _pair_store
+        _studio_has_pages = _ui_bundle is not None
         # `TransportManager` cannot be threaded through `serve_studio_api()`
         # the way `hub` and `pair_store` are: it needs the app that call
         # builds, so it can only be constructed once that call has already
@@ -634,6 +637,30 @@ async def _start_studio_daemon() -> "asyncio.Task | None":
             f"[API] Studio daemon failed to start (non-critical): {redact_secrets(str(e))}"
         )
         return None
+
+
+# Whether the daemon last started has a Studio build mounted at `/`.
+_studio_has_pages = False
+
+
+def _notch_studio_status() -> StudioStatus | None:
+    """The Studio daemon as the notch's "All settings" sees it: serving now,
+    at the port its local listener really bound, or None. A finished task is
+    not serving, whatever handles are still set."""
+    from .io.api.server import current_listeners
+    if _studio_pair_store is None:
+        return None
+    listeners = current_listeners()
+    if listeners is None:
+        return None
+    task, sock = listeners.tasks.get("local"), listeners.sockets.get("local")
+    if task is None or task.done() or sock is None:
+        return None
+    try:
+        port = int(sock.getsockname()[1])
+    except (OSError, IndexError, TypeError, ValueError):
+        return None
+    return StudioStatus(url=f"http://127.0.0.1:{port}/", pages=_studio_has_pages)
 
 
 async def _stop_studio_daemon(task: "asyncio.Task | None") -> None:
@@ -3939,8 +3966,11 @@ async def async_main():
     _notch_control = NotchControl(
         _input_queue, _overlay_loop, _notch_mic, quick_settings,
         recording_session=_notch_recording_session,
-        discard_recording=_notch_discard_recording)
+        discard_recording=_notch_discard_recording,
+        studio_status=_notch_studio_status)
     overlay_manager.set_handler(_notch_control.handle)
+    # Rows and prefs changed by /set, Studio or voice reach an open notch.
+    _overlay_loop.call_soon(_notch_control.watch)
     overlay_manager.set_on_gone(_notch_control.child_gone)
     overlay_manager.start()
     status.set(StatusPhase.IDLE)

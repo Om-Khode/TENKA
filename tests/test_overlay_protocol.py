@@ -44,6 +44,8 @@ EXAMPLES = {
                     "reason": "out of range", "needs_restart": False},
     "prefs": {"type": "prefs", "position": "top_centre", "autohide": True},
     "mic_state": {"type": "mic_state", "on": True},
+    "open_settings_result": {"type": "open_settings_result", "opened": False,
+                             "text": "Studio is off."},
     "cmd": {"type": "cmd", "cmd": "quit"},
     "chat": {"type": "chat", "text": "what time is it"},
     "mic": {"type": "mic", "on": True},
@@ -52,6 +54,7 @@ EXAMPLES = {
     "card_done": {"type": "card_done", "card_id": "c1"},
     "secret_input": {"type": "secret_input", "card_id": "c2", "text": "words"},
     "open_settings": {"type": "open_settings"},
+    "want_settings": {"type": "want_settings"},
     "set_position": {"type": "set_position", "value": {"x": 10, "y": 0}},
     "ready": {"type": "ready"},
 }

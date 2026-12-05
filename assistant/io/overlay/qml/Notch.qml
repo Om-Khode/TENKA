@@ -17,18 +17,32 @@ Window {
                                     shell.y + content.y + pill.stopRect.y,
                                     pill.stopRect.width, pill.stopRect.height)
     property bool dragging: false
+    // Auto-hide: an idle, empty notch is a thin handle at the screen's top
+    // edge; pointing at it shows the pill (notch.peek). With auto-hide on the
+    // shape sits on the edge, so the pointer moves from handle to pill
+    // without leaving it.
+    readonly property bool tucked: !notch.shown && !dragging
+    // A drag moves the window under the pointer; hover may not follow it.
+    onDraggingChanged: if (!dragging) notch.peek(hover.hovered)
 
     Rectangle {
         id: shell
         objectName: "shell"
         x: notch.place === "left" ? 16 : notch.place === "right" ? win.width - width - 16 : (win.width - width) / 2
-        y: 10
-        width: content.width
-        height: content.height
-        radius: notch.mode === "pill" ? 18 : 20
-        color: Theme.bg
-        border.color: Theme.line
+        y: notch.autohide ? 0 : 10
+        width: win.tucked ? 72 : content.width
+        height: win.tucked ? 5 : content.height
+        radius: win.tucked ? 2.5 : notch.mode === "pill" ? 18 : 20
+        color: win.tucked ? Theme.thumb : Theme.bg
+        border.color: win.tucked ? "transparent" : Theme.line
         clip: true
+
+        HoverHandler {
+            id: hover
+            objectName: "notchHover"
+            enabled: notch.autohide
+            onHoveredChanged: notch.peek(hovered)
+        }
         Behavior on width { enabled: !notch.reducedMotion; NumberAnimation { duration: 420; easing.type: Easing.OutCubic } }
         Behavior on height { enabled: !notch.reducedMotion; NumberAnimation { duration: 420; easing.type: Easing.OutCubic } }
 
@@ -40,6 +54,7 @@ Window {
 
         Item {
             id: content
+            visible: !win.tucked
             anchors.horizontalCenter: parent.horizontalCenter
             width: notch.mode === "pill" ? pill.width : notch.mode === "activity" ? 360 : 440
             height: notch.mode === "pill" ? 36 : notch.mode === "activity" ? activity.height : expanded.height

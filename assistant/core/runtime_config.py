@@ -28,6 +28,9 @@ class QuickSpec:
     step: float | None = None
     choices: tuple[str, ...] = ()
     order: int = 0
+    # For a setting that `needs_restart`: values that take effect without one
+    # (switching a sensor off is read live, switching it on starts a thread).
+    live_values: tuple = ()
 
 
 def _get_db_value(key: str) -> Any | None:
