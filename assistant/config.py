@@ -621,10 +621,12 @@ LISTEN_TO_EVERYONE: bool = _runtime_setting(
     "listen_to_everyone", False, cast=bool,
     description="If true, speaker verification is disabled — anyone can issue commands. "
                 "Also toggled by the 'listen to everyone' voice phrase.",
+    defer_remote=True,
 )
 FOLLOWUP_TIMER: float = _runtime_setting(
     "followup_timer", FOLLOW_UP_LISTEN_SECONDS, cast=float,
     description="Seconds the assistant listens for a follow-up utterance after TTS finishes.",
+    defer_remote=True,  # the follow-up window does not verify the speaker
 )
 FOLLOW_UP_LISTEN_SECONDS = FOLLOWUP_TIMER  # keep legacy name in sync
 
@@ -658,6 +660,7 @@ ACTIVE_PERSONALITY = _runtime_setting(
 WAKE_WORD_SENSITIVITY: float = _runtime_setting(
     "wake_word_sensitivity", WAKE_WORD_THRESHOLD, cast=float,
     description="openWakeWord detection threshold (0.0–1.0). Lower = more sensitive.",
+    defer_remote=True,  # decides what sound opens a turn
 )
 WAKE_WORD_THRESHOLD = WAKE_WORD_SENSITIVITY  # keep legacy name in sync
 
@@ -678,11 +681,13 @@ WAKE_WORD_ENABLED = _runtime_setting(
 SPEAKER_VERIFY_ENABLED = _runtime_setting(
     "speaker_verify_enabled", SPEAKER_VERIFY_ENABLED, cast=bool,
     description="Master switch for speaker verification. Off = any speaker is trusted.",
+    defer_remote=True,
 )
 SPEAKER_VERIFY_THRESHOLD = _runtime_setting(
     "speaker_verify_threshold", SPEAKER_VERIFY_THRESHOLD, cast=float,
     description="SV cosine similarity threshold (0.0–1.0). Lower if it rejects you often, "
                 "higher if impostors slip through.",
+    defer_remote=True,
 )
 
 # ─── Camera / Face ────

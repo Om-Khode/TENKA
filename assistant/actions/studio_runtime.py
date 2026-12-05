@@ -348,6 +348,11 @@ def _apply_personality(value: Any) -> None:
 _APPLIERS = {"personality": _apply_personality}
 
 
+def _waits_when_saved_here(meta: dict) -> bool:
+    """Whether a save from Studio takes effect only later."""
+    return bool(meta.get("needs_restart") or meta.get("defer_remote"))
+
+
 # ─── Settings ────────────────────────────────────────────────────────────
 class LiveSettingsRuntime:
     async def all(self) -> list[SettingRow]:
@@ -386,7 +391,7 @@ class LiveSettingsRuntime:
                 kind=_KIND_BY_CAST.get(cast, "text"),
                 value=value,
                 default=meta["default"],
-                needs_restart=bool(meta.get("needs_restart")),
+                needs_restart=_waits_when_saved_here(meta),
                 source=source,
                 options=[],
             ))
@@ -438,10 +443,10 @@ class LiveSettingsRuntime:
                 rejected[key] = f"could not save: {exc}"
                 continue
             saved.append(key)
-            (restart if meta.get("needs_restart") else live).append(key)
+            (restart if _waits_when_saved_here(meta) else live).append(key)
         # What is reported as live has to be live. Only these keys are applied:
         # a remote save must not move a setting it did not write, and one that
-        # needs a restart waits for it.
+        # has to wait does.
         if live:
             from .. import config
             try:

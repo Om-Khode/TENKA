@@ -53,6 +53,7 @@ def setting(
     needs_restart: bool = False,
     local_only: bool = False,
     quick: QuickSpec | None = None,
+    defer_remote: bool = False,
 ) -> Any:
     """Register and resolve a runtime-configurable setting.
 
@@ -60,6 +61,8 @@ def setting(
 
     `local_only` marks a setting no remote surface may write.
     `quick` lists it in the quick-settings panel.
+    `defer_remote` marks a setting that governs whose voice is obeyed: a remote
+    save is stored but not applied until a restart or a reload at this computer.
     """
     REGISTRY[key] = {
         "default": default,
@@ -68,6 +71,7 @@ def setting(
         "needs_restart": needs_restart,
         "local_only": local_only,
         "quick": quick,
+        "defer_remote": defer_remote,
     }
 
     return resolve(key)
@@ -133,6 +137,7 @@ def reload_all() -> dict[str, Any]:
             needs_restart=meta.get("needs_restart", False),
             local_only=meta.get("local_only", False),
             quick=meta.get("quick"),
+            defer_remote=meta.get("defer_remote", False),
         )
     return results
 

@@ -233,6 +233,58 @@ async def test_a_personality_saved_from_studio_really_switches():
     assert get_active_personality_id() == "minimal"
 
 
+# ─── Settings that govern whose voice is obeyed ─────────────────────────────
+
+# key -> (config constant, a value that differs from the default)
+OBEDIENCE = {
+    "listen_to_everyone": ("LISTEN_TO_EVERYONE", True),
+    "speaker_verify_enabled": ("SPEAKER_VERIFY_ENABLED", False),
+    "speaker_verify_threshold": ("SPEAKER_VERIFY_THRESHOLD", 0.01),
+    "followup_timer": ("FOLLOW_UP_LISTEN_SECONDS", 600.0),
+    "wake_word_sensitivity": ("WAKE_WORD_THRESHOLD", 0.001),
+}
+
+
+def test_which_settings_wait_for_this_computer():
+    config.reload_runtime_settings()  # the mark must survive re-registration
+    assert {k for k, m in runtime_config.REGISTRY.items()
+            if m.get("defer_remote")} == set(OBEDIENCE)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", sorted(OBEDIENCE))
+async def test_a_studio_save_does_not_apply_who_is_obeyed(key):
+    name, value = OBEDIENCE[key]
+    before = getattr(config, name)
+    assert before != value, "control: the save asks for a change"
+
+    outcome = await LiveSettingsRuntime().save({key: value})
+    assert (outcome.saved, outcome.restart_required) == ([key], [key])
+    assert settings.get(key) == value
+    assert getattr(config, name) == before
+
+    # Nor does a later save of something else.
+    await LiveSettingsRuntime().save({"camera_enabled": False})
+    assert config.CAMERA_ENABLED is False, "control: that save did apply"
+    assert getattr(config, name) == before
+
+    row = next(r for r in await LiveSettingsRuntime().all() if r.key == key)
+    assert row.needs_restart is True
+
+    config.reload_runtime_settings()  # a restart, or a reload at the keyboard
+    assert getattr(config, name) == value
+
+
+@pytest.mark.parametrize("key", sorted(OBEDIENCE))
+def test_set_at_the_keyboard_still_applies_at_once(key):
+    from assistant import slash_commands
+
+    name, value = OBEDIENCE[key]
+    out = slash_commands.handle(f"/set {key} {value}")
+    assert getattr(config, name) == value
+    assert "Restart required" not in out
+
+
 def test_personality_goes_through_the_existing_switch():
     personality.init_personality_db()
     switched = []
