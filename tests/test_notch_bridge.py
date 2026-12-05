@@ -188,8 +188,11 @@ def test_secrets_never_reach_chat_or_cards(bridge):
     ev(bridge, type="ask_secret", card_id="ask:1", title="Recovery phrase")
     assert bridge.privateCount == 2
     assert MARKER not in qml_state(bridge)
-    assert bridge.chat_rows() == [] and bridge.cards == []
-    assert bridge.private_cards()["secret:1"]["body"] == MARKER  # Task 7's seam
+    assert bridge.chat_rows() == []
+    # Only a bodiless way in; the secret itself is the private tab's alone.
+    assert {c["kind"] for c in bridge.cards} == {"private"}
+    assert {c["body"] for c in bridge.cards} == {bridge_mod.PRIVATE_HINT}
+    assert bridge.private_cards()["secret:1"]["body"] == MARKER
     ev(bridge, type="close_card", card_id="secret:1", reason="done")
     ev(bridge, type="close_card", card_id="ask:1", reason="done")
     assert bridge.privateCount == 0

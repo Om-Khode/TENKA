@@ -55,8 +55,8 @@ async def handle_pending_backup_confirm_phrase(text: str, bridge=None) -> str | 
     if not is_yes:
         _act.pending_backup_confirm_phrase.touch()
         return (
-            "Take your time — write the phrase down somewhere safe, then say "
-            "'saved it' when you're ready to continue."
+            "Take your time — save or write the phrase down somewhere safe, "
+            "then press Done or say 'saved it' when you're ready to continue."
         )
 
     # Only now is the key cached: until the user confirms, an abandoned or

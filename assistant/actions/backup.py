@@ -104,6 +104,36 @@ def _status() -> str:
 _REENABLE_CONFIRM_WORDS = ("replace it", "replace them", "start over", "yes, replace")
 
 
+SAVED_IT = "saved it"
+"""What the notch's Done sends: the same answer as saying it."""
+
+
+def tenka_folders() -> list[str]:
+    """Folders a recovery file must not be saved into: TENKA's own. The data
+    folder is what gets backed up, and a key kept beside its backup protects
+    nothing."""
+    from .. import config
+    return [str(config.SANDBOX_DIR), str(config.PROJECT_ROOT)]
+
+
+def _asked_here(state) -> bool:
+    """Is `state` a question to the person at this machine? Only then does it
+    get a private card: a device's question is answered from the device."""
+    from ..core.principal import LOCAL_PRINCIPAL
+    return state.active and state.owned_by(LOCAL_PRINCIPAL)
+
+
+def _ask_phrase_privately(state, title: str) -> None:
+    """Offer a hidden input and "Load recovery file" for `state`'s phrase.
+    The card closes with the state (`PendingState` closes its `card_id`)."""
+    if not _asked_here(state):
+        return
+    from ..io.ui_bus import ui_bus
+    ui_bus.ask_secret(state.card_id, title,
+                      note="Type the 12 words, or load your recovery file. "
+                           "They are not shown in the chat.")
+
+
 async def _show_phrase_privately(phrase: str, bridge=None) -> None:
     """Put the recovery phrase on screen without it entering any record.
 
@@ -121,7 +151,22 @@ async def _show_phrase_privately(phrase: str, bridge=None) -> None:
       - the console, which is always written to: it is the only channel
         that exists in terminal-only mode / the dev harness, and print()
         never passes through logging.
+      - the notch's private card, when the person at this machine asked:
+        Save file, Copy, and Done once one of them worked. Its id is the
+        pending question's, so the card goes when the question does.
     """
+    import assistant.actions as _act
+    state = _act.pending_backup_confirm_phrase
+    if _asked_here(state):
+        from ..io.ui_bus import ui_bus
+        ui_bus.secret(
+            state.card_id, "recovery_phrase", "Your recovery key", phrase,
+            tenka_folders(),
+            note=("Shown once. Anyone with this key and your backup can "
+                  "open it. Save it to a file outside TENKA's folders, or "
+                  "copy it somewhere safe."),
+            done_text=SAVED_IT)
+
     if bridge is not None and getattr(bridge, "unity_connected", False):
         try:
             await bridge.send_command(
@@ -167,9 +212,10 @@ async def _enable(goal: str = "", bridge=None) -> str:
     await _show_phrase_privately(phrase, bridge)
 
     return (
-        "Your recovery phrase is on screen now. Write it down somewhere safe — "
-        "I won't repeat it, and it isn't saved anywhere. If you lose it, nobody, "
-        "including me, can recover your backup. Say 'saved it' once it's written down."
+        "Your recovery phrase is on screen now. Save it to a file, copy it, or "
+        "write it down somewhere safe — I won't repeat it, and it isn't saved "
+        "anywhere. If you lose it, nobody, including me, can recover your "
+        "backup. Press Done or say 'saved it' once it's safe."
     )
 
 
@@ -188,9 +234,10 @@ def _unlock() -> str:
         return "Backup is already unlocked for this session."
 
     try_arm(_act.pending_backup_unlock_phrase, {})
+    _ask_phrase_privately(_act.pending_backup_unlock_phrase, "Unlock backup")
     return (
-        "Paste or say your 12-word recovery phrase and I'll unlock backup "
-        "for this session. Say 'cancel' to stop."
+        "Paste or say your 12-word recovery phrase, or load your recovery "
+        "file, and I'll unlock backup for this session. Say 'cancel' to stop."
     )
 
 
@@ -207,10 +254,12 @@ def _restore() -> str:
 
     from ..pending import try_arm
     try_arm(_act.pending_backup_restore_phrase, {})
+    _ask_phrase_privately(_act.pending_backup_restore_phrase, "Restore backup")
     return (
         "Restoring overwrites what's on this machine with the latest backup, "
         "and I'll close myself when it's done — start me again after. "
-        "Give me your 12-word recovery phrase to go ahead, or say 'cancel'."
+        "Give me your 12-word recovery phrase or load your recovery file to "
+        "go ahead, or say 'cancel'."
     )
 
 

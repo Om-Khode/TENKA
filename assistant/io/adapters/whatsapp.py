@@ -102,12 +102,16 @@ class Adapter:
         device_props.os = "Windows"
         device_props.platformType = _DeviceProps.DESKTOP
         self._client = NewClient(session_path, props=device_props)
+        # The library's own QR handler only prints to the terminal; ours
+        # prints the same and also puts it on the notch's private card.
+        self._client.qr(self._on_qr)
 
         @self._client.event(ConnectedEv)
         def on_connected(client, event):
             logger.info("[WA] Connected to WhatsApp")
             self._client_outdated = False
             self._connected.set()
+            self._close_qr_card("done")
 
         @self._client.event(MessageEv)
         def on_message(client, event):
@@ -131,6 +135,7 @@ class Adapter:
             reason = getattr(event, 'Reason', 'unknown')
             logger.error(f"[WA] Connection failed: reason={reason}")
             self._connected.clear()
+            self._close_qr_card("failed")
 
         @self._client.event(LoggedOutEv)
         def on_logged_out(client, event):
@@ -141,6 +146,43 @@ class Adapter:
 
         logger.info(f"[WA] Connecting with session: {session_path}")
         self._client.connect()
+
+    # ─── Linking QR ──────────────────────────────────────────────────────────
+
+    @property
+    def qr_card_id(self) -> str:
+        return f"pairing:{self.name}"
+
+    def _on_qr(self, client, data_qr: bytes) -> None:
+        """A linking QR from the library (it sends a fresh one every few
+        seconds until scanned). Printed to the console as the library would,
+        and drawn on a private card, updated in place. Never logged."""
+        try:
+            data = data_qr.decode("utf-8") if isinstance(data_qr, (bytes, bytearray)) else str(data_qr)
+        except UnicodeDecodeError:
+            logger.warning("[WA] linking QR not shown: undecodable")
+            return
+        try:
+            import segno
+            segno.make_qr(data).terminal(compact=True)
+        except Exception as e:
+            logger.warning(f"[WA] linking QR not printed: {type(e).__name__}")
+        try:
+            from ..ui_bus import ui_bus
+            ui_bus.secret(
+                self.qr_card_id, "pairing", "Link WhatsApp", "", [],
+                note=("On your phone, open WhatsApp → Settings → Linked "
+                      "Devices → Link a Device, and scan this code."),
+                qr=data)
+        except Exception as e:
+            logger.warning(f"[WA] linking QR card not shown: {type(e).__name__}")
+
+    def _close_qr_card(self, reason: str) -> None:
+        try:
+            from ..ui_bus import ui_bus
+            ui_bus.close_card(self.qr_card_id, reason)
+        except Exception as e:
+            logger.warning(f"[WA] linking QR card not closed: {type(e).__name__}")
 
     def _delete_session(self) -> None:
         """Delete the session file so the next connect triggers fresh pairing."""

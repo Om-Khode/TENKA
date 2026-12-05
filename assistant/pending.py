@@ -132,10 +132,10 @@ class PendingState(Generic[T]):
         self._foreign_attempts = 0
         previous_card = self.card_id
         self._arm_seq += 1
-        if self._has_card():
-            # Ends the card of the question this one replaces (a no-op if
-            # none was shown) before the new one is announced.
-            _ui_bus.close_card(previous_card, "replaced")
+        # Ends the card of the question this one replaces -- a confirmation,
+        # or a private card its handler opened under this id -- before the
+        # new one is announced. A no-op if none was shown.
+        _ui_bus.close_card(previous_card, "replaced")
         self._announce()
 
     # ─── The notch's confirmation card ───────────────────────────────────
@@ -450,14 +450,15 @@ class PendingRegistry:
 
         Expiry is otherwise lazy -- a state ends when something reads it -- so
         without this a card would offer buttons for a question that has
-        already lapsed. Safe from any thread: it reads `age` and never clears
-        the state itself (the next read does, and its `close_card` is then a
-        no-op). Returns how many cards it closed.
+        already lapsed. Covers confirmations and the private cards a handler
+        opens under its state's `card_id` (a secret waiting to be saved, a
+        hidden input), which is why no state is skipped: `close_card_if` is a
+        no-op for a card that is not open. Safe from any thread: it reads
+        `age` and never clears the state itself (the next read does, and its
+        `close_card` is then a no-op). Returns how many cards it closed.
         """
         closed = 0
         for state in list(self._states.values()):
-            if not state._has_card():
-                continue
             if _ui_bus.close_card_if(
                     state.card_id, "expired",
                     lambda s=state: s.age > s.timeout):

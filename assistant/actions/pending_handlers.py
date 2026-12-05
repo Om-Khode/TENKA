@@ -37,6 +37,21 @@ def open_setup_page(url: str) -> None:
         logger.warning(f"[ACTIONS] setup link not published: {type(e).__name__}")
 
 
+def _show_pairing_code(state, service: str, code: str) -> None:
+    """A phone pairing code, on the console and on a private card -- never in
+    a reply, which is spoken, logged and saved. The card is the pending
+    question's, so it closes when the question is answered or lapses."""
+    print(f"\n  {service.title()} pairing code: {code}\n")
+    try:
+        from ..io.ui_bus import ui_bus
+        ui_bus.secret(
+            state.card_id, "pairing", f"Link {service.title()}", code, [],
+            note=(f"On your phone, open {service.title()} → Settings → "
+                  f"Linked Devices → Link with Phone Number, and enter this code."))
+    except Exception as e:
+        logger.warning(f"[DEVICE_AUTH] pairing card not shown: {type(e).__name__}")
+
+
 async def handle_pending_device_auth(text: str, bridge=None) -> str | None:
     """
     Handle pending device auth (QR code pairing) for messaging services.
@@ -74,12 +89,15 @@ async def handle_pending_device_auth(text: str, bridge=None) -> str | None:
         if phone_raw.isdigit() and 7 <= len(phone_raw) <= 15 and len(_digits_only) >= 7:
             try:
                 code = messaging_bridge.pair_phone(service, phone_raw)
-                return (
-                    f"Enter this code in {service.title()} → Settings → Linked Devices "
-                    f"→ Link with Phone Number: {code}"
-                )
             except Exception as _pe:
-                logger.warning(f"[DEVICE_AUTH] PairPhone failed: {_pe}")
+                # The type only: the message may carry the number or a code.
+                logger.warning(f"[DEVICE_AUTH] PairPhone failed: {type(_pe).__name__}")
+            else:
+                _show_pairing_code(_act.pending_device_auth, service, str(code))
+                return (
+                    f"The pairing code is on screen. Enter it in {service.title()} "
+                    f"→ Settings → Linked Devices → Link with Phone Number."
+                )
 
     if messaging_bridge.is_connected(service):
         _act.pending_device_auth.clear()

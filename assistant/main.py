@@ -326,6 +326,9 @@ _studio_vault: "TokenVault | None" = None
 # too -- a second local variable in a different function's scope can't do
 # that -- so it lives here instead of riding the return value.
 
+STUDIO_TOKEN_CARD = "studio_token"
+"""The notch card that shows a newly issued Studio token until Done."""
+
 _studio_pair_store: "PairCodeStore | None" = None
 # Same reachability need as `_studio_vault`, for a stronger reason:
 # `PairCodeStore` is deliberately in-memory only (pairing.py's docstring --
@@ -502,6 +505,12 @@ async def _start_studio_daemon() -> "asyncio.Task | None":
             logger.info("[API] Studio device token issued -- printed to "
                         "the console once, not logged.")
             print(f"\n  TENKA Studio token: {_studio_token}\n")
+            # And on the notch's private card, with Copy: replayed to a
+            # notch that starts later, until Done. Never a reply or a log.
+            ui_bus.secret(
+                STUDIO_TOKEN_CARD, "studio_token", "Studio device token",
+                _studio_token, [],
+                note="Shown once. Copy it into Studio's connect screen.")
 
         # hub is built, but NOT subscribed to status_broadcaster yet:
         # StatusBroadcaster.subscribe() has no matching unsubscribe, so a

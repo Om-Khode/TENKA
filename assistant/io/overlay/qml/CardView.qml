@@ -5,6 +5,7 @@ Column {
     id: view
     property var card: ({})
     readonly property bool asks: card.kind === "confirm"
+    readonly property bool hidden: card.kind === "private"
     spacing: 12; bottomPadding: 14
 
     Column {
@@ -28,11 +29,19 @@ Column {
             }
         }
         NButton {
-            visible: !view.asks; text: "Dismiss"; fill: Theme.surface
+            visible: !view.asks && !view.hidden; text: "Dismiss"; fill: Theme.surface
             onClicked: notch.dismiss(view.card.card_id)
         }
+        // A private card's secret is never drawn here: only the way to it.
         NButton {
-            visible: !view.asks; text: "Open chat"
+            objectName: "openPrivate"
+            visible: view.hidden; text: "Open"
+            enabled: !notch.locked
+            fill: Theme.cyan; ink: Theme.bg; edge: Theme.cyan
+            onClicked: notch.openPrivate()
+        }
+        NButton {
+            visible: !view.asks && !view.hidden; text: "Open chat"
             fill: Theme.cyan; ink: Theme.bg; edge: Theme.cyan
             onClicked: notch.open()
         }
