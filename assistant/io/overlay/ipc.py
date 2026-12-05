@@ -8,7 +8,7 @@ parent from before the pipe was two-way cannot be half-understood.
 
 To the overlay (`TO_OVERLAY`): `status`, `user_said`, `reply`, `lock`,
 `secret`, `ask_secret`, `close_card`, `confirm`, `notice`, `settings`,
-`save_result`, `prefs`, `mic_state`, `cmd`. The names and fields of the
+`save_result`, `prefs`, `mic_state`, `open_settings_result`, `cmd`. The names and fields of the
 conversation, card and mic events are `io/ui_bus.py`'s; this table only
 checks them.
 
@@ -52,6 +52,7 @@ TO_OVERLAY: dict[str, dict[str, object]] = {
     "save_result": {"key": str, "saved": bool},
     "prefs": {"position": _ANY, "autohide": bool},
     "mic_state": {"on": bool},
+    "open_settings_result": {"opened": bool, "text": str},
     "cmd": {"cmd": str},
 }
 

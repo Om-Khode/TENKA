@@ -29,6 +29,9 @@ What `NotchHost` holds to:
 - **On a screen.** A remembered position whose shell would sit outside
   every screen falls back to top centre; re-checked when screens change.
 - **Reduced motion** follows Windows' "Animation effects" setting.
+- **Auto-hide never hides the window.** The shape shrinks to a handle at
+  the top edge (`bridge.shown` false) and the mask follows it, so the rest
+  of the screen is untouched and the handle can be pointed at.
 """
 from __future__ import annotations
 
@@ -330,8 +333,10 @@ class NotchHost(QObject):
             self._set_flag(Qt.WindowTransparentForInput, self._locked)
         if bridge.locked or bridge.mode != "expanded":
             self._set_flag(Qt.WindowDoesNotAcceptFocus, True)
-        if self.win.isVisible() != bridge.shown:
-            self.win.setVisible(bridge.shown)
+        if not self.win.isVisible():
+            # Auto-hide draws a handle (Notch.qml), never hides the window:
+            # a hidden window could not be pointed at to come back.
+            self.win.setVisible(True)
         self._watch_outside()
 
     def _on_held(self) -> None:

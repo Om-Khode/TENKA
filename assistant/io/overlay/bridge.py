@@ -29,7 +29,16 @@ Rules this class holds, rather than the QML that calls it:
 - **A loaded file is bounded** (`secret_file.py`) and its phrase goes out
   as `secret_input`, never into a message or a card this side keeps.
 - **No setting names.** Settings rows and notch preferences arrive as data
-  (`settings`, `prefs`); nothing here knows which keys exist.
+  (`settings`, `prefs`); nothing here knows which keys exist. The Settings
+  tab is drawn from the rows alone (`settingGroups`): a new quick setting
+  appears with no change here or in QML.
+- **A control shows the real value.** A changed control shows the new value
+  only until TENKA answers: a refused save, or no answer within
+  `SAVE_WAIT_MS` (a set dropped as too many gets none), puts back the value
+  TENKA last reported, and the row says it was not saved.
+- **Auto-hide leaves a way back.** An idle, empty notch with auto-hide on
+  shrinks to a thin handle at the top of the screen; pointing at it shows
+  the pill (`peek`) until the pointer has been away for `PEEK_HOLD_MS`.
 - **One event, shown once.** A notice and a reply carrying the same text
   within `DEDUPE_SECS` become one chat row and one card.
 - **Bounded.** The chat history keeps `MAX_MESSAGES` rows.
@@ -56,6 +65,10 @@ VOICE_HOLD_MS = 4000       # a spoken exchange stays on screen after it ends
 NOTICE_HOLD_MS = 8000      # a reminder or "done" card stays this long
 SET_DEBOUNCE_MS = 150      # a dragged slider sends at most this often
 DONE_RETRY_MS = 10000      # a Done nobody answered can be pressed again
+SAVE_WAIT_MS = 4000        # a changed control waits this long for an answer
+PEEK_HOLD_MS = 800         # an auto-hidden pill stays this long after the pointer leaves
+RESTART_NOTE = "Applies after TENKA restarts."
+NO_ANSWER_NOTE = "Not saved: TENKA did not answer. Try again."
 
 # Status phase -> (what the notch shows, its label). Unknown phases are work.
 PHASES: dict[str, tuple[str, str]] = {
@@ -134,6 +147,37 @@ def _local_path(url: str) -> str:
 
 def _same_text(a: str, b: str) -> bool:
     return " ".join(a.split()).casefold() == " ".join(b.split()).casefold()
+
+
+# ─── Settings rows ───────────────────────────────────────────────────────────
+
+def choice_label(value: object) -> str:
+    """A choice as a person reads it: "top_left" -> "Top left"."""
+    text = str(value).replace("_", " ").strip()
+    return text[:1].upper() + text[1:]
+
+
+def settings_groups(rows: list) -> list:
+    """`settings` rows as the Settings tab lays them out: groups in the
+    order their first row arrives. Only what does not change with a value:
+    a row's value and note are read per key (`NotchBridge.settingValue`,
+    `settingNote`), so a new value does not rebuild a control mid-drag."""
+    groups: "OrderedDict[str, list]" = OrderedDict()
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("key"), str):
+            continue
+        choices = row.get("choices") if isinstance(row.get("choices"), list) else []
+        groups.setdefault(str(row.get("group") or ""), []).append({
+            "key": row["key"],
+            "label": str(row.get("label") or row["key"]),
+            "hint": str(row.get("hint") or ""),
+            "control": str(row.get("control") or ""),
+            "minimum": row.get("minimum"), "maximum": row.get("maximum"),
+            "step": row.get("step"),
+            "choices": [{"value": c, "label": choice_label(c)} for c in choices],
+            "restart": bool(row.get("needs_restart")),
+        })
+    return [{"title": title, "rows": items} for title, items in groups.items()]
 
 
 # ─── Chat history ────────────────────────────────────────────────────────────
@@ -219,6 +263,10 @@ class NotchBridge(QObject):
     # `held` alone: it changes from inside QML updates (a lock closing a
     # dialog), where a `changed` would re-evaluate every binding mid-update.
     heldChanged = Signal()
+    # The settings tab's own: its layout (rebuilds the rows) and its values
+    # (re-reads them). Not `changed`, which fires on every status line.
+    layoutChanged = Signal()
+    valuesChanged = Signal()
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -251,6 +299,15 @@ class NotchBridge(QObject):
         self._held: set[str] = set()    # dialogs/popups of ours now open
         self._reopen: "dict | None" = None  # private card collapsed while shown
         self._pending_sets: dict[str, object] = {}
+        # A changed control's value, shown until TENKA answers for its key.
+        self._shown_values: dict[str, object] = {}
+        self._await_rows: set[str] = set()      # saved; the rows will follow
+        self._value_seq: dict[str, int] = {}    # a newer change or answer wins
+        self._notes: dict[str, tuple[str, str]] = {}   # key -> (text, kind)
+        self._groups: list = []
+        self._revision = 0
+        self._studio_note = ""
+        self._peek = False
         # Seam: writes `text` to the clipboard marked private; True if done.
         self.write_clipboard: "Callable[[str], bool]" = write_private_clipboard
         # Seam: empties the clipboard if it still holds `text`.
@@ -259,6 +316,7 @@ class NotchBridge(QObject):
         self._flash_timer = self._single(FLASH_MS, self._end_flash)
         self._collapse_timer = self._single(VOICE_HOLD_MS, self._timed_collapse)
         self._set_timer = self._single(SET_DEBOUNCE_MS, self._flush_sets)
+        self._peek_timer = self._single(PEEK_HOLD_MS, self._end_peek)
 
     def _single(self, ms: int, slot) -> QTimer:
         timer = QTimer(self)
@@ -341,7 +399,7 @@ class NotchBridge(QObject):
         return "Done" if keep_first or card.get("done_text") else "Close"
 
     def _tabs(self) -> list:
-        return ["chat", "private"] if self._private else ["chat"]
+        return ["chat", "settings", "private"] if self._private else ["chat", "settings"]
 
     def _private_label(self) -> str:
         card = self._top_private()
@@ -352,8 +410,8 @@ class NotchBridge(QObject):
         return _PRIVATE_LABELS.get(card["kind"], "Private")
 
     def _shown(self) -> bool:
-        """Auto-hide: nothing to show while idle."""
-        if not self._autohide or self._locked or self._mode != "pill":
+        """Auto-hide: nothing to show while idle, unless pointed at."""
+        if not self._autohide or self._locked or self._mode != "pill" or self._peek:
             return True
         return self._phase() != "ready" or bool(self._cards)
 
@@ -381,6 +439,11 @@ class NotchBridge(QObject):
                         notify=changed)
     lastSave = Property("QVariantMap", lambda self: dict(self._last_save),
                         notify=changed)
+    settingGroups = Property("QVariantList", lambda self: list(self._groups),
+                             notify=layoutChanged)
+    # Read by every value and note binding, so `valuesChanged` re-reads them.
+    valueRevision = Property(int, lambda self: self._revision, notify=valuesChanged)
+    studioNote = Property(str, lambda self: self._studio_note, notify=changed)
     position = Property("QVariant", lambda self: self._position, notify=changed)
     autohide = Property(bool, lambda self: self._autohide, notify=changed)
     shown = Property(bool, _shown, notify=changed)
@@ -598,6 +661,11 @@ class NotchBridge(QObject):
         if self._locked:
             self._mode = "pill"
             self._collapse_timer.stop()
+            # Changes not yet sent never will be: their controls go back.
+            for key in self._pending_sets:
+                self._revert(key, "Not saved: TENKA started acting on the desktop.")
+            if self._pending_sets:
+                self._values_moved()
             self._pending_sets.clear()
             self._set_timer.stop()
             self._release_focus()
@@ -608,12 +676,73 @@ class NotchBridge(QObject):
     def _on_settings(self, e: dict) -> None:
         rows = e.get("rows")
         self._settings = list(rows) if isinstance(rows, list) else []
+        groups = settings_groups(self._settings)
+        if groups != self._groups:
+            self._groups = groups
+            self.layoutChanged.emit()
+        # A saved change is now in the rows: they are the truth again.
+        for key in self._await_rows:
+            self._shown_values.pop(key, None)
+        self._await_rows.clear()
+        self._values_moved()
 
     def _on_save_result(self, e: dict) -> None:
         self._last_save = {"key": str(e.get("key", "")),
                            "saved": bool(e.get("saved")),
                            "reason": str(e.get("reason", "")),
                            "needs_restart": bool(e.get("needs_restart"))}
+        key = self._last_save["key"]
+        self._value_seq[key] = self._value_seq.get(key, 0) + 1   # no timeout now
+        if self._last_save["saved"]:
+            if key in self._shown_values:
+                self._await_rows.add(key)
+            if self._last_save["needs_restart"]:
+                self._notes[key] = ("Saved. " + RESTART_NOTE, "restart")
+            else:
+                self._notes.pop(key, None)
+        else:
+            reason = self._last_save["reason"].rstrip(".") or "refused"
+            self._revert(key, f"Not saved: {reason}.")
+        self._values_moved()
+
+    def _revert(self, key: str, note: str) -> None:
+        """Show the value TENKA last reported for `key`, and say why."""
+        self._shown_values.pop(key, None)
+        self._await_rows.discard(key)
+        self._notes[key] = (note, "error")
+
+    def _values_moved(self) -> None:
+        self._revision += 1
+        self.valuesChanged.emit()
+
+    def _row(self, key: str) -> dict:
+        for row in self._settings:
+            if isinstance(row, dict) and row.get("key") == key:
+                return row
+        return {}
+
+    @Slot(str, result="QVariant")
+    def settingValue(self, key: str) -> object:  # noqa: N802 (QML name)
+        """What `key`'s control shows: a change awaiting its answer, else
+        the value TENKA last reported."""
+        if key in self._shown_values:
+            return self._shown_values[key]
+        return self._row(key).get("value")
+
+    @Slot(str, result="QVariantMap")
+    def settingNote(self, key: str) -> dict:  # noqa: N802 (QML name)
+        """The line under `key`'s row: {text, kind}; kind is "error" for a
+        change that was not saved, "restart" for one that waits for it."""
+        if key in self._notes:
+            text, kind = self._notes[key]
+        elif self._row(key).get("needs_restart"):
+            text, kind = RESTART_NOTE, "restart"
+        else:
+            text, kind = "", ""
+        return {"text": text, "kind": kind}
+
+    def _on_open_settings_result(self, e: dict) -> None:
+        self._studio_note = str(e.get("text", ""))
 
     def _on_prefs(self, e: dict) -> None:
         self._position = e.get("position")
@@ -698,6 +827,7 @@ class NotchBridge(QObject):
                         else None)
         self._mode = "pill"
         self._voice = False
+        self._studio_note = ""
         self._forget_passing_cards()
         self._release_focus()
         self._settle()
@@ -772,11 +902,48 @@ class NotchBridge(QObject):
         self._pending_sets[key] = value
         if not self._set_timer.isActive():
             self._set_timer.start()
+        # Shown until TENKA answers, or put back if it does not.
+        self._shown_values[key] = value
+        self._await_rows.discard(key)
+        self._notes.pop(key, None)
+        seq = self._value_seq[key] = self._value_seq.get(key, 0) + 1
+        # `self` as the context: no call after the bridge is gone.
+        QTimer.singleShot(SAVE_WAIT_MS, self, lambda: self._no_answer(key, seq))
+        self._values_moved()
+
+    def _no_answer(self, key: str, seq: int) -> None:
+        if self._value_seq.get(key) == seq and key in self._shown_values:
+            self._revert(key, NO_ANSWER_NOTE)
+            self._values_moved()
 
     def _flush_sets(self) -> None:
         pending, self._pending_sets = self._pending_sets, {}
         for key, value in pending.items():
             self._emit({"type": "set", "key": key, "value": value})
+
+    @Slot()
+    def openSettings(self) -> None:  # noqa: N802 (QML name)
+        """All settings: TENKA opens Studio, or says how to turn it on."""
+        if self._emit({"type": "open_settings"}):
+            self._studio_note = ""
+            self.changed.emit()
+
+    @Slot(bool)
+    def peek(self, on: bool) -> None:
+        """The pointer is on (True) or has left the notch. An auto-hidden
+        pill shows while pointed at and for `PEEK_HOLD_MS` after."""
+        if on:
+            self._peek_timer.stop()
+            if not self._peek:
+                self._peek = True
+                self.changed.emit()
+        elif self._peek:
+            self._peek_timer.start()
+
+    def _end_peek(self) -> None:
+        if self._peek:
+            self._peek = False
+            self.changed.emit()
 
     @Slot(int, int)
     def dragged(self, x: int, y: int) -> None:

@@ -44,6 +44,8 @@ EXAMPLES = {
                     "reason": "out of range", "needs_restart": False},
     "prefs": {"type": "prefs", "position": "top_centre", "autohide": True},
     "mic_state": {"type": "mic_state", "on": True},
+    "open_settings_result": {"type": "open_settings_result", "opened": False,
+                             "text": "Studio is off."},
     "cmd": {"type": "cmd", "cmd": "quit"},
     "chat": {"type": "chat", "text": "what time is it"},
     "mic": {"type": "mic", "on": True},

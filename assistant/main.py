@@ -3939,7 +3939,9 @@ async def async_main():
     _notch_control = NotchControl(
         _input_queue, _overlay_loop, _notch_mic, quick_settings,
         recording_session=_notch_recording_session,
-        discard_recording=_notch_discard_recording)
+        discard_recording=_notch_discard_recording,
+        # Set only while the daemon is serving (see its docstring above).
+        studio_running=lambda: _studio_pair_store is not None)
     overlay_manager.set_handler(_notch_control.handle)
     overlay_manager.set_on_gone(_notch_control.child_gone)
     overlay_manager.start()

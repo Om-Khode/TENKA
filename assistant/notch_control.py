@@ -44,6 +44,13 @@ blocks that thread: an abort request or a hand-off to the asyncio loop.
   writes `local_only` keys and checks no authority itself; this is the only
   caller that may hand it what the notch sends. After a save, and on `ready`,
   the notch is sent the rows and its own `prefs`.
+- **All settings opens Studio, or says how.** `open_settings` opens the
+  loopback address of a Studio daemon that is serving, in the default
+  browser (`open_url`, off the loop). Otherwise nothing is opened and the
+  notch is told the steps: turn it on, restart, connect. **No credential
+  ever rides along**: the address is the bare loopback root, and the text
+  points at the private card and `/studio pair` rather than carrying a
+  token or a code.
 - **The child is untrusted.** Types and sizes are checked; anything unknown
   or malformed is dropped. Each kind of message is rate limited, at most
   `MAX_LOOP_BACKLOG` hand-offs wait on the loop, and typed text is refused
@@ -92,6 +99,7 @@ RATE_LIMITS: dict[str, tuple[float, int]] = {
     "ready": (1.0, 3),
     "card_done": (1.0, 3),
     "secret_input": (1.0, 3),
+    "open_settings": (0.5, 2),
 }
 _BUCKET_OF = {"set_position": "set"}
 
@@ -185,6 +193,46 @@ def _name(kind: object) -> str:
     return kind if isinstance(kind, str) and kind in FROM_OVERLAY else "unknown"
 
 
+# ─── Studio hand-off ────────────────────────────────────────────────────────
+
+def studio_url(port: int) -> str:
+    """Where the Studio daemon serves its pages: loopback, nothing else."""
+    return f"http://127.0.0.1:{int(port)}/"
+
+
+def studio_steps(enabled: bool, url: str) -> str:
+    """What to do when Studio is not serving. `enabled`: switched on, but
+    not running (it starts only with TENKA, and may have failed to)."""
+    if enabled:
+        return ("Studio is switched on but not running. It starts with TENKA: "
+                "restart TENKA, then press All settings again. If it still "
+                "does not open, TENKA's log says why it did not start.")
+    return ("Studio is off. To use it:\n"
+            "1. Type /set studio_api_enabled true in the chat.\n"
+            "2. Restart TENKA.\n"
+            "3. Press All settings again to open it in your browser.\n"
+            "The first time, Studio asks this browser to connect. If nothing "
+            "was paired before, TENKA shows a device token for that once, on "
+            "a private card here. Otherwise, or if you no longer have it, "
+            f"type /studio pair and enter the code at {url}pair.")
+
+
+def studio_opened(opened: bool, url: str) -> str:
+    if opened:
+        return (f"Opened Studio in your browser at {url}. If it asks to "
+                f"connect, type /studio pair and enter the code at {url}pair.")
+    return f"Couldn't open a browser. Studio is at {url}."
+
+
+def _open_in_browser(url: str) -> bool:
+    import webbrowser
+    return bool(webbrowser.open(url))
+
+
+def _in_thread(fn: Callable[[], None]) -> None:
+    threading.Thread(target=fn, daemon=True, name="notch-open-studio").start()
+
+
 def _default_send(event: dict) -> None:
     from .overlay_manager import overlay_manager
     overlay_manager.send(event)
@@ -201,6 +249,9 @@ class NotchControl:
                  send: "Callable[[dict], None] | None" = None,
                  recording_session: "Callable[[], int | None] | None" = None,
                  discard_recording: "Callable[[int], None] | None" = None,
+                 studio_running: "Callable[[], bool] | None" = None,
+                 open_url: "Callable[[str], bool] | None" = None,
+                 run_blocking: "Callable[[Callable[[], None]], None] | None" = None,
                  ) -> None:
         self._queue = input_queue
         self._loop = loop
@@ -209,6 +260,11 @@ class NotchControl:
         self._send = send or _default_send
         self._recording_session = recording_session or (lambda: None)
         self._discard_recording = discard_recording or (lambda session: None)
+        # Is the Studio daemon serving now? Unknown is "no": the steps are
+        # shown and nothing is opened.
+        self._studio_running = studio_running or (lambda: False)
+        self._open_url = open_url or _open_in_browser
+        self._run_blocking = run_blocking or _in_thread
         # The recording the notch's mic button started, if still ours.
         # Read and written on the loop only.
         self._notch_session: "int | None" = None
@@ -313,8 +369,9 @@ class NotchControl:
             self._on_loop(self._save, "notch_position", stored)
         elif kind in ("card_done", "secret_input"):
             self._private(kind, message)
+        elif kind == "open_settings":
+            self._on_loop(self._open_settings)
         else:
-            # open_settings: not handled yet.
             logger.debug("[notch] %s ignored", kind)
 
     # ─── Private cards ───────────────────────────────────────────────────────
@@ -502,6 +559,34 @@ class NotchControl:
                     "reason": str(result.get("reason", "")),
                     "needs_restart": bool(result.get("needs_restart"))})
         self._push_settings()
+
+    def _open_settings(self) -> None:
+        """All settings: Studio in the browser if it is serving, else the
+        steps. The browser is started off the loop."""
+        if ui_bus.is_acting():
+            logger.info("[notch] open_settings dropped: TENKA is acting")
+            return
+        url = studio_url(config.STUDIO_API_PORT)
+        try:
+            running = bool(self._studio_running())
+        except Exception:
+            running = False
+        if not running:
+            self._send({"type": "open_settings_result", "opened": False,
+                        "text": studio_steps(bool(config.STUDIO_API_ENABLED), url)})
+            return
+
+        def open_it() -> None:
+            try:
+                opened = bool(self._open_url(url))
+            except Exception as e:
+                logger.warning("[notch] opening Studio raised %s", type(e).__name__)
+                opened = False
+            logger.info("[notch] Studio %s", "opened" if opened else "not opened")
+            self._send({"type": "open_settings_result", "opened": opened,
+                        "text": studio_opened(opened, url)})
+
+        self._run_blocking(open_it)
 
     def _push_settings(self) -> None:
         self._send({"type": "settings", "rows": self._settings.rows()})
