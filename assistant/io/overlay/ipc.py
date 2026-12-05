@@ -72,8 +72,16 @@ _DEFAULTS: dict[str, dict[str, object]] = {
 }
 
 # Status events may be dropped when the pipe is backed up: the next one
-# supersedes them. Everything else carries state or words that must arrive.
+# supersedes them. So may a reply piece (`reply` with `final` false): the
+# final event carries the whole text. Everything else carries state or words
+# that must arrive. See `droppable()`.
 DROPPABLE: frozenset[str] = frozenset({"status"})
+
+
+def droppable(event: dict) -> bool:
+    """May this event be dropped when the pipe is backed up?"""
+    kind = event.get("type")
+    return kind in DROPPABLE or (kind == "reply" and event.get("final") is False)
 
 _TABLE: dict[str, dict[str, object]] = {**TO_OVERLAY, **FROM_OVERLAY}
 assert not set(TO_OVERLAY) & set(FROM_OVERLAY), "a type in both directions"
@@ -112,7 +120,8 @@ def parse_event(line: str) -> ParseResult:
         return ParseResult(ok=False, error="payload not an object")
     if "v" not in payload:
         return ParseResult(ok=False, error="missing 'v' field")
-    if payload["v"] != PROTOCOL_VERSION or isinstance(payload["v"], bool):
+    # `type(...) is int`: 3.0 == 3 and True == 1, and neither is a version.
+    if type(payload["v"]) is not int or payload["v"] != PROTOCOL_VERSION:
         return ParseResult(
             ok=False, error=f"version mismatch: supported {PROTOCOL_VERSION}")
     if "type" not in payload:

@@ -209,7 +209,7 @@ def test_send_never_blocks_on_a_real_child_that_never_reads(wired):
     threading.Thread(target=flood, daemon=True).start()
     assert done.wait(5.0), "send blocked on a child that does not read"
     assert time.monotonic() - started < 5.0
-    kinds = [k for k, _ in m._queue]
+    kinds = [k for _, k, _ in m._queue]
     assert kinds[-3:] == ["confirm", "lock", "lock"]
     t0 = time.monotonic()
     m.stop()

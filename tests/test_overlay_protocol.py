@@ -10,7 +10,8 @@ import pytest
 
 from assistant.core.principal import LOCAL_PRINCIPAL, current_principal
 from assistant.io.overlay.ipc import (
-    DROPPABLE, FROM_OVERLAY, PROTOCOL_VERSION, TO_OVERLAY, encode, parse_event,
+    DROPPABLE, FROM_OVERLAY, PROTOCOL_VERSION, TO_OVERLAY, droppable, encode,
+    parse_event,
 )
 from assistant.io.ui_bus import UiBus
 
@@ -68,7 +69,7 @@ def test_older_versions_are_rejected(v):
     assert "version" in r.error.lower()
 
 
-@pytest.mark.parametrize("v", [999, "3", True, None, 3.5])
+@pytest.mark.parametrize("v", [999, "3", True, None, 3.5, 3.0])
 def test_other_versions_are_rejected(v):
     r = parse_event(_line({"v": v, "type": "status", "phase": "IDLE"}))
     assert r.ok is False
@@ -140,8 +141,15 @@ def test_unknown_phase_accepted_with_warning():
     assert "phase" in r.warning.lower()
 
 
-def test_only_status_is_droppable():
+def test_only_status_and_reply_pieces_are_droppable():
     assert DROPPABLE == {"status"}
+    assert droppable(EXAMPLES["status"])
+    assert droppable({**EXAMPLES["reply"], "final": False})
+    assert not droppable(EXAMPLES["reply"]), "a final reply carries the text"
+    kept = [k for k in EXAMPLES if k != "status"]
+    assert kept, "walked nothing"
+    for kind in kept:
+        assert not droppable(EXAMPLES[kind]), kind
 
 
 # ─── ui_bus is the source of truth for names and fields ──────────────────────

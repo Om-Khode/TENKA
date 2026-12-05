@@ -8,17 +8,23 @@ Its stderr is inherited, so the child's own logs land beside ours.
 - **`send` never blocks.** It queues; one writer thread per child owns the
   pipe. `select` cannot probe a pipe on Windows, so a thread is the only way
   to be sure a child that stops reading cannot stall a handler. The queue is
-  bounded: status events are dropped first, and they are the only events
-  ever dropped one by one. If the queue fills with events that may not be
-  dropped, the child is not reading at all -- it is restarted, and the
-  replay below restores what it was showing.
-- **Nothing is sent until the child says `ready`.** Then it is sent the last
-  status, the lock state and every open card (`ui_bus.replay()`), and only
-  then the live stream. A respawned notch shows what the dead one showed.
+  bounded. Under pressure, queued status lines are replaced by the newest
+  (so the last status sent is the last written) and reply pieces are dropped
+  (the final reply carries the whole text); nothing else is dropped one by
+  one. If the queue fills with events that may not be dropped, the child is
+  not reading at all -- it is restarted, and the replay below restores what
+  it was showing.
+- **Nothing is written until the child says `ready`.** Then it is sent the
+  last status, the lock state and every open card (`ui_bus.replay()`), then
+  the words (`reply`, `user_said`, `notice`) published while it was not
+  ready -- a small bounded buffer, never a secret -- and only then the live
+  stream. A respawned notch shows what the dead one showed.
 - **A reader thread** turns the child's lines into calls to the handler set
-  with `set_handler`. EOF on its stdout means the child is gone: it is
-  respawned within a budget (3 in 60s), after which the manager goes silent
-  and TENKA keeps running without it.
+  with `set_handler`; a line longer than `_MAX_LINE` is discarded unread.
+  EOF on its stdout means the child is gone: it is respawned within a budget
+  (3 in 60s), after which the manager goes silent and TENKA keeps running
+  without it. A restart for not reading has its own budget of the same size,
+  so a slow notch cannot spend the crash budget, nor restart forever.
 - **No message body is logged**, here or in the child: an error names a type
   or a field, never a value.
 
@@ -37,7 +43,7 @@ import threading
 import time
 from typing import Callable
 
-from assistant.io.overlay.ipc import DROPPABLE, FROM_OVERLAY, encode, parse_event
+from assistant.io.overlay.ipc import FROM_OVERLAY, droppable, encode, parse_event
 from assistant.io.status_broadcaster import status
 from assistant.io.ui_bus import ui_bus
 
@@ -70,6 +76,13 @@ _QUEUE_CAPACITY = 512        # lines waiting for the writer
 _STATUS_HIGH_WATER = 32      # past this many waiting, a status is dropped
 _SWEEP_INTERVAL_SECS = 1.0
 _DROP_LOG_INTERVAL_SECS = 60.0
+_EARLY_MAX = 32              # words kept for a child that is not ready yet
+_MAX_LINE = 1 << 20          # longest line accepted from the child (chars)
+
+# Published while no child is ready, these are kept and sent after the
+# replay. Words only: the cards and the lock are in the replay already, and
+# a secret is never held anywhere but `ui_bus`.
+_EARLY_TYPES = frozenset({"reply", "user_said", "notice"})
 
 _DEFAULT_CMD = (sys.executable, "-m", "assistant.io.overlay")
 
@@ -86,20 +99,24 @@ class OverlayManager:
 
         self._proc: subprocess.Popen | None = None
         self._respawn_attempts: list[float] = []
+        self._wedge_attempts: list[float] = []
         self._silent_mode = False
 
         # Lifecycle (start/stop/respawn) under one re-entrant lock; the queue
         # and per-child flags under a condition the writer waits on.
         self._life = threading.RLock()
         self._cond = threading.Condition()
-        self._queue: collections.deque[tuple[str, str]] = collections.deque()
+        # (droppable, type, line), oldest first.
+        self._queue: collections.deque[tuple[bool, str, str]] = collections.deque()
+        self._early: collections.deque[str] = collections.deque(maxlen=_EARLY_MAX)
         self._gen = 0                 # bumps per child; stale threads compare
         self._ready = False
         self._dead_gen = -1           # the child already reported dead
         self._last_status: dict | None = None
         self._dropped = 0
         self._last_drop_log = 0.0
-        self._threads: list[threading.Thread] = []
+        self._writer_t: threading.Thread | None = None
+        self._reader_t: threading.Thread | None = None
 
         self._handler: Callable[[dict], None] | None = None
         self._wired = False
@@ -123,12 +140,18 @@ class OverlayManager:
             logger.warning("[overlay_mgr] cannot encode %s: %s",
                            kind, type(e).__name__)
             return
+        drop = droppable(event)
         with self._cond:
             if kind == "status":
                 self._last_status = dict(event)
             if self._proc is None or not self._ready:
-                return  # the replay on `ready` carries the state forward
-            self._enqueue_locked(kind, line)
+                # The replay on `ready` carries the state forward; words are
+                # kept for it, unless nobody will ever be shown them.
+                if (kind in _EARLY_TYPES and not drop and self._wired
+                        and not self._silent_mode):
+                    self._early.append(line)
+                return
+            self._enqueue_locked(kind or "", drop, line)
 
     def start(self) -> None:
         with self._life:
@@ -155,14 +178,14 @@ class OverlayManager:
                 self._proc = proc
                 self._ready = False
                 self._queue.clear()
-            self._threads = [
-                threading.Thread(target=self._write_loop, args=(proc, gen),
-                                 daemon=True, name="overlay-writer"),
-                threading.Thread(target=self._read_loop, args=(proc, gen),
-                                 daemon=True, name="overlay-reader"),
-            ]
-            for t in self._threads:
-                t.start()
+            self._writer_t = threading.Thread(
+                target=self._write_loop, args=(proc, gen), daemon=True,
+                name="overlay-writer")
+            self._reader_t = threading.Thread(
+                target=self._read_loop, args=(proc, gen), daemon=True,
+                name="overlay-reader")
+            self._writer_t.start()
+            self._reader_t.start()
             if not self._wired:
                 status.attach_ipc(self.send)
                 ui_bus.subscribe(self.send)
@@ -181,66 +204,107 @@ class OverlayManager:
                 status.detach_ipc()
                 ui_bus.unsubscribe(self.send)
                 self._wired = False
+            with self._cond:
+                self._early.clear()
             self._stop_sweeper()
 
-    def respawn(self) -> None:
+    def respawn(self, *, wedged: bool = False) -> None:
+        """Replace the child. `wedged`: it is alive but not reading, which
+        is counted apart from crashes -- each budget is 3 in 60s."""
         with self._life:
             if self._silent_mode:
                 return
             now = time.time()
-            self._respawn_attempts = [t for t in self._respawn_attempts
-                                      if now - t < _RESPAWN_WINDOW_SECS]
-            self._respawn_attempts.append(now)
-            if len(self._respawn_attempts) > _RESPAWN_BUDGET:
-                logger.error("[overlay_mgr] respawn budget exhausted (%d in %.0fs) "
-                             "— going silent", _RESPAWN_BUDGET, _RESPAWN_WINDOW_SECS)
+            attempts = [t for t in (self._wedge_attempts if wedged
+                                    else self._respawn_attempts)
+                        if now - t < _RESPAWN_WINDOW_SECS]
+            attempts.append(now)
+            if wedged:
+                self._wedge_attempts = attempts
+            else:
+                self._respawn_attempts = attempts
+            if len(attempts) > _RESPAWN_BUDGET:
+                logger.error("[overlay_mgr] %s budget exhausted (%d in %.0fs) "
+                             "— going silent",
+                             "restart" if wedged else "respawn",
+                             _RESPAWN_BUDGET, _RESPAWN_WINDOW_SECS)
                 self._silent_mode = True
+                with self._cond:
+                    self._early.clear()
                 self._stop_child()
                 return
-            logger.warning("[overlay_mgr] respawning overlay (attempt %d)",
-                           len(self._respawn_attempts))
+            logger.warning("[overlay_mgr] %s overlay (attempt %d)",
+                           "restarting a stalled" if wedged else "respawning",
+                           len(attempts))
             self._stop_child()
             self.start()
 
     # ─── Queue ───────────────────────────────────────────────────────────────
 
-    def _enqueue_locked(self, kind: "str | None", line: str, *,
+    def _enqueue_locked(self, kind: str, drop: bool, line: str, *,
                         replay: bool = False) -> None:
-        """Call with `_cond` held. A replay line is never refused: the replay
-        is bounded by what is on screen, and refusing it would restart a
-        child for having just asked to be caught up."""
+        """Call with `_cond` held. `drop`: the event may be dropped under
+        pressure (`ipc.droppable`).
+
+        A replay line is never refused: the replay is bounded by what is on
+        screen, and refusing it would restart a child for having just asked
+        to be caught up."""
         q = self._queue
         if replay:
-            q.append((kind or "", line))
+            q.append((drop, kind, line))
             self._cond.notify_all()
             return
-        if kind in DROPPABLE and len(q) >= self._status_high_water:
-            self._note_drop_locked()
-            return
+        if len(q) >= self._status_high_water:
+            if kind == "status":
+                # Coalesce: the newest status replaces every queued one, so
+                # the last status sent is the last one written.
+                self._discard_locked(lambda item: item[1] == "status")
+            elif drop:
+                self._note_drop_locked(1)   # a reply piece; the final follows
+                return
         if len(q) >= self._capacity:
-            kept = [item for item in q if item[0] not in DROPPABLE]
-            self._dropped += len(q) - len(kept)
-            q.clear()
-            q.extend(kept)
+            # Make room from what may be dropped, keeping the newest status
+            # (unless this is a newer one).
+            last_status = None
+            if kind != "status":
+                for item in reversed(q):
+                    if item[1] == "status":
+                        last_status = item
+                        break
+            self._discard_locked(lambda item: item[0] and item is not last_status)
         if len(q) >= self._capacity:
             # Full of events that may not be dropped: the child is not
             # reading. Restart it; the replay after `ready` restores the
-            # lock and the cards from `ui_bus`, which never lost them.
+            # lock and the cards from `ui_bus`, which never lost them, and
+            # the words queued here go to the early buffer for after it.
             logger.warning("[overlay_mgr] overlay stopped reading its pipe "
                            "— restarting it")
+            for was_droppable, k, queued in q:
+                if k in _EARLY_TYPES and not was_droppable:
+                    self._early.append(queued)
+            if kind in _EARLY_TYPES and not drop:
+                self._early.append(line)
             q.clear()
             self._ready = False
-            self._report_dead_locked(self._gen)
+            self._report_dead_locked(self._gen, wedged=True)
             return
-        q.append((kind or "", line))
+        q.append((drop, kind, line))
         self._cond.notify_all()
 
-    def _note_drop_locked(self) -> None:
-        self._dropped += 1
+    def _discard_locked(self, doomed) -> None:
+        q = self._queue
+        kept = [item for item in q if not doomed(item)]
+        if len(kept) != len(q):
+            self._note_drop_locked(len(q) - len(kept))
+            q.clear()
+            q.extend(kept)
+
+    def _note_drop_locked(self, n: int) -> None:
+        self._dropped += n
         now = time.time()
         if now - self._last_drop_log > _DROP_LOG_INTERVAL_SECS:
             logger.warning("[overlay_mgr] overlay pipe backed up — dropped "
-                           "%d status event(s)", self._dropped)
+                           "%d status or reply-piece event(s)", self._dropped)
             self._last_drop_log = now
             self._dropped = 0
 
@@ -254,7 +318,7 @@ class OverlayManager:
                     self._cond.wait()
                 if gen != self._gen:
                     return
-                _, line = self._queue.popleft()
+                _, _, line = self._queue.popleft()
             try:
                 stdin.write(line)
                 stdin.flush()
@@ -264,8 +328,19 @@ class OverlayManager:
                 return
 
     def _read_loop(self, proc: subprocess.Popen, gen: int) -> None:
+        stdout = proc.stdout
         try:
-            for line in proc.stdout:
+            while True:
+                line = stdout.readline(_MAX_LINE + 1)
+                if not line:
+                    break
+                if len(line) > _MAX_LINE and not line.endswith("\n"):
+                    # Overlong: discard the rest of it unread into memory.
+                    while line and not line.endswith("\n"):
+                        line = stdout.readline(_MAX_LINE + 1)
+                    logger.warning("[overlay_mgr] overlong line from overlay "
+                                   "discarded")
+                    continue
                 result = parse_event(line)
                 if not result.ok:
                     # `error` never quotes the line (ipc.py's rule).
@@ -306,26 +381,31 @@ class OverlayManager:
             replay.extend(ui_bus.replay())
             for event in replay:
                 try:
-                    self._enqueue_locked(event.get("type"), encode(event),
+                    self._enqueue_locked(event.get("type") or "",
+                                         droppable(event), encode(event),
                                          replay=True)
                 except (TypeError, ValueError) as e:
                     logger.warning("[overlay_mgr] cannot encode %s: %s",
                                    event.get("type"), type(e).__name__)
+            # Then the words published while no child was ready.
+            for line in self._early:
+                self._enqueue_locked("early", False, line, replay=True)
+            self._early.clear()
 
-    def _report_dead_locked(self, gen: int) -> None:
+    def _report_dead_locked(self, gen: int, *, wedged: bool = False) -> None:
         """Call with `_cond` held. Respawns once per child, off this thread
         (respawn joins the child's threads, which may include this one)."""
         if gen != self._gen or self._dead_gen == gen or self._proc is None:
             return
         self._dead_gen = gen
-        threading.Thread(target=self._respawn_if_current, args=(gen,),
+        threading.Thread(target=self._respawn_if_current, args=(gen, wedged),
                          daemon=True, name="overlay-respawn").start()
 
-    def _respawn_if_current(self, gen: int) -> None:
+    def _respawn_if_current(self, gen: int, wedged: bool) -> None:
         with self._life:
             if gen != self._gen or self._proc is None:
                 return  # stopped or already replaced meanwhile
-            self.respawn()
+            self.respawn(wedged=wedged)
 
     def _stop_child(self) -> None:
         """Call with `_life` held."""
@@ -335,7 +415,8 @@ class OverlayManager:
         # Ask nicely, through the writer, which owns the pipe.
         with self._cond:
             self._queue.clear()
-            self._queue.append(("cmd", encode({"type": "cmd", "cmd": "quit"})))
+            self._queue.append((False, "cmd",
+                                encode({"type": "cmd", "cmd": "quit"})))
             self._cond.notify_all()
         try:
             proc.wait(timeout=_STOP_GRACE_SECS)
@@ -345,6 +426,11 @@ class OverlayManager:
                 proc.wait(timeout=1.0)
             except subprocess.TimeoutExpired:
                 proc.kill()
+                try:
+                    proc.wait(timeout=_JOIN_SECS)
+                except subprocess.TimeoutExpired:
+                    logger.error("[overlay_mgr] overlay pid=%s survived kill",
+                                 proc.pid)
         with self._cond:
             self._gen += 1            # retire this child's threads
             self._proc = None
@@ -352,11 +438,17 @@ class OverlayManager:
             self._queue.clear()
             self._cond.notify_all()
         current = threading.current_thread()
-        for t in self._threads:
-            if t is not current:
-                t.join(timeout=_JOIN_SECS)
-        self._threads = []
-        for pipe in (proc.stdin, proc.stdout):
+        threads = ((self._writer_t, proc.stdin), (self._reader_t, proc.stdout))
+        self._writer_t = self._reader_t = None
+        for thread, pipe in threads:
+            if thread is not None and thread is not current:
+                thread.join(timeout=_JOIN_SECS)
+            if thread is not None and thread.is_alive():
+                # Still inside a read or write on this pipe: closing it from
+                # here would wait on the stream's lock behind that call. The
+                # child is gone, so the call ends; the thread closes nothing
+                # and the pipe is reclaimed with it.
+                continue
             try:
                 if pipe is not None:
                     pipe.close()

@@ -37,9 +37,12 @@ class FakeStdin:
         self.lines: list[str] = []
         self.reading = threading.Event()
         self.reading.set()
+        self.stuck = threading.Event()  # set: a write that even a kill cannot end
+        self.stuck.set()
         self.closed = False
 
     def write(self, s):
+        self.stuck.wait()
         self.reading.wait()           # a child that stops reading blocks us
         if self.closed or self.proc.returncode is not None:
             raise BrokenPipeError()
@@ -59,15 +62,26 @@ class FakeStdin:
 
 
 class FakeStdout:
+    """Lines the test puts, read with `readline(limit)` like a text pipe."""
     def __init__(self):
         self.q: queue.Queue = queue.Queue()
+        self.buf = ""
+        self.eof = False
 
-    def __iter__(self):
-        while True:
-            line = self.q.get()
-            if line is None:
-                return
-            yield line
+    def readline(self, limit=-1):
+        while "\n" not in self.buf and not self.eof:
+            if 0 <= limit <= len(self.buf):
+                break
+            item = self.q.get()
+            if item is None:
+                self.eof = True
+            else:
+                self.buf += item
+        n = self.buf.find("\n") + 1 or len(self.buf)
+        if 0 <= limit < n:
+            n = limit
+        line, self.buf = self.buf[:n], self.buf[n:]
+        return line
 
     def close(self):
         self.q.put(None)
@@ -76,11 +90,13 @@ class FakeStdout:
 class FakeProc:
     _next_pid = 1000
 
-    def __init__(self, obeys_quit=True):
+    def __init__(self, obeys_quit=True, obeys_terminate=True):
         FakeProc._next_pid += 1
         self.pid = FakeProc._next_pid
         self.returncode = None
         self.obeys_quit = obeys_quit
+        self.obeys_terminate = obeys_terminate
+        self.calls: list[str] = []
         self.stdin = FakeStdin(self)
         self.stdout = FakeStdout()
         self._exited = threading.Event()
@@ -105,14 +121,18 @@ class FakeProc:
         return self.returncode
 
     def wait(self, timeout=None):
+        self.calls.append("wait")
         if not self._exited.wait(timeout):
             raise subprocess.TimeoutExpired(cmd="fake", timeout=timeout)
         return self.returncode
 
     def terminate(self):
-        self._exit(-15)
+        self.calls.append("terminate")
+        if self.obeys_terminate:
+            self._exit(-15)
 
     def kill(self):
+        self.calls.append("kill")
         self._exit(-9)
 
 
@@ -155,6 +175,7 @@ def env():
         yield {"bus": bus, "status": status, "procs": procs, "make": make,
                "popen": popen_mock, "factory": factory}
         for p in procs:
+            p.stdin.stuck.set()
             p.stdin.reading.set()   # a test that failed mid-block must not hang teardown
         for m in managers:
             m.stop()
@@ -328,27 +349,30 @@ def test_send_returns_promptly_when_the_child_never_reads(env):
 
     def flood():
         for i in range(2000):
-            m.send({"type": "status", "phase": "CLICKING", "detail": "x" * 1000})
+            m.send({"type": "status", "phase": "CLICKING", "detail": str(i)})
         for kind in ("lock", "secret", "confirm", "close_card"):
             m.send({"type": kind, "n": kind})
         done.set()
     threading.Thread(target=flood, daemon=True).start()
     try:
         assert done.wait(2.0), "send blocked on a child that does not read"
-        kinds = [k for k, _ in m._queue]
+        kinds = [k for _, k, _ in m._queue]
         assert kinds.count("status") <= om._STATUS_HIGH_WATER
         assert kinds[-4:] == ["lock", "secret", "confirm", "close_card"]
+        statuses = [json.loads(line)["detail"] for _, k, line in m._queue
+                    if k == "status"]
+        assert statuses[-1] == "1999", "the newest status was not kept"
     finally:
         proc.crash()    # unblock whatever is still writing, so teardown ends
 
 
-def test_under_pressure_status_is_evicted_and_nothing_else(env):
-    m = env["make"](capacity=8, status_high_water=4)
+def test_under_pressure_status_coalesces_to_the_newest_and_nothing_else_drops(env):
+    m = env["make"](capacity=10, status_high_water=4)
     m.start()
     proc = env["procs"][0]
     _ready(m, proc)
     proc.stdin.reading.clear()
-    _send(m, {"type": "status", "phase": "A"})      # the writer blocks holding this
+    _send(m, {"type": "status", "phase": "A"})    # the writer blocks holding this
     assert until(lambda: not m._queue)
     for i in range(10):
         _send(m, {"type": "status", "phase": f"S{i}"})
@@ -356,13 +380,64 @@ def test_under_pressure_status_is_evicted_and_nothing_else(env):
                 enumerate(["lock", "secret", "confirm", "close_card"] * 2)]
     for e in critical:
         _send(m, e)
-    queued = [json.loads(line) for _, line in m._queue]
-    assert [e["type"] for e in queued] == [e["type"] for e in critical], \
-        "a status survived or a critical event was dropped"
-    assert [e["i"] for e in queued] == list(range(8)), "order changed"
+    queued = [json.loads(line) for _, _, line in m._queue]
+    others = [e for e in queued if e["type"] != "status"]
+    assert [e["i"] for e in others] == list(range(8)), \
+        "a critical event was dropped or reordered"
+    phases = [e["phase"] for e in queued if e["type"] == "status"]
+    assert len(phases) <= 4 and phases[-1] == "S9", phases
     proc.stdin.reading.set()
     assert until(lambda: [e.get("i") for e in proc.stdin.events()
                           if "i" in e] == list(range(8)))
+    written = [e["phase"] for e in proc.stdin.events() if e["type"] == "status"]
+    assert written[-1] == "S9", "the last status sent was not the last written"
+
+
+def test_at_capacity_the_newest_status_survives_eviction(env):
+    m = env["make"](capacity=6, status_high_water=6)
+    m.start()
+    proc = env["procs"][0]
+    _ready(m, proc)
+    proc.stdin.reading.clear()
+    _send(m, {"type": "lock", "locked": True})    # the writer blocks holding this
+    assert until(lambda: not m._queue)
+    for i in range(3):
+        _send(m, {"type": "status", "phase": f"S{i}"})
+    for i in range(3):
+        _send(m, {"type": "close_card", "card_id": f"c{i}", "reason": "x"})
+    _send(m, {"type": "close_card", "card_id": "c3", "reason": "x"})  # at capacity
+    queued = [json.loads(line) for _, _, line in m._queue]
+    assert [e.get("phase") for e in queued if e["type"] == "status"] == ["S2"]
+    assert [e["card_id"] for e in queued if e["type"] == "close_card"] == \
+        ["c0", "c1", "c2", "c3"]
+
+
+def test_reply_pieces_drop_under_pressure_and_the_final_does_not(env):
+    m = env["make"](capacity=10, status_high_water=2)
+    m.start()
+    proc = env["procs"][0]
+    _ready(m, proc)
+    proc.stdin.reading.clear()
+    _send(m, {"type": "lock", "locked": True})    # the writer blocks holding this
+    assert until(lambda: not m._queue)
+    _send(m, {"type": "user_said", "text": "a"})
+    _send(m, {"type": "user_said", "text": "b"})  # at high water now
+    for n in range(5):
+        _send(m, {"type": "reply", "text": f"p{n}", "reply_id": "r1",
+                  "final": False})
+    _send(m, {"type": "reply", "text": "whole", "reply_id": "r1", "final": True})
+    queued = [json.loads(line) for _, _, line in m._queue]
+    assert [e["type"] for e in queued] == ["user_said", "user_said", "reply"]
+    assert queued[-1]["final"] is True and queued[-1]["text"] == "whole"
+
+
+def test_pieces_below_high_water_are_kept(env):
+    m = env["make"](capacity=10, status_high_water=8)
+    m.start()
+    proc = env["procs"][0]
+    _ready(m, proc)
+    m.send({"type": "reply", "text": "p0", "reply_id": "r1", "final": False})
+    assert until(lambda: any(e.get("text") == "p0" for e in proc.stdin.events()))
 
 
 def test_a_child_that_stops_reading_entirely_is_restarted_and_replayed(env):
@@ -375,6 +450,7 @@ def test_a_child_that_stops_reading_entirely_is_restarted_and_replayed(env):
     env["factory"]["make"] = lambda: FakeProc()
     try:
         _bounded(bus.confirm, "pending:q", "Sure?", ("yes",))  # the writer blocks on this
+        _bounded(bus.reply, "said while stalled", "r9")
         for i in range(8):
             _bounded(bus.secret, f"s{i}", "studio_token", "Token", "tok", [])
     except AssertionError:
@@ -383,10 +459,15 @@ def test_a_child_that_stops_reading_entirely_is_restarted_and_replayed(env):
     assert until(lambda: len(env["procs"]) == 2), "a wedged child was not replaced"
     second = env["procs"][1]
     _ready(m, second)
-    assert until(lambda: len(second.stdin.lines) >= 10)
-    cards = [e.get("card_id") for e in second.stdin.events()]
+    assert until(lambda: len(second.stdin.lines) >= 11)
+    got = second.stdin.events()
+    cards = [e.get("card_id") for e in got]
     assert cards[1:10] == ["pending:q"] + [f"s{i}" for i in range(8)], \
         "the replay did not restore what was lost with the queue"
+    assert got[10].get("text") == "said while stalled", \
+        "words queued when the child stalled were lost"
+    assert m._respawn_attempts == [], "a stall spent the crash budget"
+    assert len(m._wedge_attempts) == 1
 
 
 # ─── From the child ──────────────────────────────────────────────────────────
@@ -520,3 +601,133 @@ def test_close_card_if_asks_due_under_the_bus_lock():
     assert bus.close_card_if("c1", "expired", due) is True
     assert seen == [False], "due() ran outside the bus lock"
     assert bus.close_card_if("c1", "expired", lambda: True) is False
+
+
+# ─── Review fixes: early words, budgets, line bound, pipe close ──────────────
+
+def test_words_published_before_ready_follow_the_replay(env):
+    bus = env["bus"]
+    m = env["make"]()
+    m.start()
+    proc = env["procs"][0]
+    from assistant.core.principal import LOCAL_PRINCIPAL, current_principal
+    token = current_principal.set(LOCAL_PRINCIPAL)
+    try:
+        bus.user_said("hello")
+        bus.reply("piece", "r1", final=False)       # dropped: the final follows
+        bus.reply("hi there", "r1")
+        bus.notice("done", "Finished", "body")
+        bus.secret("s1", "recovery_phrase", "Save", "a b c", [])
+        m.send({"type": "secret", "card_id": "s2", "kind": "k", "title": "t",
+                "body": MARKER, "forbidden_dirs": []})
+    finally:
+        current_principal.reset(token)
+    assert all(MARKER not in line for line in m._early), "a secret was buffered"
+    _ready(m, proc)
+    assert until(lambda: len(proc.stdin.lines) >= 5)
+    got = [(e["type"], e.get("text") or e.get("card_id") or e.get("title"))
+           for e in proc.stdin.events()]
+    assert got == [("lock", None), ("secret", "s1"), ("user_said", "hello"),
+                   ("reply", "hi there"), ("notice", "Finished")], got
+
+
+def test_the_early_buffer_is_bounded_and_keeps_the_newest(env):
+    m = env["make"]()
+    m.start()
+    proc = env["procs"][0]
+    for i in range(om._EARLY_MAX * 3):
+        m.send({"type": "reply", "text": f"t{i}", "reply_id": f"r{i}",
+                "final": True})
+    assert len(m._early) == om._EARLY_MAX
+    _ready(m, proc)
+    assert until(lambda: len(proc.stdin.lines) >= 1 + om._EARLY_MAX)
+    texts = [e["text"] for e in proc.stdin.events() if e["type"] == "reply"]
+    assert texts == [f"t{i}" for i in range(om._EARLY_MAX * 2, om._EARLY_MAX * 3)]
+
+
+def test_nothing_is_buffered_with_the_overlay_off():
+    bus = UiBus()
+    with patch.object(om, "ui_bus", bus), \
+         patch.object(om.subprocess, "Popen"), \
+         patch.object(om, "_pref_enabled", return_value=False):
+        m = OverlayManager()
+        m.start()
+        m.send({"type": "reply", "text": "x", "reply_id": "r", "final": True})
+        assert len(m._early) == 0
+
+
+def test_stall_restarts_have_their_own_budget_and_end(env):
+    m = env["make"](capacity=2, status_high_water=2)
+    m.start()
+    for n in range(om._RESPAWN_BUDGET + 2):
+        proc = env["procs"][-1]
+        if m._silent_mode:
+            break
+        _ready(m, proc)
+        proc.stdin.reading.clear()
+        before = len(env["procs"])
+        for i in range(4):
+            _send(m, {"type": "lock", "locked": bool(i % 2)})
+        until(lambda: len(env["procs"]) > before or m._silent_mode)
+    assert until(lambda: m._silent_mode), "stall restarts never stopped"
+    assert env["popen"].call_count == 1 + om._RESPAWN_BUDGET
+    assert m._respawn_attempts == [], "stalls spent the crash budget"
+
+
+def test_a_stall_leaves_the_crash_budget_whole(env):
+    m = env["make"](capacity=2, status_high_water=2)
+    m.start()
+    proc = env["procs"][0]
+    _ready(m, proc)
+    proc.stdin.reading.clear()
+    for i in range(4):
+        _send(m, {"type": "lock", "locked": bool(i % 2)})
+    assert until(lambda: len(env["procs"]) == 2)
+    for i in range(om._RESPAWN_BUDGET):
+        env["procs"][-1].crash()
+        assert until(lambda: len(env["procs"]) == 3 + i), "crash budget short"
+    assert not m._silent_mode
+
+
+def test_an_overlong_line_from_the_child_is_discarded(env, caplog):
+    got = []
+    with patch.object(om, "_MAX_LINE", 200):
+        m = env["make"]()
+        m.set_handler(got.append)
+        m.start()
+        proc = env["procs"][0]
+        _ready(m, proc)
+        big = encode({"type": "chat", "text": MARKER * 50})
+        for k in range(0, len(big), 64):          # arrives in pieces
+            proc.say_raw(big[k:k + 64])
+        proc.say({"type": "chat", "text": "short"})
+        assert until(lambda: got and got[-1].get("text") == "short")
+    assert [e["type"] for e in got] == ["ready", "chat"]
+    logged = "\n".join(r.getMessage() for r in caplog.records)
+    assert "overlong" in logged and MARKER not in logged
+
+
+def test_stop_waits_after_kill(env):
+    env["factory"]["make"] = lambda: FakeProc(obeys_quit=False,
+                                              obeys_terminate=False)
+    m = env["make"]()
+    m.start()
+    proc = env["procs"][0]
+    m.stop()
+    assert "kill" in proc.calls
+    assert proc.calls[proc.calls.index("kill") + 1:] == ["wait"], proc.calls
+
+
+def test_a_pipe_is_not_closed_under_a_thread_still_using_it(env):
+    m = env["make"]()
+    m.start()
+    proc = env["procs"][0]
+    _ready(m, proc)
+    proc.stdin.stuck.clear()            # the next write never returns
+    _send(m, {"type": "lock", "locked": True})
+    time.sleep(0.1)
+    t0 = time.monotonic()
+    _bounded(m.stop, timeout=6.0)
+    assert time.monotonic() - t0 < 6.0
+    assert proc.stdin.closed is False, "closed a pipe a writer was still inside"
+    proc.stdin.stuck.set()
