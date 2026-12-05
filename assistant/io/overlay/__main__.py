@@ -2,15 +2,19 @@
 """overlay subprocess entry point.
 
 Run as: python -m assistant.io.overlay
-Flags:  --headless   (skip Tk window creation, echo each event's type to stderr)
+Flags:  --headless   (no window: echo each event's type to stderr, for tests)
 
 Spawned by overlay_manager.py. Speaks protocol v3 (`ipc.py`): events arrive
 on stdin, and stdout carries protocol lines only -- `sys.stdout` is pointed
 at stderr at startup so a stray print cannot corrupt the pipe. Says `ready`
 once it can draw, which is what makes the parent replay the current state.
 
-The Tk pill draws `status` and obeys `cmd`; every other type is accepted and
-ignored until the notch replaces it. Nothing here prints a message body.
+The window is the Qt Quick notch (`host.py`, `bridge.py`, `qml/`). If Qt is
+missing or the window does not load, the child says so on stderr and falls
+back to the Tk status pill, so TENKA is never left without a status display.
+(The pill is removed in Task 9; until then it is the fallback.)
+
+Nothing here prints a message body.
 """
 from __future__ import annotations
 
@@ -22,6 +26,7 @@ import threading
 from .ipc import TO_OVERLAY, encode, parse_event
 
 _protocol_out = None  # the real stdout, taken over by `_claim_stdout`
+_say_lock = threading.Lock()
 
 
 def _claim_stdout() -> None:
@@ -35,9 +40,10 @@ def _say(event: dict) -> None:
     """One protocol line to the parent. A parent that is gone is ignored --
     stdin's EOF is how this process learns it should exit."""
     try:
-        _protocol_out.write(encode(event))
-        _protocol_out.flush()
-    except (OSError, ValueError, AttributeError):
+        with _say_lock:
+            _protocol_out.write(encode(event))
+            _protocol_out.flush()
+    except (OSError, ValueError, AttributeError, TypeError):
         pass
 
 
@@ -75,7 +81,23 @@ def _run_headless() -> int:
 
 
 def _run_gui() -> int:
-    """Real mode: spawn Tk root, create one StatusPill, read stdin in background."""
+    """The Qt notch, or the Tk pill if the notch cannot start."""
+    try:
+        from .host import NotchUnavailable, run_notch
+    except ImportError as e:
+        print(f"[overlay] Qt notch unavailable ({type(e).__name__}: is "
+              f"PySide6-Essentials installed?) -- using the status pill",
+              file=sys.stderr, flush=True)
+        return _run_tk()
+    try:
+        return run_notch(_say)
+    except NotchUnavailable as e:
+        print(f"[overlay] {e} -- using the status pill", file=sys.stderr, flush=True)
+        return _run_tk()
+
+
+def _run_tk() -> int:
+    """Fallback: the Tk status pill. Draws `status`, obeys `cmd`."""
     import tkinter as tk
     if not hasattr(ctypes, "windll"):
         print("[overlay] ctypes.windll not available — overlay requires Windows", file=sys.stderr)
@@ -94,9 +116,6 @@ def _run_gui() -> int:
     }
 
     # Phases that, when followed by IDLE, should briefly show "Done" first.
-    # SPEAKING is excluded — the audio itself is the acknowledgment, no need
-    # for a redundant green check after every small-talk reply.
-    # STOPPED is excluded — the red X already announced the cancellation.
     _NON_DONE_TRANSITIONS = frozenset({"IDLE", "LISTENING", "SPEAKING", "DONE", "STOPPED"})
     _DONE_HOLD_MS = 1200
     _STOPPED_HOLD_MS = 1200
@@ -107,7 +126,7 @@ def _run_gui() -> int:
             root.after(0, root.quit)
             return
         if evt["type"] != "status":
-            return  # the pill draws status only; the notch draws the rest
+            return  # the pill draws status only
         state["phase"] = evt["phase"]
         state["detail"] = evt.get("detail", "")
         raw_step = evt.get("step")
@@ -131,12 +150,8 @@ def _run_gui() -> int:
     def _apply_state() -> None:
         phase = state["phase"]
         if phase == "IDLE":
-            # If STOPPED just flashed, the pill is already holding the X —
-            # the trailing IDLE from the handler's finally must NOT collapse
-            # it early or replace it with Done. Leave the timer running.
             if state["stopped_armed"]:
                 return
-            # If we just finished a substantive task, flash Done for ~1.2s.
             if state["prev_substantive"]:
                 state["prev_substantive"] = False
                 _cancel_hide_job()
@@ -148,8 +163,6 @@ def _run_gui() -> int:
                 pill.hide()
             return
         if phase == "STOPPED":
-            # Show the red X for ~1.2s, then hide. Mark stopped_armed so the
-            # handler's finally-IDLE doesn't pre-empt the flash or trigger Done.
             _cancel_hide_job()
             state["stopped_armed"] = True
             state["prev_substantive"] = False
@@ -162,7 +175,6 @@ def _run_gui() -> int:
                 pill.hide()
             state["hide_job"] = root.after(_STOPPED_HOLD_MS, _hide_stopped)
             return
-        # Non-IDLE, non-STOPPED update: cancel any pending hide and render.
         _cancel_hide_job()
         state["stopped_armed"] = False
         if phase not in _NON_DONE_TRANSITIONS:
@@ -194,7 +206,7 @@ def _run_gui() -> int:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--headless", action="store_true",
-                        help="parse stdin only, no GUI (for tests)")
+                        help="parse stdin only, no window (for tests)")
     args = parser.parse_args()
     _claim_stdout()
     if args.headless:
