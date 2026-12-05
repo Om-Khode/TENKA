@@ -2,9 +2,15 @@
 """overlay subprocess entry point.
 
 Run as: python -m assistant.io.overlay
-Flags:  --headless   (skip Tk window creation, echo parsed events to stderr)
+Flags:  --headless   (skip Tk window creation, echo each event's type to stderr)
 
-Spawned by overlay_manager.py. Reads JSON-line events from stdin.
+Spawned by overlay_manager.py. Speaks protocol v3 (`ipc.py`): events arrive
+on stdin, and stdout carries protocol lines only -- `sys.stdout` is pointed
+at stderr at startup so a stray print cannot corrupt the pipe. Says `ready`
+once it can draw, which is what makes the parent replay the current state.
+
+The Tk pill draws `status` and obeys `cmd`; every other type is accepted and
+ignored until the notch replaces it. Nothing here prints a message body.
 """
 from __future__ import annotations
 
@@ -13,20 +19,54 @@ import ctypes
 import sys
 import threading
 
-from .ipc import parse_event
+from .ipc import TO_OVERLAY, encode, parse_event
+
+_protocol_out = None  # the real stdout, taken over by `_claim_stdout`
+
+
+def _claim_stdout() -> None:
+    """Keep the real stdout for protocol lines; send prints to stderr."""
+    global _protocol_out
+    _protocol_out = sys.stdout
+    sys.stdout = sys.stderr
+
+
+def _say(event: dict) -> None:
+    """One protocol line to the parent. A parent that is gone is ignored --
+    stdin's EOF is how this process learns it should exit."""
+    try:
+        _protocol_out.write(encode(event))
+        _protocol_out.flush()
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
+def _describe(evt: dict) -> str:
+    """What headless mode echoes: the type and, for the two kinds that have
+    one, the phase or command. Never a body."""
+    kind = evt["type"]
+    if kind == "status":
+        return f"status {evt['phase']}"
+    if kind == "cmd":
+        return f"cmd {evt['cmd']}"
+    return kind
 
 
 def _run_headless() -> int:
-    """Test mode: parse stdin lines, echo result to stderr, exit on EOF."""
+    """Test mode: parse stdin lines, echo each type to stderr, exit on EOF."""
     sys.stdin.reconfigure(line_buffering=True)
+    _say({"type": "ready"})
     for line in sys.stdin:
         result = parse_event(line)
-        if result.ok:
+        if result.ok and result.event["type"] not in TO_OVERLAY:
+            print("[overlay] ignored a message meant for the engine",
+                  file=sys.stderr, flush=True)
+        elif result.ok:
             evt = result.event
-            if evt.get("type") == "cmd" and evt.get("cmd") == "quit":
-                print(f"[overlay] quit cmd received", file=sys.stderr, flush=True)
+            if evt["type"] == "cmd" and evt["cmd"] == "quit":
+                print("[overlay] quit cmd received", file=sys.stderr, flush=True)
                 return 0
-            print(f"[overlay] parsed: {evt}", file=sys.stderr, flush=True)
+            print(f"[overlay] parsed: {_describe(evt)}", file=sys.stderr, flush=True)
         else:
             print(f"[overlay] parse error: {result.error}", file=sys.stderr, flush=True)
         if result.warning:
@@ -62,10 +102,12 @@ def _run_gui() -> int:
     _STOPPED_HOLD_MS = 1200
 
     def _on_event(evt: dict) -> None:
-        if evt.get("type") == "cmd" and evt.get("cmd") == "quit":
+        if evt["type"] == "cmd" and evt["cmd"] == "quit":
             state["running"] = False
             root.after(0, root.quit)
             return
+        if evt["type"] != "status":
+            return  # the pill draws status only; the notch draws the rest
         state["phase"] = evt["phase"]
         state["detail"] = evt.get("detail", "")
         raw_step = evt.get("step")
@@ -140,6 +182,7 @@ def _run_gui() -> int:
         root.after(0, root.quit)
 
     threading.Thread(target=_stdin_reader, daemon=True, name="overlay-stdin").start()
+    _say({"type": "ready"})
 
     try:
         root.mainloop()
@@ -153,6 +196,7 @@ def main() -> int:
     parser.add_argument("--headless", action="store_true",
                         help="parse stdin only, no GUI (for tests)")
     args = parser.parse_args()
+    _claim_stdout()
     if args.headless:
         return _run_headless()
     return _run_gui()

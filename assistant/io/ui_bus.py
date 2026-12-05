@@ -257,6 +257,29 @@ class UiBus:
                          "reason": reason})
         self._flush()
 
+    def close_card_if(self, card_id: str, reason: str,
+                      due: Callable[[], bool]) -> bool:
+        """Close a card if it is open and `due()` -- asked under the bus lock.
+
+        For a sweeper on another thread. Checking first and closing after
+        would let an arm land in between, and the close would then take the
+        new question's place in waiting along with the old card. Under the
+        lock, an arm either finished before `due()` was asked (so `due()` sees
+        it) or has not yet reached the bus (so it arms after the close).
+        `due` must not call into the bus.
+        """
+        with self._lock:
+            if card_id not in self._open and card_id not in self._awaiting:
+                return False
+            if not due():
+                return False
+            self._awaiting.pop(card_id, None)
+            if self._open.pop(card_id, None) is not None:
+                self._queue({"type": "close_card", "card_id": card_id,
+                             "reason": reason})
+        self._flush()
+        return True
+
     def is_open(self, card_id: str) -> bool:
         with self._lock:
             return card_id in self._open or card_id in self._awaiting

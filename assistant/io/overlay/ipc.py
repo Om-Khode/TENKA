@@ -1,9 +1,25 @@
 # assistant/io/overlay/ipc.py
-"""overlay IPC parser.
+"""overlay pipe protocol, version 3: JSON lines in both directions.
 
-Parses JSON-line events from the engine. See spec §8.
+Engine -> overlay on the child's stdin; overlay -> engine on its stdout. Every
+line is one object carrying `v` (must be `PROTOCOL_VERSION`) and `type`.
+Versions 1 and 2 -- the one-way status pill -- are rejected: a child or a
+parent from before the pipe was two-way cannot be half-understood.
 
-Pure function, no I/O. Used by overlay/__main__.py to validate stdin lines.
+To the overlay (`TO_OVERLAY`): `status`, `user_said`, `reply`, `lock`,
+`secret`, `ask_secret`, `close_card`, `confirm`, `notice`, `settings`,
+`save_result`, `prefs`, `cmd`. The names and fields of the conversation and
+card events are `io/ui_bus.py`'s; this table only checks them.
+
+From the overlay (`FROM_OVERLAY`): `chat`, `mic`, `stop`, `set`, `card_done`,
+`secret_input`, `open_settings`, `set_position`, `ready`.
+
+**An error never quotes the line.** Lines carry replies and secrets, and an
+error is something its reader logs. Every message below is built from this
+module's own literals -- a field name, a type name from the tables -- never
+from a value that arrived on the pipe.
+
+Pure functions, no I/O.
 """
 from __future__ import annotations
 
@@ -12,8 +28,55 @@ from dataclasses import dataclass
 
 from .theme import PHASE_STYLES
 
-_PROTOCOL_CURRENT = 2
-_PROTOCOL_SUPPORTED = (1, 2)  # accept v1 with defaulted step/tier for forward-compat
+PROTOCOL_VERSION = 3
+
+# ─── Message tables ──────────────────────────────────────────────────────────
+# type -> {field: expected type(s)}. A field listed here is required; a field
+# in `_DEFAULTS` may be omitted. Extra fields pass through untouched.
+
+_ANY = object()  # any JSON value except a missing one
+
+TO_OVERLAY: dict[str, dict[str, object]] = {
+    "status": {"phase": str},
+    "user_said": {"text": str},
+    "reply": {"text": str, "reply_id": str, "final": bool},
+    "lock": {"locked": bool},
+    "secret": {"card_id": str, "kind": str, "title": str, "body": str,
+               "forbidden_dirs": list},
+    "ask_secret": {"card_id": str, "title": str},
+    "close_card": {"card_id": str, "reason": str},
+    "confirm": {"card_id": str, "prompt": str, "answers": list},
+    "notice": {"kind": str, "title": str, "body": str},
+    "settings": {"rows": list},
+    "save_result": {"key": str, "saved": bool},
+    "prefs": {"position": _ANY, "autohide": bool},
+    "cmd": {"cmd": str},
+}
+
+FROM_OVERLAY: dict[str, dict[str, object]] = {
+    "chat": {"text": str},
+    "mic": {"on": bool},
+    "stop": {},
+    "set": {"key": str, "value": _ANY},
+    "card_done": {"card_id": str},
+    "secret_input": {"card_id": str, "text": str},
+    "open_settings": {},
+    "set_position": {"value": _ANY},
+    "ready": {},
+}
+
+_DEFAULTS: dict[str, dict[str, object]] = {
+    "status": {"detail": "", "cursor_follows": False, "ts": 0.0,
+               "step": None, "tier": None},
+    "save_result": {"reason": "", "needs_restart": False},
+}
+
+# Status events may be dropped when the pipe is backed up: the next one
+# supersedes them. Everything else carries state or words that must arrive.
+DROPPABLE: frozenset[str] = frozenset({"status"})
+
+_TABLE: dict[str, dict[str, object]] = {**TO_OVERLAY, **FROM_OVERLAY}
+assert not set(TO_OVERLAY) & set(FROM_OVERLAY), "a type in both directions"
 
 
 @dataclass
@@ -24,45 +87,59 @@ class ParseResult:
     warning: str | None = None
 
 
+def _type_ok(value: object, expected: object) -> bool:
+    if expected is _ANY:
+        return True
+    if expected is bool:
+        return isinstance(value, bool)
+    # bool is an int subclass; a `True` where a string belongs is still wrong.
+    return isinstance(value, expected) and not isinstance(value, bool)  # type: ignore[arg-type]
+
+
 def parse_event(line: str) -> ParseResult:
+    """One line of either direction. Never quotes the line in an error."""
     line = line.strip()
     if not line:
         return ParseResult(ok=False, error="empty line")
     try:
         payload = json.loads(line)
-    except json.JSONDecodeError as e:
-        return ParseResult(ok=False, error=f"invalid json: {e}")
+    except (json.JSONDecodeError, RecursionError):
+        # Not `str(e)`: a decode error is harmless today, but the rule is that
+        # nothing from the line reaches the message, not "nothing much".
+        return ParseResult(ok=False, error="invalid json")
 
     if not isinstance(payload, dict):
         return ParseResult(ok=False, error="payload not an object")
-
     if "v" not in payload:
         return ParseResult(ok=False, error="missing 'v' field")
-    if payload["v"] not in _PROTOCOL_SUPPORTED:
+    if payload["v"] != PROTOCOL_VERSION or isinstance(payload["v"], bool):
         return ParseResult(
-            ok=False,
-            error=f"version mismatch: got {payload['v']}, supported {_PROTOCOL_SUPPORTED}",
-        )
-
+            ok=False, error=f"version mismatch: supported {PROTOCOL_VERSION}")
     if "type" not in payload:
         return ParseResult(ok=False, error="missing 'type' field")
+    kind = payload["type"]
+    if not isinstance(kind, str) or kind not in _TABLE:
+        return ParseResult(ok=False, error="unknown type")
 
-    if payload["type"] == "status":
-        if "phase" not in payload:
-            return ParseResult(ok=False, error="status event missing 'phase'")
-        payload.setdefault("detail", "")
-        payload.setdefault("cursor_follows", False)
-        payload.setdefault("ts", 0.0)
-        payload.setdefault("step", None)  # v1 events get None
-        payload.setdefault("tier", None)
-        warning = None
-        if payload["phase"] not in PHASE_STYLES:
-            warning = f"unknown phase '{payload['phase']}' — falling back to default"
-        return ParseResult(ok=True, event=payload, warning=warning)
+    for name, value in _DEFAULTS.get(kind, {}).items():
+        payload.setdefault(name, value)
+    for name, expected in _TABLE[kind].items():
+        if name not in payload:
+            return ParseResult(ok=False, error=f"{kind} event missing '{name}'")
+        if not _type_ok(payload[name], expected):
+            return ParseResult(
+                ok=False, error=f"{kind} event field '{name}' has the wrong type")
 
-    if payload["type"] == "cmd":
-        if "cmd" not in payload:
-            return ParseResult(ok=False, error="cmd event missing 'cmd'")
-        return ParseResult(ok=True, event=payload)
+    warning = None
+    if kind == "status" and payload["phase"] not in PHASE_STYLES:
+        warning = "unknown phase -- falling back to default"
+    return ParseResult(ok=True, event=payload, warning=warning)
 
-    return ParseResult(ok=False, error=f"unknown type '{payload['type']}'")
+
+def encode(event: dict) -> str:
+    """`event` as one protocol line, stamped with the current version.
+
+    ASCII-only JSON, so the line survives a pipe whichever code page the other
+    end decodes with.
+    """
+    return json.dumps({**event, "v": PROTOCOL_VERSION}) + "\n"

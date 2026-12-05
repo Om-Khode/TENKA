@@ -1,84 +1,522 @@
 # tests/test_overlay_manager.py
+"""The overlay manager's lifecycle and two-way pipe, against a fake child.
+
+Run with:  py -3.11 -m pytest tests/test_overlay_manager.py -v
+
+`subprocess.Popen` is replaced by `FakeProc`, whose stdin can be made to stop
+reading and whose stdout is fed by the test, so every case is deterministic
+and nothing is spawned. `tests/test_overlay_ipc_e2e.py` repeats the important
+ones against real child processes. Each manager gets its own `UiBus`, patched
+in where `overlay_manager` looks it up.
+"""
+import json
+import logging
+import queue
+import subprocess
+import threading
 import time
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
+
 import pytest
+
+import assistant.overlay_manager as om
+from assistant.io.overlay.ipc import encode
+from assistant.io.status_broadcaster import StatusPhase
+from assistant.io.ui_bus import UiBus
 from assistant.overlay_manager import OverlayManager
 
-
-def test_start_spawns_subprocess_and_attaches_ipc():
-    with patch("assistant.overlay_manager.subprocess.Popen") as popen, \
-         patch("assistant.overlay_manager.status") as status:
-        fake_proc = MagicMock()
-        fake_proc.stdin = MagicMock()
-        fake_proc.poll.return_value = None  # alive
-        popen.return_value = fake_proc
-        m = OverlayManager()
-        m.start()
-        assert popen.called
-        status.attach_ipc.assert_called_with(fake_proc.stdin)
-        m._proc = None  # avoid stop side effects in teardown
+MARKER = "MARKER-51c2-hunter2"
+WAIT = 3.0
 
 
-def test_start_is_idempotent():
-    with patch("assistant.overlay_manager.subprocess.Popen") as popen, \
-         patch("assistant.overlay_manager.status"):
-        popen.return_value = MagicMock(stdin=MagicMock(), poll=lambda: None)
-        m = OverlayManager()
-        m.start()
-        m.start()
-        assert popen.call_count == 1
-        m._proc = None
+# ─── A fake child ────────────────────────────────────────────────────────────
+
+class FakeStdin:
+    def __init__(self, proc):
+        self.proc = proc
+        self.lines: list[str] = []
+        self.reading = threading.Event()
+        self.reading.set()
+        self.closed = False
+
+    def write(self, s):
+        self.reading.wait()           # a child that stops reading blocks us
+        if self.closed or self.proc.returncode is not None:
+            raise BrokenPipeError()
+        self.lines.append(s)
+        if json.loads(s).get("cmd") == "quit" and self.proc.obeys_quit:
+            self.proc._exit(0)
+
+    def flush(self):
+        pass
+
+    def close(self):
+        self.closed = True
+        self.reading.set()
+
+    def events(self):
+        return [json.loads(line) for line in list(self.lines)]
 
 
-def test_stop_sends_quit_then_terminates():
-    with patch("assistant.overlay_manager.subprocess.Popen") as popen, \
-         patch("assistant.overlay_manager.status"):
-        fake_proc = MagicMock()
-        fake_proc.stdin = MagicMock()
-        fake_proc.poll.return_value = None
-        fake_proc.wait.return_value = 0
-        popen.return_value = fake_proc
-        m = OverlayManager()
-        m.start()
-        m.stop()
-        assert fake_proc.stdin.write.called  # quit cmd written
-        fake_proc.wait.assert_called()
+class FakeStdout:
+    def __init__(self):
+        self.q: queue.Queue = queue.Queue()
+
+    def __iter__(self):
+        while True:
+            line = self.q.get()
+            if line is None:
+                return
+            yield line
+
+    def close(self):
+        self.q.put(None)
 
 
-def test_stop_kills_if_wait_times_out():
-    with patch("assistant.overlay_manager.subprocess.Popen") as popen, \
-         patch("assistant.overlay_manager.status"):
-        import subprocess as sp
-        fake_proc = MagicMock()
-        fake_proc.stdin = MagicMock()
-        fake_proc.poll.return_value = None
-        fake_proc.wait.side_effect = sp.TimeoutExpired(cmd="x", timeout=2)
-        popen.return_value = fake_proc
-        m = OverlayManager()
-        m.start()
-        m.stop()
-        fake_proc.terminate.assert_called()
+class FakeProc:
+    _next_pid = 1000
+
+    def __init__(self, obeys_quit=True):
+        FakeProc._next_pid += 1
+        self.pid = FakeProc._next_pid
+        self.returncode = None
+        self.obeys_quit = obeys_quit
+        self.stdin = FakeStdin(self)
+        self.stdout = FakeStdout()
+        self._exited = threading.Event()
+
+    def say(self, event):
+        self.stdout.q.put(encode(event))
+
+    def say_raw(self, line):
+        self.stdout.q.put(line)
+
+    def _exit(self, code):
+        if self.returncode is None:
+            self.returncode = code
+            self._exited.set()
+            self.stdout.q.put(None)   # EOF
+            self.stdin.reading.set()
+
+    def crash(self):
+        self._exit(1)
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self, timeout=None):
+        if not self._exited.wait(timeout):
+            raise subprocess.TimeoutExpired(cmd="fake", timeout=timeout)
+        return self.returncode
+
+    def terminate(self):
+        self._exit(-15)
+
+    def kill(self):
+        self._exit(-9)
 
 
-def test_respawn_budget_exhausted_enters_silent_mode():
-    with patch("assistant.overlay_manager.subprocess.Popen") as popen, \
-         patch("assistant.overlay_manager.status") as status:
-        popen.return_value = MagicMock(stdin=MagicMock(), poll=lambda: None)
-        m = OverlayManager()
-        m.start()
-        for _ in range(5):
-            m.respawn()
-        assert m._silent_mode is True
-        # After silent mode, further respawns are no-ops
-        prior_calls = popen.call_count
-        m.respawn()
-        assert popen.call_count == prior_calls
+def until(predicate, timeout=WAIT):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return predicate()
 
 
-def test_pref_disabled_skips_spawn():
-    from unittest.mock import patch
-    with patch("assistant.overlay_manager.subprocess.Popen") as popen, \
-         patch("assistant.overlay_manager._pref_enabled", return_value=False):
+@pytest.fixture
+def env():
+    """A manager wired to a fresh bus and a fresh status broadcaster, with
+    `Popen` yielding FakeProcs (kept in `procs`)."""
+    from assistant.io.status_broadcaster import StatusBroadcaster
+    bus = UiBus()
+    status = StatusBroadcaster()
+    procs: list[FakeProc] = []
+    factory = {"make": lambda: FakeProc()}
+
+    def popen(*args, **kwargs):
+        p = factory["make"]()
+        procs.append(p)
+        return p
+
+    with patch.object(om, "ui_bus", bus), patch.object(om, "status", status), \
+         patch.object(om, "_pref_enabled", return_value=True), \
+         patch.object(om.subprocess, "Popen", side_effect=popen) as popen_mock, \
+         patch.object(om, "_STOP_GRACE_SECS", 0.3), \
+         patch.object(om.atexit, "register"):
+        managers: list[OverlayManager] = []
+
+        def make(**kw):
+            kw.setdefault("sweep_interval", 3600)
+            m = OverlayManager(**kw)
+            managers.append(m)
+            return m
+        yield {"bus": bus, "status": status, "procs": procs, "make": make,
+               "popen": popen_mock, "factory": factory}
+        for p in procs:
+            p.stdin.reading.set()   # a test that failed mid-block must not hang teardown
+        for m in managers:
+            m.stop()
+
+
+def _bounded(fn, *args, timeout=1.0):
+    """`fn(*args)`, failing (not hanging) if it blocks."""
+    t = threading.Thread(target=fn, args=args, daemon=True)
+    t.start()
+    t.join(timeout)
+    assert not t.is_alive(), "blocked on a child that does not read"
+
+
+def _send(m, event, timeout=1.0):
+    _bounded(m.send, event, timeout=timeout)
+
+
+def _ready(m, proc):
+    proc.say({"type": "ready"})
+    assert until(lambda: m._ready), "the manager never saw ready"
+
+
+# ─── Lifecycle (kept from v2) ────────────────────────────────────────────────
+
+def test_start_spawns_subprocess_and_wires_both_buses(env):
+    m = env["make"]()
+    m.start()
+    assert env["popen"].call_count == 1
+    kwargs = env["popen"].call_args.kwargs
+    assert kwargs["stdout"] is subprocess.PIPE, "the child's stdout is the return pipe"
+    assert kwargs["stderr"] is None, "the child's stderr is inherited"
+    assert env["status"]._sink == m.send
+    assert m.send in env["bus"]._subscribers
+
+
+def test_start_is_idempotent(env):
+    m = env["make"]()
+    m.start()
+    m.start()
+    assert env["popen"].call_count == 1
+
+
+def test_stop_sends_quit_then_waits(env):
+    m = env["make"]()
+    m.start()
+    proc = env["procs"][0]
+    m.stop()
+    assert proc.stdin.events()[-1] == {"v": 3, "type": "cmd", "cmd": "quit"}
+    assert proc.returncode == 0
+    assert m.send not in env["bus"]._subscribers
+    assert env["status"]._sink is None
+
+
+def test_stop_terminates_a_child_that_ignores_quit(env):
+    env["factory"]["make"] = lambda: FakeProc(obeys_quit=False)
+    m = env["make"]()
+    m.start()
+    m.stop()
+    assert env["procs"][0].returncode == -15
+
+
+def test_pref_disabled_skips_spawn_and_breaks_nothing():
+    bus = UiBus()
+    with patch.object(om, "ui_bus", bus), \
+         patch.object(om.subprocess, "Popen") as popen, \
+         patch.object(om, "_pref_enabled", return_value=False):
         m = OverlayManager()
         m.start()
         assert not popen.called
+        assert m.send not in bus._subscribers
+        m.send({"type": "reply", "text": "x", "reply_id": "r", "final": True})
+        bus.confirm("c1", "Sure?", ("yes",))
+        with bus.acting():
+            pass
+        m.stop()
+        assert m._sweeper is None
+
+
+# ─── Nothing before ready; the replay after it ───────────────────────────────
+
+def test_nothing_is_sent_before_ready(env):
+    m = env["make"]()
+    m.start()
+    proc = env["procs"][0]
+    env["bus"].reply("early", "r0")
+    m.send({"type": "user_said", "text": "early"})
+    time.sleep(0.1)
+    assert proc.stdin.lines == []
+
+
+def test_ready_replays_status_lock_and_open_cards_then_streams(env):
+    bus = env["bus"]
+    m = env["make"]()
+    acting = bus.acting()
+    acting.__enter__()
+    try:
+        bus.confirm("pending:q", "Delete it?", ("yes", "no"))
+        bus.secret("s1", "recovery_phrase", "Save this", "a b c", ["/x"])
+        bus.ask_secret("a1", "Phrase")
+        bus.close_card("a1", "closed")
+        m.start()
+        proc = env["procs"][0]
+        env["status"].set(StatusPhase.CLICKING, detail="Send")  # before ready
+        _ready(m, proc)
+        assert until(lambda: len(proc.stdin.lines) >= 4)
+        replay = proc.stdin.events()
+        assert [e["type"] for e in replay] == ["status", "lock", "confirm", "secret"]
+        assert replay[0]["phase"] == "CLICKING"
+        assert replay[1]["locked"] is True
+        assert replay[2]["card_id"] == "pending:q"
+        assert all(e["v"] == 3 for e in replay)
+        bus.reply("live", "r1")
+        assert until(lambda: proc.stdin.events()[-1].get("text") == "live")
+    finally:
+        acting.__exit__(None, None, None)
+    assert until(lambda: proc.stdin.events()[-1] == {"v": 3, "type": "lock",
+                                                     "locked": False})
+
+
+def test_respawn_then_ready_replays_the_current_state(env):
+    bus = env["bus"]
+    m = env["make"]()
+    m.start()
+    first = env["procs"][0]
+    _ready(m, first)
+    bus.confirm("pending:q", "Delete it?", ("yes", "no"))
+    bus.secret("s1", "studio_token", "Token", "tok", [])
+    assert until(lambda: len(first.stdin.lines) >= 3)
+
+    first.crash()
+    assert until(lambda: len(env["procs"]) == 2), "no respawn after the child died"
+    second = env["procs"][1]
+    acting = bus.acting()
+    acting.__enter__()   # the lock changes while the notch is down
+    try:
+        _ready(m, second)
+        assert until(lambda: len(second.stdin.lines) >= 3)
+        kinds = [(e["type"], e.get("card_id"), e.get("locked"))
+                 for e in second.stdin.events()]
+        assert kinds[:3] == [("lock", None, True), ("confirm", "pending:q", None),
+                             ("secret", "s1", None)]
+    finally:
+        acting.__exit__(None, None, None)
+
+
+def test_respawn_budget_still_holds(env):
+    m = env["make"]()
+    m.start()
+    for i in range(5):
+        proc = env["procs"][-1]
+        proc.crash()
+        until(lambda: len(env["procs"]) > i + 1 or m._silent_mode, timeout=1.0)
+    assert until(lambda: m._silent_mode)
+    assert env["popen"].call_count == 1 + om._RESPAWN_BUDGET
+    count = env["popen"].call_count
+    m.respawn()
+    m.start()
+    assert env["popen"].call_count == count
+    m.send({"type": "lock", "locked": True})  # silent: a no-op, not an error
+
+
+# ─── Never blocks; drops only status ─────────────────────────────────────────
+
+def test_send_returns_promptly_when_the_child_never_reads(env):
+    m = env["make"]()
+    m.start()
+    proc = env["procs"][0]
+    _ready(m, proc)
+    proc.stdin.reading.clear()           # the child stops reading
+    done = threading.Event()
+
+    def flood():
+        for i in range(2000):
+            m.send({"type": "status", "phase": "CLICKING", "detail": "x" * 1000})
+        for kind in ("lock", "secret", "confirm", "close_card"):
+            m.send({"type": kind, "n": kind})
+        done.set()
+    threading.Thread(target=flood, daemon=True).start()
+    try:
+        assert done.wait(2.0), "send blocked on a child that does not read"
+        kinds = [k for k, _ in m._queue]
+        assert kinds.count("status") <= om._STATUS_HIGH_WATER
+        assert kinds[-4:] == ["lock", "secret", "confirm", "close_card"]
+    finally:
+        proc.crash()    # unblock whatever is still writing, so teardown ends
+
+
+def test_under_pressure_status_is_evicted_and_nothing_else(env):
+    m = env["make"](capacity=8, status_high_water=4)
+    m.start()
+    proc = env["procs"][0]
+    _ready(m, proc)
+    proc.stdin.reading.clear()
+    _send(m, {"type": "status", "phase": "A"})      # the writer blocks holding this
+    assert until(lambda: not m._queue)
+    for i in range(10):
+        _send(m, {"type": "status", "phase": f"S{i}"})
+    critical = [{"type": k, "i": i} for i, k in
+                enumerate(["lock", "secret", "confirm", "close_card"] * 2)]
+    for e in critical:
+        _send(m, e)
+    queued = [json.loads(line) for _, line in m._queue]
+    assert [e["type"] for e in queued] == [e["type"] for e in critical], \
+        "a status survived or a critical event was dropped"
+    assert [e["i"] for e in queued] == list(range(8)), "order changed"
+    proc.stdin.reading.set()
+    assert until(lambda: [e.get("i") for e in proc.stdin.events()
+                          if "i" in e] == list(range(8)))
+
+
+def test_a_child_that_stops_reading_entirely_is_restarted_and_replayed(env):
+    bus = env["bus"]
+    m = env["make"](capacity=4, status_high_water=2)
+    m.start()
+    first = env["procs"][0]
+    _ready(m, first)
+    first.stdin.reading.clear()
+    env["factory"]["make"] = lambda: FakeProc()
+    try:
+        _bounded(bus.confirm, "pending:q", "Sure?", ("yes",))  # the writer blocks on this
+        for i in range(8):
+            _bounded(bus.secret, f"s{i}", "studio_token", "Token", "tok", [])
+    except AssertionError:
+        first.crash()   # release the blocked caller so teardown can finish
+        raise
+    assert until(lambda: len(env["procs"]) == 2), "a wedged child was not replaced"
+    second = env["procs"][1]
+    _ready(m, second)
+    assert until(lambda: len(second.stdin.lines) >= 10)
+    cards = [e.get("card_id") for e in second.stdin.events()]
+    assert cards[1:10] == ["pending:q"] + [f"s{i}" for i in range(8)], \
+        "the replay did not restore what was lost with the queue"
+
+
+# ─── From the child ──────────────────────────────────────────────────────────
+
+def test_the_handler_gets_from_overlay_messages_only(env, caplog):
+    got = []
+    m = env["make"]()
+    m.set_handler(got.append)
+    m.start()
+    proc = env["procs"][0]
+    caplog.set_level(logging.DEBUG, logger="overlay_manager")
+    _ready(m, proc)
+    proc.say({"type": "chat", "text": MARKER})
+    proc.say({"type": "secret_input", "card_id": "a1", "text": MARKER})
+    proc.say({"type": "reply", "text": MARKER, "reply_id": "r", "final": True})
+    proc.say_raw(MARKER + "\n")
+    proc.say_raw(json.dumps({"v": 2, "type": "chat", "text": MARKER}) + "\n")
+    proc.say({"type": "stop"})
+    assert until(lambda: got and got[-1]["type"] == "stop")
+    assert [e["type"] for e in got] == ["ready", "chat", "secret_input", "stop"]
+    assert got[1]["text"] == MARKER
+    logged = "\n".join(r.getMessage() for r in caplog.records)
+    assert "bad line" in logged and "only goes the other way" in logged
+    assert MARKER not in logged and "hunter2" not in logged
+
+
+def test_a_handler_that_raises_does_not_stop_the_reader(env, caplog):
+    got = []
+
+    def handler(event):
+        if event["type"] == "chat":
+            raise RuntimeError(MARKER)
+        got.append(event)
+    m = env["make"]()
+    m.set_handler(handler)
+    m.start()
+    proc = env["procs"][0]
+    _ready(m, proc)
+    proc.say({"type": "chat", "text": "boom"})
+    proc.say({"type": "mic", "on": True})
+    assert until(lambda: got and got[-1]["type"] == "mic")
+    assert MARKER not in "\n".join(r.getMessage() for r in caplog.records)
+
+
+def test_no_body_is_logged_when_encoding_fails(env, caplog):
+    m = env["make"]()
+    m.start()
+    _ready(m, env["procs"][0])
+    m.send({"type": "reply", "text": MARKER, "bad": object()})
+    assert MARKER not in "\n".join(r.getMessage() for r in caplog.records)
+
+
+# ─── Expired confirmation cards ──────────────────────────────────────────────
+
+def _armed_card(bus, name, timeout):
+    """A local-owned question with an open card, on `bus`."""
+    from assistant.core.principal import LOCAL_PRINCIPAL, current_principal
+    from assistant.pending import PendingRegistry, PendingState
+    reg = PendingRegistry()
+    with patch("assistant.pending._ui_bus", bus):
+        state = reg.register(PendingState(name, timeout=timeout,
+                                          answers=("yes", "no")))
+        token = current_principal.set(LOCAL_PRINCIPAL)
+        try:
+            state.set({"op": "x"})
+            bus.reply("Delete it?", "r1")
+        finally:
+            current_principal.reset(token)
+    assert bus.is_open(state.card_id)
+    return reg, state
+
+
+def test_close_expired_cards_closes_a_lapsed_question_without_reading_it():
+    bus = UiBus()
+    got = []
+    bus.subscribe(got.append)
+    reg, state = _armed_card(bus, "t_expiry", timeout=0.05)
+    with patch("assistant.pending._ui_bus", bus):
+        assert reg.close_expired_cards() == 0, "closed before it expired"
+        time.sleep(0.1)
+        assert reg.close_expired_cards() == 1
+        assert reg.close_expired_cards() == 0
+    assert got[-1] == {"type": "close_card", "card_id": "pending:t_expiry",
+                       "reason": "expired"}
+    assert not bus.is_open(state.card_id)
+    assert state._payload is not None, "the sweep must not clear the state itself"
+
+
+def test_close_expired_cards_leaves_a_live_question_alone():
+    bus = UiBus()
+    reg, state = _armed_card(bus, "t_live", timeout=60)
+    with patch("assistant.pending._ui_bus", bus):
+        assert reg.close_expired_cards() == 0
+    assert bus.is_open(state.card_id)
+
+
+def test_the_sweeper_closes_an_expired_card_on_the_notch(env):
+    bus = env["bus"]
+    reg, state = _armed_card(bus, "t_sweep", timeout=0.2)
+    with patch("assistant.pending._ui_bus", bus), \
+         patch("assistant.pending.pending_registry", reg):
+        m = env["make"](sweep_interval=0.05)
+        m.start()
+        proc = env["procs"][0]
+        _ready(m, proc)
+        assert until(lambda: any(e["type"] == "confirm"
+                                 for e in proc.stdin.events()))
+        assert until(lambda: proc.stdin.events()[-1] == {
+            "v": 3, "type": "close_card", "card_id": "pending:t_sweep",
+            "reason": "expired"}), "the expired card stayed open"
+    assert state._payload is not None, "nothing read the state"
+
+
+def test_close_card_if_asks_due_under_the_bus_lock():
+    bus = UiBus()
+    bus.confirm("c1", "Sure?", ("yes",))
+    seen = []
+
+    def probe():
+        got = bus._lock.acquire(timeout=0.05)
+        seen.append(got)
+        if got:
+            bus._lock.release()
+
+    def due():
+        # Held by this thread, the bus lock cannot be taken by another.
+        t = threading.Thread(target=probe)
+        t.start()
+        t.join()
+        return True
+    assert bus.close_card_if("c1", "expired", due) is True
+    assert seen == [False], "due() ran outside the bus lock"
+    assert bus.close_card_if("c1", "expired", lambda: True) is False
