@@ -18,6 +18,11 @@ What `NotchHost` holds to:
 - **No focus stealing.** Both windows are `WindowDoesNotAcceptFocus`. Only
   a press in a text field lifts that, through `bridge.wantFocus`; collapsing,
   locking or the window losing activation puts it back.
+- **A press elsewhere collapses it.** While expanded (and only then), the
+  host polls the mouse buttons (`Win32Pointer`; no hook, nothing kept). A
+  new press outside the shape and Stop collapses the notch as Esc does --
+  unless the notch is being dragged or one of its own dialogs is open
+  (`bridge.held`).
 - **Not in screenshots.** `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`
   on each window as it is shown, and again after a flag change.
 - **On a screen.** A remembered position whose shell would sit outside
@@ -209,9 +214,61 @@ class Win32Foreground:
                 self._user32.SetForegroundWindow(shell)
 
 
+class Win32Pointer:
+    """Mouse-button state and cursor position, behind one seam so tests can
+    substitute a fake. Read only while the notch is expanded, a poll at a
+    time; nothing is hooked and nothing is kept. Inert off Windows."""
+
+    _BUTTONS = (0x01, 0x02, 0x04)       # VK_LBUTTON, VK_RBUTTON, VK_MBUTTON
+
+    def __init__(self) -> None:
+        self._user32 = None
+        self._down = False
+        if QGuiApplication.platformName() != "windows":
+            return
+        try:
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            fn = user32.GetAsyncKeyState
+            fn.argtypes, fn.restype = [ctypes.c_int], ctypes.c_short
+        except (AttributeError, OSError):
+            return
+        self._user32 = user32
+
+    def _read(self) -> "tuple[bool, bool]":
+        """(a button is down now, a button went down since the last read)."""
+        down = since = False
+        for vk in self._BUTTONS:
+            state = self._user32.GetAsyncKeyState(vk) & 0xFFFF
+            down |= bool(state & 0x8000)
+            since |= bool(state & 0x0001)
+        return down, since
+
+    def reset(self) -> None:
+        """Start afresh: a press already under way is not a new one."""
+        if self._user32:
+            self._down = self._read()[0]
+
+    def pressed(self) -> bool:
+        """A mouse button went down since the last call."""
+        if not self._user32:
+            return False
+        down, since = self._read()
+        fresh = (down and not self._down) or since
+        self._down = down
+        return fresh
+
+    def position(self) -> "QPoint | None":
+        from PySide6.QtGui import QCursor
+        return QCursor.pos() if self._user32 else None
+
+
+OUTSIDE_POLL_MS = 40
+
+
 class NotchHost(QObject):
     def __init__(self, app: QGuiApplication, bridge: NotchBridge, window, *,
-                 foreground: "Win32Foreground | None" = None) -> None:
+                 foreground: "Win32Foreground | None" = None,
+                 pointer: "Win32Pointer | None" = None) -> None:
         super().__init__()
         self.app, self.bridge, self.win = app, bridge, window
         self.stop_win = window.findChild(QQuickWindow, "stopWindow")
@@ -219,6 +276,11 @@ class NotchHost(QObject):
         self._locked = False
         self._fg = foreground or Win32Foreground()
         self._previous: "int | None" = None     # foreground before we took it
+        self._pointer = pointer or Win32Pointer()
+        self._outside = QTimer(self)
+        self._outside.setInterval(OUTSIDE_POLL_MS)
+        self._outside.timeout.connect(self._check_outside)
+        window.destroyed.connect(self._outside.stop)
 
         bridge.changed.connect(self.sync)
         bridge.focusWanted.connect(self._focus)
@@ -263,6 +325,45 @@ class NotchHost(QObject):
             self._set_flag(Qt.WindowDoesNotAcceptFocus, True)
         if self.win.isVisible() != bridge.shown:
             self.win.setVisible(bridge.shown)
+        self._watch_outside()
+
+    # ─── A press elsewhere collapses ─────────────────────────────────────────
+
+    def _watching(self) -> bool:
+        b = self.bridge
+        return b.mode == "expanded" and not b.locked and self.win.isVisible()
+
+    def _watch_outside(self) -> None:
+        """Poll the buttons only while expanded. The notch rarely holds
+        focus, so losing it is no signal; a press outside the shape is."""
+        if self._watching():
+            if not self._outside.isActive():
+                self._pointer.reset()
+                self._outside.start()
+        elif self._outside.isActive():
+            self._outside.stop()
+
+    def _check_outside(self) -> None:
+        if not self._watching():
+            self._outside.stop()
+            return
+        if not self._pointer.pressed():
+            return
+        # A drag of the notch, or a dialog of its own, is the person using it.
+        if self.win.property("dragging") or self.bridge.held:
+            return
+        pos = self._pointer.position()
+        if pos is None or self._inside(pos):
+            return
+        self.bridge.collapse()          # as Esc: focus goes back the same way
+
+    def _inside(self, pos: QPoint) -> bool:
+        """`pos` (global) is on what takes clicks: the shape or Stop."""
+        if self.win.mask().translated(self.win.position()).contains(pos):
+            return True
+        stop = self.stop_win
+        return bool(stop is not None and stop.isVisible()
+                    and stop.geometry().contains(pos))
 
     def apply_mask(self) -> None:
         """Only the visible shape takes clicks; the rest of the window passes

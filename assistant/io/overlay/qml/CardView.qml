@@ -43,7 +43,7 @@ Column {
         NButton {
             visible: !view.asks && !view.hidden; text: "Open chat"
             fill: Theme.cyan; ink: Theme.bg; edge: Theme.cyan
-            onClicked: notch.open()
+            onClicked: { notch.open(); notch.selectTab("chat") }
         }
     }
 }

@@ -177,6 +177,8 @@ Column {
         nameFilters: ["Text files (*.txt)"]
         property string cardId: ""
         onAccepted: notch.saveTo(cardId, selectedFile.toString())
+        // A press in the dialog is outside the notch: it must not collapse it.
+        onVisibleChanged: notch.holdOpen(objectName, visible)
     }
     FileDialog {
         id: openDialog
@@ -186,5 +188,6 @@ Column {
         nameFilters: ["Text files (*.txt)", "All files (*)"]
         property string cardId: ""
         onAccepted: notch.loadFrom(cardId, selectedFile.toString())
+        onVisibleChanged: notch.holdOpen(objectName, visible)
     }
 }

@@ -79,6 +79,32 @@ class FakeForeground:
         self.current = None
 
 
+class FakePointer:
+    """Stands in for the mouse-button poll: the real mouse is never read."""
+
+    def __init__(self):
+        self.presses = []           # positions of presses not yet polled
+        self.pos = None
+        self.polls = 0
+        self.resets = 0
+
+    def press(self, pos):
+        self.presses.append(pos)
+
+    def reset(self):
+        self.resets += 1
+
+    def pressed(self):
+        self.polls += 1
+        if self.presses:
+            self.pos = self.presses.pop(0)
+            return True
+        return False
+
+    def position(self):
+        return self.pos
+
+
 @pytest.fixture
 def notch(app):
     """A loaded notch: (bridge, window, host, warnings). Offscreen."""
@@ -88,7 +114,7 @@ def notch(app):
     engine, win, warnings = load(b)
     assert win is not None, warnings
     host = NotchHost(host_mod.QGuiApplication.instance(), b, win,
-                     foreground=FakeForeground())
+                     foreground=FakeForeground(), pointer=FakePointer())
     b.reducedMotion = True          # no animations: geometry settles at once
     host.start()
     pump()
@@ -741,3 +767,279 @@ def test_a_real_engine_warning_reaches_stderr_only_as_a_location(app, tmp_path, 
     assert "secretIdentifierXYZ" not in err, "the engine printed a warning's description"
     assert "Bad.qml:3" in err
     del engine
+
+
+# ─── Live test round 1: scrolling, a press elsewhere, the copy message ───────
+
+from PySide6.QtCore import QEvent, QMetaObject, QPoint, QPointF  # noqa: E402
+from PySide6.QtGui import QMouseEvent, QWheelEvent  # noqa: E402
+
+
+def _item(win, name):
+    stack = [win.contentItem()]
+    while stack:
+        item = stack.pop()
+        if item.objectName() == name:
+            return item
+        stack.extend(item.childItems())
+    raise AssertionError(f"no {name} in the scene")
+
+
+def _fill_chat(b, n=40):
+    for i in range(n):
+        b.apply(dict(type="reply", text=f"line {i} " * (1 + i % 7),
+                     reply_id=f"r{i}", final=True))
+
+
+def _end_y(lst):
+    return lst.property("originY") + lst.property("contentHeight") - lst.property("height")
+
+
+def _wheel(win, item, dy, *, trackpad=False):
+    """A real wheel (or trackpad) event, delivered to the offscreen window."""
+    centre = item.mapToScene(QPointF(item.width() / 2, item.height() / 2))
+    glob = QPointF(win.mapToGlobal(centre.toPoint()))
+    # A Windows precision touchpad arrives as many small wheel steps, with
+    # pixel deltas where the driver gives them; a mouse wheel as notches.
+    steps = [(QPoint(0, 20), QPoint(0, 20))] * (dy // 20) if trackpad         else [(QPoint(0, 0), QPoint(0, dy))]
+    for pixel, angle in steps:
+        event = QWheelEvent(centre, glob, pixel, angle, Qt.NoButton,
+                            Qt.NoModifier, Qt.NoScrollPhase, False)
+        _clock[0] += 16                         # Flickable reads the timing
+        event.setTimestamp(_clock[0])
+        QGuiApplication.sendEvent(win, event)
+        pump(5)
+    pump(500)                                   # let any smooth scroll finish
+
+
+_clock = [100000]
+
+
+def _mouse(win, kind, pos, buttons):
+    button = Qt.LeftButton if kind != QEvent.MouseMove else Qt.NoButton
+    QGuiApplication.sendEvent(win, QMouseEvent(
+        kind, pos, QPointF(win.mapToGlobal(pos.toPoint())), button, buttons,
+        Qt.NoModifier))
+
+
+@pytest.fixture
+def chat(notch):
+    """An expanded notch with a chat taller than the list, at its end."""
+    b, win, host, warnings = notch
+    b.open()
+    _fill_chat(b)
+    pump(120)
+    lst = _item(win, "chatList")
+    assert lst.property("contentHeight") > 3 * lst.property("height"), "no scrolling"
+    assert lst.property("atEnd") and lst.property("contentY") == pytest.approx(_end_y(lst), abs=1)
+    return b, win, host, lst, warnings
+
+
+_ARRIVALS = [
+    dict(type="reply", text="A new message.", reply_id="new", final=True),
+    dict(type="reply", text="A piece", reply_id="stream", final=False),
+    dict(type="reply", text="and another piece.", reply_id="stream", final=False),
+    dict(type="status", phase="THINKING", detail="checking"),
+    dict(type="status", phase="CLICKING", detail="Send", step=[1, 3]),
+    dict(type="status", phase="IDLE"),
+    dict(type="confirm", card_id="pending:q:9", prompt="Sure?", answers=["yes", "no"]),
+    dict(type="notice", kind="attention", title="Heads up", body="Something happened."),
+    dict(type="close_card", card_id="pending:q:9", reason="answered"),
+]
+
+
+def test_a_scrolled_up_chat_stays_put_while_things_arrive(chat):
+    b, win, host, lst, warnings = chat
+    _wheel(win, lst, 480)                       # up, by a real wheel
+    y = lst.property("contentY")
+    assert y < _end_y(lst) - 100, "the wheel did not scroll"
+    assert not lst.property("follow")
+    for e in _ARRIVALS:
+        b.apply(e)
+        pump(40)
+        assert lst.property("contentY") == y, f"moved by {e['type']}"
+    assert warnings == []
+
+
+def test_at_the_bottom_new_content_is_followed(chat):
+    b, win, host, lst, warnings = chat
+    for e in _ARRIVALS:
+        b.apply(e)
+        pump(40)
+        assert lst.property("contentY") == pytest.approx(_end_y(lst), abs=1), e["type"]
+
+
+def test_a_trackpad_and_the_scrollbar_scroll_and_stay(chat):
+    b, win, host, lst, warnings = chat
+    _wheel(win, lst, 600, trackpad=True)
+    y = lst.property("contentY")
+    assert y < _end_y(lst) - 60, "the trackpad did not scroll"
+    b.apply(dict(type="reply", text="x", reply_id="t1", final=True))
+    pump(40)
+    assert lst.property("contentY") == y
+
+    # Drag the scrollbar's thumb from where it is to the top.
+    bar = _item(win, "chatScrollBar")
+    pos, size, h = bar.property("position"), bar.property("size"), bar.height()
+    start = bar.mapToScene(QPointF(bar.width() / 2, h * (pos + size / 2)))
+    top = bar.mapToScene(QPointF(bar.width() / 2, h * size / 2 - 40))
+    _mouse(win, QEvent.MouseButtonPress, start, Qt.LeftButton)
+    for k in range(1, 9):
+        _mouse(win, QEvent.MouseMove, start + (top - start) * (k / 8), Qt.LeftButton)
+    _mouse(win, QEvent.MouseButtonRelease, top, Qt.NoButton)
+    pump(60)
+    y = lst.property("contentY")
+    assert y <= lst.property("originY"), "the scrollbar drag did not reach the top"
+    b.apply(dict(type="status", phase="THINKING"))
+    b.apply(dict(type="reply", text="y", reply_id="t2", final=False))
+    pump(40)
+    assert lst.property("contentY") == y
+
+
+def test_sending_a_message_returns_to_the_bottom(chat):
+    b, win, host, lst, warnings = chat
+    _wheel(win, lst, 480)
+    assert lst.property("contentY") < _end_y(lst) - 100
+    entry = _item(win, "chatEntry")
+    entry.setProperty("text", "hello")
+    QMetaObject.invokeMethod(entry, "accepted")
+    pump(40)
+    assert b.sent[-1] == {"type": "chat", "text": "hello"}
+    assert lst.property("contentY") == pytest.approx(_end_y(lst), abs=1)
+    b.apply(dict(type="user_said", text="hello"))   # the echo is followed
+    pump(40)
+    assert lst.property("contentY") == pytest.approx(_end_y(lst), abs=1)
+    assert warnings == []
+
+
+def _outside(win):
+    p = win.position() + QPoint(2, 2)           # the window's corner, off the shape
+    assert not win.mask().translated(win.position()).contains(p), "not outside"
+    return p
+
+
+def _inside(win):
+    return win.position() + win.property("shellRect").toRect().center()
+
+
+def _settle_poll():
+    pump(host_mod.OUTSIDE_POLL_MS * 4)
+
+
+def test_a_press_outside_collapses_like_esc_and_keeps_what_was_typed(notch):
+    b, win, host, _ = notch
+    fg, ptr = host._fg, host._pointer
+    own = int(win.winId())
+    b.apply(dict(type="user_said", text="earlier"))
+    fg.current, fg.alive = 111, {111}
+    b.open()
+    b.wantFocus(True)
+    fg.current = own                            # the notch had the keyboard
+    entry = _item(win, "chatEntry")
+    entry.setProperty("text", "half typed")
+    pump()
+    ptr.press(_outside(win))
+    _settle_poll()
+    assert b.mode == "pill"
+    assert fg.calls == [("set", 111)], "focus goes back as it does on Esc"
+    assert entry.property("text") == "half typed"
+    assert [r["body"] for r in b.chat_rows()] == ["earlier"]
+
+
+def test_the_buttons_are_polled_only_while_expanded(notch):
+    b, win, host, _ = notch
+    ptr = host._pointer
+    _settle_poll()
+    assert ptr.polls == 0
+    ptr.press(_outside(win))                    # collapsed: nothing to collapse
+    b.apply(dict(type="user_said", text="x"))   # activity card
+    _settle_poll()
+    assert ptr.polls == 0 and b.mode == "activity"
+    ptr.presses.clear()
+    b.open()
+    _settle_poll()
+    assert ptr.polls > 0 and ptr.resets == 1
+    b.apply(dict(type="lock", locked=True))
+    _settle_poll()
+    polls = ptr.polls
+    _settle_poll()
+    assert ptr.polls == polls, "locked: TENKA is acting, nothing is read"
+
+
+def test_presses_that_do_not_collapse(notch, tmp_path):
+    b, win, host, warnings = notch
+    ptr = host._pointer
+    b.open()
+    pump()
+    ptr.press(_inside(win))
+    _settle_poll()
+    assert b.mode == "expanded", "a press on the notch itself"
+
+    win.setProperty("dragging", True)
+    ptr.press(_outside(win))
+    _settle_poll()
+    assert b.mode == "expanded", "a drag of the notch"
+    win.setProperty("dragging", False)
+
+    b.apply(dict(type="secret", card_id="pending:k:1", kind="recovery_phrase",
+                 title="Your recovery key", body="alpha beta gamma",
+                 forbidden_dirs=[str(tmp_path)]))
+    b.openPrivate()
+    pump()
+    dialog = win.findChild(QObject, "saveDialog")
+    QMetaObject.invokeMethod(dialog, "open")    # offscreen: nothing on screen
+    pump(40)
+    assert b.held
+    ptr.press(_outside(win))
+    _settle_poll()
+    assert b.mode == "expanded", "a press in the notch's own Save dialog"
+    QMetaObject.invokeMethod(dialog, "close")
+    pump(40)
+    assert not b.held
+    ptr.press(_outside(win))
+    _settle_poll()
+    assert b.mode == "pill"
+    assert warnings == []
+
+
+def test_after_a_press_outside_a_waiting_question_still_shows(notch):
+    b, win, host, _ = notch
+    b.apply(dict(type="confirm", card_id="pending:q:1", prompt="Sure?", answers=["yes"]))
+    b.open()
+    pump()
+    host._pointer.press(_outside(win))
+    _settle_poll()
+    assert b.mode == "pill" and b.phase == "attention"
+    assert b.confirmCard["card_id"] == "pending:q:1"
+
+
+def test_a_private_card_put_away_by_a_press_outside_is_one_click_back(notch):
+    b, win, host, _ = notch
+    b.apply(dict(type="secret", card_id="studio_token", kind="studio_token",
+                 title="Studio device token", body="tk_" + "x" * 40, forbidden_dirs=[]))
+    b.openPrivate()
+    pump()
+    host._pointer.press(_outside(win))
+    _settle_poll()
+    assert b.mode == "pill" and b.phase == "attention" and b.privateCount == 1
+    b.open()                                    # the pill, clicked
+    assert b.tab == "private" and b.privateCard["card_id"] == "studio_token"
+
+
+def test_the_real_pointer_is_inert_off_windows(app):
+    ptr = host_mod.Win32Pointer()
+    assert QGuiApplication.platformName() == "offscreen"
+    ptr.reset()
+    assert ptr._user32 is None and not ptr.pressed() and ptr.position() is None
+
+
+@pytest.mark.parametrize("kind, label", [("recovery_phrase", "Done"),
+                                         ("studio_token", "Close")])
+def test_copied_says_to_paste_before_done_empties_the_clipboard(bridge, kind, label):
+    bridge.write_clipboard = lambda text: True
+    bridge.apply(dict(type="secret", card_id="c:1", kind=kind, title="t",
+                      body="some secret words", forbidden_dirs=[]))
+    bridge.copySecret("c:1")
+    message = bridge.privateCard["message"]
+    assert bridge.privateCard["doneLabel"] == label
+    assert f"before you press {label}" in message and "empties the clipboard" in message

@@ -245,6 +245,7 @@ class NotchBridge(QObject):
         self._autohide = False
         self._reduced_motion = False
         self._focused = False
+        self._held: set[str] = set()    # dialogs/popups of ours now open
         self._pending_sets: dict[str, object] = {}
         # Seam: writes `text` to the clipboard marked private; True if done.
         self.write_clipboard: "Callable[[str], bool]" = write_private_clipboard
@@ -326,9 +327,14 @@ class NotchBridge(QObject):
             "saved": card["saved"], "copied": card["copied"],
             "canDone": secret and not card["sent"] and (
                 not keep_first or card["saved"] or card["copied"]),
-            "doneLabel": "Done" if keep_first or card.get("done_text") else "Close",
+            "doneLabel": self._done_label(card),
             "sent": card["sent"], "message": card["message"],
         }
+
+    @staticmethod
+    def _done_label(card: dict) -> str:
+        keep_first = card["type"] == "secret" and card["kind"] in _KEEP_FIRST
+        return "Done" if keep_first or card.get("done_text") else "Close"
 
     def _tabs(self) -> list:
         return ["chat", "private"] if self._private else ["chat"]
@@ -375,6 +381,7 @@ class NotchBridge(QObject):
     autohide = Property(bool, lambda self: self._autohide, notify=changed)
     shown = Property(bool, _shown, notify=changed)
     focused = Property(bool, lambda self: self._focused, notify=changed)
+    held = Property(bool, lambda self: bool(self._held), notify=changed)
     messages = Property(QObject, lambda self: self._messages, constant=True)
 
     def _get_place(self) -> str:
@@ -661,9 +668,13 @@ class NotchBridge(QObject):
 
     @Slot()
     def open(self) -> None:
+        """Expand, on the tab it was left on if that still exists: a private
+        card put away by a collapse is one click from where it was."""
         if self._locked:
             return
-        self._mode, self._tab = "expanded", "chat"
+        self._mode = "expanded"
+        if self._tab not in self.tabs:
+            self._tab = "chat"
         self._forget_passing_cards()
         self._voice = False
         self._settle()
@@ -682,6 +693,16 @@ class NotchBridge(QObject):
     def selectTab(self, name: str) -> None:  # noqa: N802 (QML name)
         if name in self.tabs:
             self._tab = name
+            self.changed.emit()
+
+    @Slot(str, bool)
+    def holdOpen(self, name: str, on: bool) -> None:  # noqa: N802 (QML name)
+        """A dialog or popup of the notch's own opened (True) or closed.
+        While any is open, a press outside the shape is the person using it,
+        so the host does not collapse the notch."""
+        before = bool(self._held)
+        (self._held.add if on else self._held.discard)(str(name))
+        if bool(self._held) != before:
             self.changed.emit()
 
     @Slot(bool)
@@ -836,7 +857,10 @@ class NotchBridge(QObject):
             ok = False
         if ok:
             card["copied"] = True
-            self._say(card, "Copied. It stays out of clipboard history.")
+            label = self._done_label(card)
+            self._say(card, f"Copied. Paste it where it goes before you press "
+                            f"{label} or this card closes: that empties the "
+                            f"clipboard. It stays out of clipboard history.")
         else:
             self._say(card, "Couldn't copy it.")
 

@@ -13,8 +13,21 @@ Column {
         boundsBehavior: Flickable.StopAtBounds
         topMargin: 14; bottomMargin: 8; spacing: 12; clip: true
         model: notch.messages
+        // New content is followed only while the reader is at the bottom.
+        // Any scroll that is not ours (wheel, trackpad, scrollbar, drag)
+        // decides `follow` by where it leaves the view; rows, streamed
+        // pieces, the thinking footer and cards then leave a scrolled-up
+        // view where it is. Sending a message and reopening go to the end.
+        property bool follow: true
+        property bool placing: false
+        readonly property bool atEnd: contentY + height >= originY + contentHeight - 1
+        function toEnd() { placing = true; positionViewAtEnd(); placing = false; follow = true }
+        function keepUp() { if (follow) toEnd() }
+        onContentYChanged: if (!placing) follow = atEnd
+        onVisibleChanged: if (visible) { follow = true; Qt.callLater(keepUp) }
         ScrollBar.vertical: ScrollBar {
             id: bar
+            objectName: "chatScrollBar"
             policy: list.contentHeight + 22 > list.height ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
             padding: 3
             contentItem: Rectangle { implicitWidth: 3; radius: 1.5; color: bar.pressed || bar.hovered ? Theme.soft : Theme.thumb }
@@ -25,9 +38,10 @@ Column {
             visible: height > 0
             ThinkingDots { x: 16; y: 18; active: notch.phase === "thinking" }
         }
-        onFooterItemChanged: Qt.callLater(positionViewAtEnd)
-        onContentHeightChanged: Qt.callLater(positionViewAtEnd)
-        onCountChanged: Qt.callLater(positionViewAtEnd)
+        onFooterItemChanged: Qt.callLater(keepUp)
+        onContentHeightChanged: Qt.callLater(keepUp)
+        onCountChanged: Qt.callLater(keepUp)
+        onHeightChanged: Qt.callLater(keepUp)
         delegate: Item {
             id: row
             required property string who
@@ -110,7 +124,7 @@ Column {
                 // The window takes the keyboard only from here (bridge.wantFocus).
                 onPressed: { notch.wantFocus(true); forceActiveFocus() }
                 onActiveFocusChanged: if (!activeFocus) notch.wantFocus(false)
-                onAccepted: { notch.sendChat(text); clear() }
+                onAccepted: { notch.sendChat(text); clear(); list.toEnd() }
                 Keys.onEscapePressed: notch.collapse()
             }
             Rectangle {
