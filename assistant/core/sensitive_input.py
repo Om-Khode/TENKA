@@ -1,18 +1,22 @@
 """Is the next thing said or typed something that must never be written down?
 
-Some pending questions are answered with a secret. While one is armed, every
-site that would log or store the answer writes `PLACEHOLDER` instead.
+Two independent answers. A pending question whose answer is a secret masks
+whatever its owner says next (`PendingState(sensitive_input=True)` registers
+itself here). A detector masks text that is recognisably a secret, whoever
+sent it and whether or not anything asked. Every site that would log, store or
+forward such text uses `PLACEHOLDER` instead.
 
 Lives in `core/` because the earliest of those sites are in `io/` -- speech
 recognition and the bridge see the text before any turn exists -- and `io/`
-may not import `pending.py`. `PendingState(sensitive_input=True)` registers
-itself here; nothing here knows which questions those are.
+may not import `pending.py`. Both kinds register from above; this module knows
+neither which questions nor what a secret looks like.
 """
 from .principal import LOCAL_PRINCIPAL
 
 PLACEHOLDER = "<sensitive input>"
 
 _states: list = []
+_detectors: list = []
 
 
 def register(state) -> None:
@@ -20,11 +24,25 @@ def register(state) -> None:
     _states.append(state)
 
 
+def register_detector(detector) -> None:
+    """Add a predicate over text: True means "this is itself a secret"."""
+    _detectors.append(detector)
+
+
 def armed_for(principal: "str | None") -> bool:
     """True while `principal` owes an answer that is a secret."""
     return any(s.active and s.owned_by(principal) for s in list(_states))
 
 
+def looks_secret(text: str) -> bool:
+    """True if any detector recognises `text`, regardless of who sent it."""
+    return any(detector(text) for detector in list(_detectors))
+
+
+def is_sensitive(text: str, principal: "str | None") -> bool:
+    return armed_for(principal) or looks_secret(text)
+
+
 def loggable(text: str, principal: "str | None" = LOCAL_PRINCIPAL) -> str:
     """`text`, or the placeholder. The default suits capture at this machine."""
-    return PLACEHOLDER if armed_for(principal) else text
+    return PLACEHOLDER if is_sensitive(text, principal) else text

@@ -61,6 +61,7 @@ from .core.abort import abort
 from .core.capabilities import Capability
 from .core.redact import redact_secrets
 from .core import sensitive_input
+from .io.backup import phrase_shape as _phrase_shape  # noqa: F401 -- registers the detector
 from .io.esc_monitor import esc_monitor
 from .io.status_broadcaster import status, StatusPhase
 from .overlay_manager import overlay_manager
@@ -1264,6 +1265,21 @@ without it becoming the next finding.
 """
 
 
+def _with_foreign_notice(state, label: str, principal: "str | None",
+                         resp: str) -> str:
+    """The owner's answer, plus word that somebody else reached for her
+    question. Drains the count, so she is told once; only the local principal
+    is told (see the dispatch loop for why)."""
+    foreign = state.take_foreign_attempts()
+    if foreign:
+        logger.warning(
+            f"[{label}] {foreign} foreign answer attempt(s) "
+            f"while this state was armed")
+        if principal == _actions_module.LOCAL_PRINCIPAL:
+            resp = f"{resp} {_FOREIGN_ATTEMPT_NOTICE}"
+    return resp
+
+
 # ─── What a caller hears when a control skipped this turn ────────────────
 _SECURITY_SKIP_FALLBACK = (
     "I'm not sure what you're asking. Could you try rephrasing that?"
@@ -1526,11 +1542,12 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
     """
     global _turn_counter
     from . import session as session_mod
-    # Is this message the answer to a question whose answer is a secret? Asked
-    # before anything can record it. `_recorded` is the only spelling of the
-    # text that may be logged or stored.
-    _sensitive = sensitive_input.armed_for(
-        _actions_module.current_principal.get())
+    # Is this message a secret -- either the answer to a question that asked
+    # for one, or recognisably one on its own? Asked before anything can record
+    # it. `_recorded` is the only spelling of the text that may be logged or
+    # stored.
+    _sensitive = sensitive_input.is_sensitive(
+        transcription, _actions_module.current_principal.get())
     _recorded = sensitive_input.PLACEHOLDER if _sensitive else transcription
     _tracker = _telemetry.TurnTracker(
         session_id=session_mod.get_current_session_id(),
@@ -1654,18 +1671,18 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
         # `PendingState.owned_by` and core/principal.py.
         _principal = _actions_module.current_principal.get()
 
-        # ─── A secret answer takes none of the ordinary pipeline ─────────
+        # ─── A secret takes none of the ordinary pipeline ────────────────
         # Everything below either records the text or hands it to something
         # that does: the log, the subtitle, procedure and shortcut matching,
         # the intent model (off this machine), the topic tracker, the other
-        # pending handlers. So this turn goes to the handler that asked and
-        # nowhere else, and ends here whether or not that handler could run.
+        # pending handlers. So this turn goes to the handler that asked, if the
+        # caller has one open, and nowhere else. It ends here either way.
         if _sensitive:
             logger.info(f"Input ({source}): {sensitive_input.PLACEHOLDER}")
             _publish_turn_status(source, StatusPhase.THINKING)
             await bridge.send_command(
                 "show_subtitle", text=f"You: {sensitive_input.PLACEHOLDER}")
-            resp, mem_intent = "That question expired. Ask me again.", "unknown"
+            resp, mem_intent = None, "unknown"
             for handler, label, row_intent, needs_bridge, required, state \
                     in _PENDING_HANDLERS:
                 if not (state.sensitive_input and state.active
@@ -1678,13 +1695,19 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                 mem_intent = row_intent
                 resp = await (handler(transcription, bridge) if needs_bridge
                               else handler(transcription))
-                if state.take_foreign_attempts() \
-                        and _principal == _actions_module.LOCAL_PRINCIPAL:
-                    resp = f"{resp} {_FOREIGN_ATTEMPT_NOTICE}"
-                _tracker.action_dispatched = f"pending_{label.lower()}"
+                if resp is not None:
+                    resp = _with_foreign_notice(state, label, _principal, resp)
+                    _tracker.action_dispatched = f"pending_{label.lower()}"
                 break
+            answered = resp is not None
+            if not answered:
+                resp = (
+                    "That looks like a recovery phrase. Say 'unlock backup' "
+                    "or 'restore backup' first."
+                    if sensitive_input.looks_secret(transcription)
+                    else "That question expired. Ask me again.")
             _tracker.intent_detected = mem_intent
-            _tracker.action_outcome = "success"
+            _tracker.action_outcome = "success" if answered else "skipped"
             if source in _LOCAL_SOURCES:
                 await tts.speak(resp, bridge, emotion="neutral")
             # A restore has already closed the database; see the pending chain.
@@ -1696,7 +1719,8 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
             memory.save_turn(_recorded, mem_intent, resp,
                              session_mod.get_current_session_id())
             from .brain import plan_runner as _plan_runner
-            if _plan_runner.has_suspended_plan():
+            # A plan waits on an answer, so only a handled one resumes it.
+            if answered and _plan_runner.has_suspended_plan():
                 resumed = await _plan_runner.resume(resp)
                 if resumed:
                     _, resumed = llm.parse_emotion_tag(resumed)
@@ -2243,13 +2267,7 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                 # capability skip above refuses to make, pointed the other
                 # way. The counter is still drained for every owner, and the
                 # WARNING below is the record for all of them.
-                _foreign = state.take_foreign_attempts()
-                if _foreign:
-                    logger.warning(
-                        f"[{label}] {_foreign} foreign answer attempt(s) "
-                        f"while this state was armed")
-                    if _principal == _actions_module.LOCAL_PRINCIPAL:
-                        resp = f"{resp} {_FOREIGN_ATTEMPT_NOTICE}"
+                resp = _with_foreign_notice(state, label, _principal, resp)
                 parsed_emotion, _ = llm.parse_emotion_tag(resp)
                 if parsed_emotion is None:
                     # Pending responses are hardcoded strings — infer emotion cheaply

@@ -10,33 +10,65 @@ Only edges are stubbed: speech, the model, the restore itself. The turn
 pipeline, the pending handlers, the repos and a real SQLite file in a tmp dir
 are the real ones.
 
+Text that looks like a phrase is masked whatever is armed. So the tests of
+the *armed* mechanism use `SHORT`, which the content check cannot recognise,
+and the tests of the content check arm nothing. Otherwise each would pass on
+the other's work.
+
 Run with:  py -3.11 -m pytest tests/test_phrase_not_logged.py -v
 """
 import asyncio
+import hashlib
 import json
 import logging
+import os
 import struct
+import subprocess
+import sys
 import types
+from pathlib import Path
 
 import pytest
+from mnemonic import Mnemonic
+
+# Before `assistant.main` is imported: it opens the real debug.log for writing.
+os.environ["DEBUG_LOG"] = "false"
 
 import assistant.actions as _act
 from assistant import main as main_mod
 from assistant.actions import LOCAL_GRANTS, LOCAL_PRINCIPAL
 from assistant.core.capabilities import Capability
 from assistant.io import unity_bridge
+from assistant import recording
+from assistant.core import sensitive_input
 from assistant.io.audio import stt
-from assistant.io.backup import orchestrator
+from assistant.io.backup import crypto, orchestrator
 
 PLACEHOLDER = "<sensitive input>"
 # A published BIP39 test vector: valid checksum, no cancel words, guards nothing.
 PHRASE = ("legal winner thank year wave sausage worth useful legal winner "
           "thank yellow")
 MISTYPED = PHRASE.replace("yellow", "yelow")
+TWO_MISTYPED = MISTYPED.replace("sausage", "sausge")
+# Too little for the content check; only an armed prompt can mask it.
+SHORT = "legal winner thank year"
 # Short enough that a truncated or re-wrapped copy of the phrase still matches.
 FRAGMENT = "winner thank"
 
+CONFIRM = "pending_backup_confirm_phrase"
 STATES = ["pending_backup_unlock_phrase", "pending_backup_restore_phrase"]
+ALL_STATES = STATES + [CONFIRM]
+HINT = "looks like a recovery phrase"
+
+
+def _phrase_containing(word: str) -> str:
+    """A valid mnemonic holding `word`, found the same way every run."""
+    maker = Mnemonic("english")
+    for i in range(100_000):
+        phrase = maker.to_mnemonic(hashlib.sha256(str(i).encode()).digest()[:16])
+        if word in phrase.split():
+            return phrase
+    raise AssertionError(f"no mnemonic found holding {word!r}")
 
 
 @pytest.fixture
@@ -58,7 +90,7 @@ def db(tmp_path, monkeypatch):
 @pytest.fixture(autouse=True)
 def _clean():
     yield
-    for name in STATES:
+    for name in ALL_STATES + ["pending_backup_oauth"]:
         getattr(_act, name).clear()
     orchestrator.set_unlocked_key(None)
     main_mod._shutdown_event.clear()
@@ -185,7 +217,7 @@ def test_the_phrase_reaches_no_log_and_no_table(
 def test_with_nothing_armed_the_text_is_logged_as_before(edges, db, caplog):
     """The control: proves the capture above can see a phrase at all."""
     caplog.set_level(logging.DEBUG)
-    _turn(PHRASE)
+    _turn("what a lovely winner thank you")
     assert FRAGMENT in _logged(caplog)
     assert FRAGMENT in _stored(db)
 
@@ -217,27 +249,245 @@ def test_an_owner_without_execute_is_refused_and_still_masked(
     assert "execute permission" in rows[0]["response"]
 
 
-# ─── Before the turn: capture and enqueue ────────────────────────────────
+@pytest.mark.parametrize("state_name", ALL_STATES)
+def test_an_armed_prompt_masks_text_the_content_check_cannot_see(
+        edges, db, caplog, state_name):
+    assert not sensitive_input.looks_secret(SHORT)
+    getattr(_act, state_name).set({"phrase": PHRASE},
+                                  principal=LOCAL_PRINCIPAL)
+    caplog.set_level(logging.DEBUG)
+    _turn(SHORT)
+    assert FRAGMENT not in _logged(caplog)
+    assert FRAGMENT not in _stored(db)
+    assert FRAGMENT not in "\n".join(edges.model + edges.topics)
+
+
+@pytest.mark.parametrize("answer", ["saved it", PHRASE], ids=["yes", "typed"])
+def test_confirming_the_phrase_is_masked_and_still_advances(
+        edges, db, caplog, answer):
+    _act.pending_backup_confirm_phrase.set({"phrase": PHRASE},
+                                           principal=LOCAL_PRINCIPAL)
+    caplog.set_level(logging.DEBUG)
+    _turn(answer)
+    assert FRAGMENT not in _logged(caplog)
+    assert FRAGMENT not in _stored(db)
+    rows = db.fetchall("SELECT user_input, intent FROM conversations")
+    assert [(r["user_input"], r["intent"]) for r in rows] == [
+        (PLACEHOLDER, "manage_backup")]
+    if answer == "saved it":
+        assert orchestrator.is_unlocked()
+        assert _act.pending_backup_oauth.active
+
+
+# ─── The content check: no prompt, no owner, any source ──────────────────
+
+def _assert_never_recorded(db, caplog, edges):
+    assert FRAGMENT not in _logged(caplog)
+    assert FRAGMENT not in _stored(db)
+    assert FRAGMENT not in "\n".join(edges.model + edges.topics)
+
+
+@pytest.mark.parametrize("text", [PHRASE, MISTYPED, TWO_MISTYPED])
+@pytest.mark.parametrize("source", ["chat", "stt", "studio"])
+def test_a_phrase_with_nothing_armed_is_answered_and_never_recorded(
+        edges, db, caplog, source, text):
+    principal = "device:abc" if source == "studio" else LOCAL_PRINCIPAL
+    caplog.set_level(logging.DEBUG)
+    _turn(text, source=source, principal=principal)
+
+    _assert_never_recorded(db, caplog, edges)
+    assert edges.model == [] and not orchestrator.is_unlocked()
+    rows = db.fetchall("SELECT user_input, response FROM conversations")
+    assert [r["user_input"] for r in rows] == [PLACEHOLDER]
+    assert HINT in rows[0]["response"]
+    assert "unlock backup" in rows[0]["response"]
+    assert len(rows[0]["response"]) < 120
+    spoken = [] if source == "studio" else [rows[0]["response"]]
+    assert edges.spoken == spoken
+
+
+@pytest.mark.parametrize("state_name", ALL_STATES)
+def test_someone_elses_prompt_neither_takes_nor_exposes_the_phrase(
+        edges, db, caplog, state_name):
+    state = getattr(_act, state_name)
+    state.set({"phrase": "x"}, principal="device:abc")
+    caplog.set_level(logging.DEBUG)
+    _turn(PHRASE)
+    _assert_never_recorded(db, caplog, edges)
+    assert state.active and not orchestrator.is_unlocked()
+    assert HINT in db.fetchone("SELECT response FROM conversations")["response"]
+
+
+@pytest.mark.parametrize("text", [
+    PHRASE, MISTYPED, TWO_MISTYPED,
+    PHRASE.title().replace(" ", ", ") + ".",
+    "\n".join(f"{i}. {w}" for i, w in enumerate(PHRASE.split(), 1)),
+    f"my recovery phrase is {PHRASE} please keep it",
+    " ".join(PHRASE.split()[:11]),
+], ids=["valid", "one-typo", "two-typos", "punctuated", "numbered",
+        "embedded", "one-short"])
+def test_the_content_check_catches(text):
+    assert sensitive_input.looks_secret(text)
+
+
+def test_the_content_check_catches_generated_phrases_with_two_typos():
+    for i in range(300):
+        words = Mnemonic("english").to_mnemonic(
+            hashlib.sha256(str(i).encode()).digest()[:16]).split()
+        words[i % 12] = "qzx"
+        words[(i + 5) % 12] = "vvk"
+        assert sensitive_input.looks_secret(" ".join(words)), words
+
+
+@pytest.mark.parametrize("text", [
+    "",
+    "what time is it",
+    "unlock backup",
+    "can you open the window and turn on the light in my room please",
+    "remind me to call my brother about the car insurance before friday "
+    "evening and then again next week if he does not answer the phone",
+    "I think we should move the meeting to next month because half of the "
+    "team will be away and nobody wants to present to an empty room",
+    "play some music while I cook dinner and tell me when twenty minutes "
+    "have passed so the rice does not burn again like it did yesterday",
+    "search the web for the best way to learn a new language quickly",
+    SHORT,
+], ids=lambda t: t[:20] or "empty")
+def test_the_content_check_leaves_ordinary_speech_alone(text):
+    assert not sensitive_input.looks_secret(text)
+
+
+def test_importing_the_assistant_installs_the_content_check():
+    """The detector registers itself on import; nothing masks if nothing
+    imports it. A fresh interpreter, so this file's own imports cannot help."""
+    code = ("import assistant.main\n"
+            "from assistant.core import sensitive_input\n"
+            f"print(sensitive_input.loggable({PHRASE!r}))\n")
+    out = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True,
+        timeout=120, cwd=str(Path(__file__).resolve().parent.parent),
+        env={**os.environ, "DEBUG_LOG": "false"})
+    assert out.stdout.strip().splitlines()[-1:] == [PLACEHOLDER], out.stderr
+
+
+# ─── The pending epilogue the early branch shares ────────────────────────
 
 @pytest.fixture
-def armed():
+def suspended_plan(monkeypatch):
+    from assistant.brain import plan_runner
+    resumed = []
+
+    async def _resume(response):
+        resumed.append(response)
+        return None
+
+    monkeypatch.setattr(plan_runner, "has_suspended_plan", lambda: True)
+    monkeypatch.setattr(plan_runner, "resume", _resume)
+    return resumed
+
+
+def test_a_plan_is_not_resumed_when_no_handler_ran(edges, db, suspended_plan):
+    _turn(PHRASE)
+    assert suspended_plan == []
+
+
+def test_a_plan_is_resumed_when_the_handler_ran(edges, db, suspended_plan):
     _act.pending_backup_unlock_phrase.set({}, principal=LOCAL_PRINCIPAL)
+    _turn(PHRASE)
+    assert len(suspended_plan) == 1
 
 
-def test_a_unity_chat_message_is_queued_intact_and_not_logged(armed, caplog):
+@pytest.mark.parametrize("state_name,answer", [
+    ("pending_backup_unlock_phrase", MISTYPED),  # the early branch
+    ("pending_backup_oauth", "hmm"),             # the ordinary chain
+])
+def test_a_foreign_attempt_is_logged_and_told_to_the_owner(
+        edges, db, caplog, state_name, answer):
+    """Answers that keep the state armed: a handler that clears it also
+    clears the count, on either path."""
+    state = getattr(_act, state_name)
+    state.set({"step": "has_app"}, principal=LOCAL_PRINCIPAL)
+    state.note_foreign_attempt()
     caplog.set_level(logging.DEBUG)
-    asyncio.run(main_mod.on_unity_event(
-        {"event": "chat_message", "text": PHRASE}, unity_bridge.NullBridge()))
-    assert main_mod._input_queue.get_nowait() == ("chat", PHRASE)
+    _turn(answer)
+    assert any(r.levelno == logging.WARNING
+               and "foreign answer attempt" in r.getMessage()
+               for r in caplog.records)
+    assert main_mod._FOREIGN_ATTEMPT_NOTICE in edges.spoken[-1]
+
+
+# ─── A phrase may contain the word "cancel" ──────────────────────────────
+
+@pytest.mark.parametrize("state_name", STATES)
+def test_a_phrase_containing_cancel_is_not_a_cancel(edges, db, state_name):
+    phrase = _phrase_containing("cancel")
+    getattr(_act, state_name).set({}, principal=LOCAL_PRINCIPAL)
+    _turn(phrase)
+    if state_name == "pending_backup_unlock_phrase":
+        assert orchestrator.get_unlocked_key() == crypto.derive_key(phrase)
+    else:
+        assert edges.restored == [phrase]
+
+
+@pytest.mark.parametrize("state_name", STATES)
+def test_a_mistyped_phrase_containing_cancel_stays_retryable(
+        edges, db, state_name):
+    words = _phrase_containing("cancel").split()
+    words[(words.index("cancel") + 1) % 12] = "qzx"
+    state = getattr(_act, state_name)
+    state.set({}, principal=LOCAL_PRINCIPAL)
+    _turn(" ".join(words))
+    assert state.active and edges.restored == []
+
+
+@pytest.mark.parametrize("state_name", STATES)
+def test_saying_cancel_still_cancels(edges, db, state_name):
+    state = getattr(_act, state_name)
+    state.set({}, principal=LOCAL_PRINCIPAL)
+    _turn("actually cancel that please")
+    assert not state.active and edges.restored == []
+
+
+# ─── Long-form recording ─────────────────────────────────────────────────
+
+def test_a_recorded_phrase_is_neither_logged_nor_stored(monkeypatch, caplog):
+    import numpy as np
+    saved = []
+    monkeypatch.setattr(recording.memory, "save_chunk",
+                        lambda sid, index, text: saved.append(text))
+    caplog.set_level(logging.DEBUG)
+    recording._flush_chunk("s", [np.zeros(160, dtype=np.int16)],
+                           lambda audio: PHRASE)
+    assert saved == [PLACEHOLDER]
+    assert "[RECORDING] Chunk" in _logged(caplog)
     assert FRAGMENT not in _logged(caplog)
 
 
-def test_the_unity_event_server_does_not_log_the_text(armed, caplog):
+# ─── Before the turn: capture and enqueue ────────────────────────────────
+
+@pytest.fixture(params=["armed", "content"])
+def captured(request):
+    """The text a capture site receives, and why it must be masked."""
+    if request.param == "armed":
+        _act.pending_backup_unlock_phrase.set({}, principal=LOCAL_PRINCIPAL)
+        return SHORT
+    return PHRASE
+
+
+def test_a_unity_chat_message_is_queued_intact_and_not_logged(captured, caplog):
+    caplog.set_level(logging.DEBUG)
+    asyncio.run(main_mod.on_unity_event(
+        {"event": "chat_message", "text": captured}, unity_bridge.NullBridge()))
+    assert main_mod._input_queue.get_nowait() == ("chat", captured)
+    assert FRAGMENT not in _logged(caplog)
+
+
+def test_the_unity_event_server_does_not_log_the_text(captured, caplog):
     caplog.set_level(logging.DEBUG)
     received = []
 
     async def _run():
-        body = json.dumps({"event": "chat_message", "text": PHRASE}).encode()
+        body = json.dumps({"event": "chat_message", "text": captured}).encode()
         reader = asyncio.StreamReader()
         reader.feed_data(struct.pack(">I", len(body)) + body)
         reader.feed_eof()
@@ -252,41 +502,41 @@ def test_the_unity_event_server_does_not_log_the_text(armed, caplog):
         await asyncio.wait_for(bridge._handle_event_client(reader, writer), 5)
 
     asyncio.run(_run())
-    assert received == [PHRASE]
+    assert received == [captured]
     assert "Received from Unity" in _logged(caplog)
     assert FRAGMENT not in _logged(caplog)
 
 
-def test_faster_whisper_does_not_log_the_text(armed, caplog, monkeypatch):
+def test_faster_whisper_does_not_log_the_text(captured, caplog, monkeypatch):
     model = types.SimpleNamespace(transcribe=lambda *a, **k: (
-        [types.SimpleNamespace(text=PHRASE)], None))
+        [types.SimpleNamespace(text=captured)], None))
     monkeypatch.setattr(stt, "_get_faster_whisper_model", lambda: model)
     caplog.set_level(logging.DEBUG)
-    assert stt._transcribe_faster_whisper(None) == PHRASE
+    assert stt._transcribe_faster_whisper(None) == captured
     assert "faster-whisper result" in _logged(caplog)
     assert FRAGMENT not in _logged(caplog)
 
 
-def test_whisper_cpp_does_not_log_the_text(armed, caplog, monkeypatch, tmp_path):
+def test_whisper_cpp_does_not_log_the_text(captured, caplog, monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)  # the backend writes a debug wav to the cwd
     monkeypatch.setattr(stt, "_audio_to_wav_bytes", lambda a: b"")
     response = types.SimpleNamespace(raise_for_status=lambda: None,
-                                     json=lambda: {"text": PHRASE})
+                                     json=lambda: {"text": captured})
     monkeypatch.setattr(stt.requests, "post", lambda *a, **k: response)
     caplog.set_level(logging.DEBUG)
-    assert stt._transcribe_whisper_cpp(None) == PHRASE
+    assert stt._transcribe_whisper_cpp(None) == captured
     assert "whisper.cpp result" in _logged(caplog)
     assert FRAGMENT not in _logged(caplog)
 
 
-def test_the_follow_up_listen_does_not_log_the_text(armed, caplog, monkeypatch):
+def test_the_follow_up_listen_does_not_log_the_text(captured, caplog, monkeypatch):
     monkeypatch.setattr(main_mod, "recorder",
                         types.SimpleNamespace(is_recording=False))
     monkeypatch.setattr(main_mod, "record_until_silence",
                         lambda seconds: ([0.0], 2.0))
-    monkeypatch.setattr(main_mod, "transcribe", lambda audio: PHRASE)
+    monkeypatch.setattr(main_mod, "transcribe", lambda audio: captured)
     caplog.set_level(logging.DEBUG)
     text, _ = asyncio.run(asyncio.wait_for(main_mod._follow_up_listen(), 5))
-    assert text == PHRASE
+    assert text == captured
     assert "[FOLLOWUP] Heard" in _logged(caplog)
     assert FRAGMENT not in _logged(caplog)
