@@ -80,18 +80,23 @@ class QuickSettings:
 
         applier = self._appliers.get(key)
         if applier:
+            # Where the running value can be read, an applier that switched and
+            # then failed on its own write is told apart from one that did not.
+            running = self._value_sources.get(key)
+            before = running() if running else None
             try:
                 applier(value)
             except Exception as exc:
                 _log_failure("applying", key, exc)
+                if running and running() != before:
+                    return _refused(_CHANGED_NOT_STORED)
                 return _refused("could not apply")
         try:
             settings.set(key, value, source="quick")
         except Exception as exc:
             _log_failure("storing", key, exc)
             # An applier that returned has already changed what is running.
-            return _refused("changed now, but could not be stored"
-                            if applier else "could not save")
+            return _refused(_CHANGED_NOT_STORED if applier else "could not save")
         try:
             config.reload_runtime_settings()
         except Exception as exc:
@@ -100,6 +105,9 @@ class QuickSettings:
                     "needs_restart": True}
         return {"saved": True, "reason": "",
                 "needs_restart": bool(meta.get("needs_restart"))}
+
+
+_CHANGED_NOT_STORED = "changed now, but could not be stored"
 
 
 def _log_failure(step: str, key: str, exc: Exception) -> None:

@@ -366,6 +366,52 @@ async def test_studio_says_when_a_personality_changed_but_was_not_stored(monkeyp
     assert get_active_personality_id() == "minimal"
 
 
+def _fail_the_switch_write(monkeypatch):
+    """The write `switch_personality` makes after it has already switched."""
+    from assistant.storage.db import get_db
+
+    db = get_db()
+    real = db.execute
+
+    def execute(sql, *args, **kwargs):
+        if "INSERT INTO metadata" in sql:
+            raise OSError("disk")
+        return real(sql, *args, **kwargs)
+
+    monkeypatch.setattr(db, "execute", execute)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target,changes", [("minimal", True), (None, False)])
+async def test_a_failed_write_inside_the_switch_is_reported_truthfully(
+        monkeypatch, target, changes):
+    """`None` re-selects the running personality, so nothing changes."""
+    personality.init_personality_db()
+    before = get_active_personality_id()
+    target = target or before
+    assert (target != before) is changes
+    _fail_the_switch_write(monkeypatch)
+
+    outcome = await LiveSettingsRuntime().save({"personality": target})
+    assert get_active_personality_id() == target
+    assert outcome.saved == []
+    reason = outcome.rejected["personality"]
+    if changes:
+        assert reason == "changed now, but could not be stored"
+    else:
+        assert reason.startswith("could not save")
+
+    set_active_personality(before)
+    result = default_quick_settings().save("personality", target)
+    assert get_active_personality_id() == target
+    assert result == {
+        "saved": False, "needs_restart": False,
+        "reason": ("changed now, but could not be stored" if changes
+                   else "could not apply"),
+    }
+    assert "personality" not in settings.list_all()
+
+
 def test_personality_goes_through_the_existing_switch():
     personality.init_personality_db()
     switched = []

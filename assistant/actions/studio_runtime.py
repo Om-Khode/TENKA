@@ -336,6 +336,9 @@ def _cast_env_value(cast: type, raw: str) -> Any:
         return None
 
 
+_CHANGED_NOT_STORED = "changed now, but could not be stored"
+
+
 def _apply_personality(value: Any) -> None:
     from .. import personality
     result = personality.switch_personality(str(value))
@@ -343,9 +346,15 @@ def _apply_personality(value: Any) -> None:
         raise ValueError(result)
 
 
+def _running_personality() -> str:
+    from ..personalities import get_active_personality_id
+    return get_active_personality_id()
+
+
 # Settings whose live value is not a config constant, so reloading config would
-# not apply them. Each runs before the value is stored; ValueError refuses it.
-_APPLIERS = {"personality": _apply_personality}
+# not apply them: (apply, read what is running). Apply runs before the value is
+# stored; ValueError refuses it.
+_APPLIERS = {"personality": (_apply_personality, _running_personality)}
 
 
 # ─── Settings ────────────────────────────────────────────────────────────
@@ -431,22 +440,26 @@ class LiveSettingsRuntime:
                 rejected[key] = "value does not match the setting's type"
                 continue
             now = runtime_config.applies_remotely(meta, cast(value))
-            applier = _APPLIERS.get(key) if now else None
+            applier, running = _APPLIERS.get(key, (None, None)) if now else (None, None)
             if applier:
+                before = running()
                 try:
                     applier(value)
-                except ValueError as exc:
-                    rejected[key] = str(exc)
-                    continue
                 except Exception as exc:
-                    rejected[key] = f"could not save: {exc}"
+                    # An applier may switch and then fail on its own write.
+                    if running() != before:
+                        rejected[key] = _CHANGED_NOT_STORED
+                    elif isinstance(exc, ValueError):
+                        rejected[key] = str(exc)
+                    else:
+                        rejected[key] = f"could not save: {exc}"
                     continue
             try:
                 settings_facade.set(key, value, source="studio")
             except Exception as exc:  # storage failure, not user error
                 # An applier that returned has already changed what is running.
-                rejected[key] = ("changed now, but could not be stored"
-                                 if applier else f"could not save: {exc}")
+                rejected[key] = (_CHANGED_NOT_STORED if applier
+                                 else f"could not save: {exc}")
                 continue
             saved.append(key)
             (live if now else restart).append(key)
