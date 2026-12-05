@@ -35,7 +35,7 @@ Window {
         DragHandler {
             target: null
             enabled: !notch.locked
-            onActiveChanged: if (active) { win.dragging = true; win.startSystemMove() }
+            onActiveChanged: if (active) win.beginDrag()
         }
 
         Item {
@@ -50,14 +50,29 @@ Window {
         }
     }
 
-    // A drag ends when the window has stopped moving for a moment. Saved as
-    // the window position that centres the shell where it was let go.
+    // A drag ends when the window has not moved for a moment -- including a
+    // drag that never moved it, so `dragging` cannot outlive the gesture and
+    // claim a later programmatic move. Only a real move is saved, as the
+    // window position that centres the shell where it was let go.
+    // A press that has not moved yet is waited for up to `idleTicks` ticks.
+    property point dragFrom: Qt.point(0, 0)
+    property int idleTicks: 0
+    function beginDrag() {
+        dragging = true
+        dragFrom = Qt.point(x, y)
+        idleTicks = 0
+        settle.restart()
+        startSystemMove()
+    }
     Timer {
         id: settle
         interval: 300
         onTriggered: {
+            var moved = win.x !== win.dragFrom.x || win.y !== win.dragFrom.y
+            if (!moved && ++win.idleTicks < 10) { restart(); return }
             win.dragging = false
-            notch.dragged(Math.round(win.x + shell.x + shell.width / 2 - win.width / 2), win.y)
+            if (moved)
+                notch.dragged(Math.round(win.x + shell.x + shell.width / 2 - win.width / 2), win.y)
         }
     }
     onXChanged: if (dragging) settle.restart()

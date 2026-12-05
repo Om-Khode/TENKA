@@ -122,13 +122,39 @@ def exclude_from_capture(window) -> bool:
 
 # ─── Loading ─────────────────────────────────────────────────────────────────
 
-def load(bridge: NotchBridge) -> "tuple[QQmlApplicationEngine, object, list[str]]":
+class QmlWarnings(list):
+    """QML warnings, bounded. Each kept entry is the full text, for tests;
+    what reaches stderr is only where (file:line) -- a warning's description
+    can quote a bound value, and values here are replies and notices.
+    After `MAX_QML_WARNINGS`, warnings are counted, not kept or printed."""
+
+    def __init__(self, echo: bool = False) -> None:
+        super().__init__()
+        self.total = 0
+        self.echo = echo
+
+    def take(self, errors) -> None:
+        for error in errors:
+            self.total += 1
+            if len(self) >= MAX_QML_WARNINGS:
+                continue
+            self.append(error.toString())
+            if self.echo:
+                _log(f"qml warning at {Path(error.url().toLocalFile()).name}:{error.line()}")
+                if len(self) == MAX_QML_WARNINGS:
+                    _log("further qml warnings are counted, not shown")
+
+
+MAX_QML_WARNINGS = 20
+
+
+def load(bridge: NotchBridge, *, echo: bool = False
+         ) -> "tuple[QQmlApplicationEngine, object, QmlWarnings]":
     """Load Notch.qml against `bridge`. Returns (engine, window or None,
-    warnings). Warnings are QML's own (file, line, problem), never data."""
+    warnings). `echo` prints each kept warning's location to stderr."""
     engine = QQmlApplicationEngine()
-    warnings: list[str] = []
-    engine.warnings.connect(
-        lambda errors: warnings.extend(e.toString() for e in errors))
+    warnings = QmlWarnings(echo)
+    engine.warnings.connect(warnings.take)
     engine.rootContext().setContextProperty("notch", bridge)
     engine.load(QUrl.fromLocalFile(str(QML_DIR / "Notch.qml")))
     roots = engine.rootObjects()
@@ -137,13 +163,44 @@ def load(bridge: NotchBridge) -> "tuple[QQmlApplicationEngine, object, list[str]
 
 # ─── The window host ─────────────────────────────────────────────────────────
 
+class Win32Foreground:
+    """The foreground-window calls `NotchHost` makes, behind one seam so tests
+    can substitute a fake. Inert off Windows."""
+
+    def __init__(self) -> None:
+        self._user32 = getattr(getattr(ctypes, "windll", None), "user32", None)
+        if QGuiApplication.platformName() != "windows":
+            self._user32 = None
+
+    def get_foreground(self) -> "int | None":
+        if not self._user32:
+            return None
+        return int(self._user32.GetForegroundWindow() or 0) or None
+
+    def is_window(self, hwnd: int) -> bool:
+        return bool(self._user32 and self._user32.IsWindow(hwnd))
+
+    def set_foreground(self, hwnd: int) -> bool:
+        return bool(self._user32 and self._user32.SetForegroundWindow(hwnd))
+
+    def deactivate(self, own: int) -> None:
+        """Let go of the foreground: hand it to the desktop (shell) window."""
+        if self._user32:
+            shell = self._user32.GetShellWindow()
+            if shell and shell != own:
+                self._user32.SetForegroundWindow(shell)
+
+
 class NotchHost(QObject):
-    def __init__(self, app: QGuiApplication, bridge: NotchBridge, window) -> None:
+    def __init__(self, app: QGuiApplication, bridge: NotchBridge, window, *,
+                 foreground: "Win32Foreground | None" = None) -> None:
         super().__init__()
         self.app, self.bridge, self.win = app, bridge, window
         self.stop_win = window.findChild(QQuickWindow, "stopWindow")
         self._applied_pref: object = object()   # nothing applied yet
         self._locked = False
+        self._fg = foreground or Win32Foreground()
+        self._previous: "int | None" = None     # foreground before we took it
 
         bridge.changed.connect(self.sync)
         bridge.focusWanted.connect(self._focus)
@@ -219,12 +276,40 @@ class NotchHost(QObject):
         if bool(self.win.flags() & flag) == on:
             return
         self.win.setFlag(flag, on)
-        self._exclude(self.win)        # re-applied in case the style change reset it
+        # Re-applied in case the style change reset them.
+        self._exclude(self.win)
+        self.apply_mask()
 
     def _focus(self, on: bool) -> None:
-        self._set_flag(Qt.WindowDoesNotAcceptFocus, not on)
+        """Take the keyboard for the text field, or give it back.
+
+        Taking it remembers the window that had the foreground. Giving it
+        back -- Esc, collapse, the lock -- returns the foreground to that
+        window if the notch still holds it; if that window is gone, the notch
+        lets go of the foreground instead. If the person has already clicked
+        somewhere else, nothing is moved."""
+        fg = self._fg
+        own = self._own_hwnd()
         if on:
+            current = fg.get_foreground()
+            if current and current != own:
+                self._previous = current
+            self._set_flag(Qt.WindowDoesNotAcceptFocus, False)
             self.win.requestActivate()
+            return
+        self._set_flag(Qt.WindowDoesNotAcceptFocus, True)
+        previous, self._previous = self._previous, None
+        if own is None or fg.get_foreground() != own:
+            return
+        if previous and fg.is_window(previous) and fg.set_foreground(previous):
+            return
+        fg.deactivate(own)
+
+    def _own_hwnd(self) -> "int | None":
+        try:
+            return int(self.win.winId())
+        except (RuntimeError, TypeError, ValueError):
+            return None
 
     def _on_active(self) -> None:
         if not self.win.isActive() and self.bridge.focused:
@@ -243,19 +328,29 @@ class _Feeder(QObject):
     eof = Signal()
 
 
-def run_notch(say: Callable[[dict], None]) -> int:
-    """Run the notch until stdin closes or `cmd quit`. Raises
-    `NotchUnavailable` (before reading stdin) if the window cannot load."""
+def _start_window() -> "tuple[QGuiApplication, NotchBridge, object, NotchHost]":
     app = QGuiApplication.instance() or QGuiApplication(sys.argv[:1])
     app.setQuitOnLastWindowClosed(False)
     bridge = NotchBridge()
-    engine, window, warnings = load(bridge)
+    engine, window, warnings = load(bridge, echo=True)
     if window is None:
-        raise NotchUnavailable(f"the notch window did not load ({len(warnings)} QML errors)")
-    for warning in warnings:
-        _log(f"qml: {warning}")
+        raise NotchUnavailable(
+            f"the notch window did not load ({warnings.total} QML errors)")
     host = NotchHost(app, bridge, window)
     host.start()
+    return app, bridge, engine, host
+
+
+def run_notch(say: Callable[[dict], None]) -> int:
+    """Run the notch until stdin closes or `cmd quit`. Raises
+    `NotchUnavailable` if anything fails before stdin is first read, so the
+    caller can still fall back with the pipe untouched."""
+    try:
+        app, bridge, engine, host = _start_window()
+    except NotchUnavailable:
+        raise
+    except Exception as e:
+        raise NotchUnavailable(f"the notch failed to start ({type(e).__name__})") from e
 
     def on_event(evt: dict) -> None:
         if evt["type"] == "cmd":

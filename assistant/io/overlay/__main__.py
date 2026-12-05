@@ -116,6 +116,9 @@ def _run_tk() -> int:
     }
 
     # Phases that, when followed by IDLE, should briefly show "Done" first.
+    # SPEAKING is excluded — the audio itself is the acknowledgment, no need
+    # for a redundant green check after every small-talk reply.
+    # STOPPED is excluded — the red X already announced the cancellation.
     _NON_DONE_TRANSITIONS = frozenset({"IDLE", "LISTENING", "SPEAKING", "DONE", "STOPPED"})
     _DONE_HOLD_MS = 1200
     _STOPPED_HOLD_MS = 1200
@@ -126,7 +129,7 @@ def _run_tk() -> int:
             root.after(0, root.quit)
             return
         if evt["type"] != "status":
-            return  # the pill draws status only
+            return  # the pill draws status only; the notch draws the rest
         state["phase"] = evt["phase"]
         state["detail"] = evt.get("detail", "")
         raw_step = evt.get("step")
@@ -150,8 +153,12 @@ def _run_tk() -> int:
     def _apply_state() -> None:
         phase = state["phase"]
         if phase == "IDLE":
+            # If STOPPED just flashed, the pill is already holding the X —
+            # the trailing IDLE from the handler's finally must NOT collapse
+            # it early or replace it with Done. Leave the timer running.
             if state["stopped_armed"]:
                 return
+            # If we just finished a substantive task, flash Done for ~1.2s.
             if state["prev_substantive"]:
                 state["prev_substantive"] = False
                 _cancel_hide_job()
@@ -163,6 +170,8 @@ def _run_tk() -> int:
                 pill.hide()
             return
         if phase == "STOPPED":
+            # Show the red X for ~1.2s, then hide. Mark stopped_armed so the
+            # handler's finally-IDLE doesn't pre-empt the flash or trigger Done.
             _cancel_hide_job()
             state["stopped_armed"] = True
             state["prev_substantive"] = False
@@ -175,6 +184,7 @@ def _run_tk() -> int:
                 pill.hide()
             state["hide_job"] = root.after(_STOPPED_HOLD_MS, _hide_stopped)
             return
+        # Non-IDLE, non-STOPPED update: cancel any pending hide and render.
         _cancel_hide_job()
         state["stopped_armed"] = False
         if phase not in _NON_DONE_TRANSITIONS:

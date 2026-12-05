@@ -55,6 +55,30 @@ def bridge(app):
     return b
 
 
+class FakeForeground:
+    """Stands in for the Win32 foreground calls: no real window is touched."""
+
+    def __init__(self):
+        self.current = None
+        self.alive = set()
+        self.calls = []
+
+    def get_foreground(self):
+        return self.current
+
+    def is_window(self, hwnd):
+        return hwnd in self.alive
+
+    def set_foreground(self, hwnd):
+        self.calls.append(("set", hwnd))
+        self.current = hwnd
+        return True
+
+    def deactivate(self, own):
+        self.calls.append(("deactivate", own))
+        self.current = None
+
+
 @pytest.fixture
 def notch(app):
     """A loaded notch: (bridge, window, host, warnings). Offscreen."""
@@ -63,7 +87,8 @@ def notch(app):
     b.outbound.connect(b.sent.append)
     engine, win, warnings = load(b)
     assert win is not None, warnings
-    host = NotchHost(host_mod.QGuiApplication.instance(), b, win)
+    host = NotchHost(host_mod.QGuiApplication.instance(), b, win,
+                     foreground=FakeForeground())
     b.reducedMotion = True          # no animations: geometry settles at once
     host.start()
     pump()
@@ -553,3 +578,137 @@ def test_a_window_that_will_not_load_falls_back(monkeypatch, capsys):
     monkeypatch.setattr(child, "_run_tk", lambda: 7)
     assert child._run_gui() == 7
     assert "did not load" in capsys.readouterr().err
+
+
+# ─── Review round 1 ──────────────────────────────────────────────────────────
+
+MARKUP = "<b>bold</b><img src='http://127.0.0.1:9/x.png'><a href='x'>link</a>"
+
+
+def _texts_in_scene(win):
+    """(textFormat, text) of every item with a `textFormat` property."""
+    found, stack, seen = [], [win.contentItem()], []
+    while stack:
+        item = stack.pop()
+        seen.append(item)
+        meta = item.metaObject()
+        if meta.indexOfProperty("textFormat") >= 0:
+            # The enum has no Python converter; ask QML in the item's scope.
+            from PySide6.QtQml import QQmlEngine, QQmlExpression
+            expr = QQmlExpression(QQmlEngine.contextForObject(item), item,
+                                  "textFormat === Text.PlainText ? 0 : textFormat")
+            fmt = expr.evaluate()[0]
+            assert not expr.hasError(), expr.error().toString()
+            found.append((fmt, item.property("text") or ""))
+        stack.extend(item.childItems())
+    return found
+
+
+def test_message_text_is_never_parsed_as_markup(notch):
+    b, win, host, _ = notch
+    b.apply(dict(type="status", phase="CLICKING", detail=MARKUP))
+    b.apply(dict(type="user_said", text=MARKUP))
+    b.apply(dict(type="reply", text=MARKUP, reply_id="r", final=True))
+    b.apply(dict(type="notice", kind="attention", title=MARKUP, body=MARKUP + " again"))
+    pump()
+    shown = [(fmt, text) for fmt, text in _texts_in_scene(win) if "<b>" in text]
+    b.open()
+    b.apply(dict(type="confirm", card_id="pending:q:1", prompt=MARKUP + "?", answers=["yes"]))
+    pump()
+    shown += [(fmt, text) for fmt, text in _texts_in_scene(win) if "<b>" in text]
+    assert len(shown) >= 4, "walked nothing"
+    assert all(fmt == 0 for fmt, _ in shown), \
+        "markup in a message must render literally (Text.PlainText)"
+
+
+def test_letting_go_of_the_keyboard_gives_the_foreground_back(notch):
+    b, win, host, _ = notch
+    fg = host._fg
+    own = int(win.winId())
+    for release in (b.collapse, lambda: b.apply(dict(type="lock", locked=True))):
+        b.apply(dict(type="lock", locked=False))
+        fg.calls.clear()
+        fg.current, fg.alive = 111, {111}
+        b.open()
+        b.wantFocus(True)
+        fg.current = own                        # the notch got the foreground
+        release()
+        assert fg.calls == [("set", 111)]
+
+
+def test_the_foreground_is_left_alone_if_the_person_moved_on(notch):
+    b, win, host, _ = notch
+    fg = host._fg
+    fg.current, fg.alive = 111, {111, 222}
+    b.open()
+    b.wantFocus(True)
+    fg.current = 222                            # they clicked somewhere else
+    b.collapse()
+    assert fg.calls == []
+
+
+def test_without_a_window_to_return_to_the_notch_lets_go(notch):
+    b, win, host, _ = notch
+    fg = host._fg
+    own = int(win.winId())
+    fg.current, fg.alive = 111, set()           # 111 closes meanwhile
+    b.open()
+    b.wantFocus(True)
+    fg.current = own
+    b.collapse()
+    assert fg.calls == [("deactivate", own)]
+
+
+def test_anything_failing_before_stdin_is_read_falls_back(monkeypatch):
+    said = []
+
+    def boom(*a, **k):
+        raise RuntimeError("no GPU")
+    monkeypatch.setattr(host_mod, "load", boom)
+    with pytest.raises(host_mod.NotchUnavailable):
+        host_mod.run_notch(said.append)
+    assert said == [], "nothing may be said before the window is up"
+
+
+def test_the_mask_is_reapplied_after_a_flag_change(notch):
+    b, win, host, _ = notch
+    # Already showing Stop, so locking does not change the shell's shape:
+    # only the flag change can re-apply the mask.
+    b.apply(dict(type="status", phase="CLICKING"))
+    pump()
+    shell = win.property("shellRect")
+    calls = []
+    host.apply_mask = lambda: calls.append(1)
+    b.apply(dict(type="lock", locked=True))
+    pump()
+    assert win.property("shellRect") == shell
+    assert win.flags() & Qt.WindowTransparentForInput
+    assert calls, "a style change must be followed by the mask again"
+
+
+def test_a_drag_that_never_moves_ends_and_saves_nothing(notch):
+    from PySide6.QtCore import QMetaObject
+    b, win, host, _ = notch
+    QMetaObject.invokeMethod(win, "beginDrag")
+    assert win.property("dragging")
+    pump(3400)
+    assert not win.property("dragging")
+    win.setPosition(win.x() + 40, win.y())      # a later programmatic move
+    pump(400)
+    assert not any(e["type"] == "set_position" for e in b.sent)
+
+
+def test_qml_warnings_are_bounded_and_print_only_where(capsys):
+    from PySide6.QtQml import QQmlError
+    log = host_mod.QmlWarnings(echo=True)
+    errors = []
+    for i in range(50):
+        e = QQmlError()
+        e.setUrl(QUrl.fromLocalFile("C:/x/Notch.qml"))
+        e.setLine(i)
+        e.setDescription(f"Unable to assign {MARKER}")
+        errors.append(e)
+    log.take(errors)
+    assert len(log) == host_mod.MAX_QML_WARNINGS and log.total == 50
+    err = capsys.readouterr().err
+    assert MARKER not in err and "Notch.qml:0" in err
