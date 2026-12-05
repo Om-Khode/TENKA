@@ -149,6 +149,90 @@ def test_a_raising_applier_refuses_the_save():
     assert "camera_enabled" not in settings.list_all()
 
 
+def _fail(*args, **kwargs):
+    raise OSError("disk")
+
+
+@pytest.mark.parametrize("applied,reason", [
+    (True, "changed now, but could not be stored"),
+    (False, "could not save"),
+])
+def test_a_failed_store_says_whether_anything_changed(monkeypatch, applied, reason):
+    seen = []
+    appliers = {"camera_enabled": seen.append} if applied else {}
+    monkeypatch.setattr(settings, "set", _fail)
+    result = QuickSettings(appliers=appliers).save("camera_enabled", False)
+    assert result == {"saved": False, "reason": reason, "needs_restart": False}
+    assert seen == ([False] if applied else [])
+
+
+def test_a_failed_reload_reports_stored_and_needing_a_restart(monkeypatch):
+    with monkeypatch.context() as patched:
+        patched.setattr(config, "reload_runtime_settings", _fail)
+        result = QuickSettings().save("camera_enabled", False)
+    assert result == {"saved": True, "reason": "stored, but not applied until restart",
+                      "needs_restart": True}
+    assert settings.get("camera_enabled") is False
+
+
+# ─── Studio's save path ──────────────────────────────────────────────────────
+
+@pytest.mark.asyncio
+async def test_camera_off_from_studio_takes_effect():
+    assert config.CAMERA_ENABLED is True, "control: on before the save"
+    outcome = await LiveSettingsRuntime().save({"camera_enabled": False})
+    assert (outcome.saved, outcome.restart_required) == (["camera_enabled"], [])
+    assert config.CAMERA_ENABLED is False
+
+
+@pytest.mark.asyncio
+async def test_a_studio_save_applies_only_the_live_keys_it_wrote():
+    """Rows stored by someone else, or waiting for a restart, stay put."""
+    before = (config.ACTIVITY_DEFAULT_POLICY, config.FOLLOWUP_TIMER,
+              config.STUDIO_API_PORT)
+    settings.set("activity_default_policy", "cloud")  # stored, never reloaded
+    settings.set("followup_timer", 41.0)
+    outcome = await LiveSettingsRuntime().save(
+        {"camera_enabled": False, "studio_api_port": 9999})
+    assert outcome.restart_required == ["studio_api_port"]
+    assert config.CAMERA_ENABLED is False
+    assert (config.ACTIVITY_DEFAULT_POLICY, config.FOLLOWUP_TIMER,
+            config.STUDIO_API_PORT) == before
+
+
+@pytest.mark.asyncio
+async def test_a_studio_save_reloads_once_and_only_when_something_is_live(monkeypatch):
+    calls = []
+    monkeypatch.setattr(config, "reload_runtime_settings",
+                        lambda only=None: calls.append(only))
+    await LiveSettingsRuntime().save({"studio_api_port": 9999, "nope": 1})
+    assert calls == []
+    await LiveSettingsRuntime().save({"camera_enabled": False, "tts_speed": 1.5})
+    assert calls == [{"camera_enabled", "tts_speed"}]
+
+
+@pytest.mark.asyncio
+async def test_a_studio_save_that_cannot_apply_asks_for_a_restart(monkeypatch):
+    with monkeypatch.context() as patched:
+        patched.setattr(config, "reload_runtime_settings", _fail)
+        outcome = await LiveSettingsRuntime().save({"camera_enabled": False})
+    assert outcome.saved == ["camera_enabled"]
+    assert outcome.restart_required == ["camera_enabled"]
+
+
+@pytest.mark.asyncio
+async def test_a_personality_saved_from_studio_really_switches():
+    personality.init_personality_db()
+    outcome = await LiveSettingsRuntime().save({"personality": "minimal"})
+    assert (outcome.saved, outcome.restart_required) == (["personality"], [])
+    assert get_active_personality_id() == "minimal"
+
+    refused = await LiveSettingsRuntime().save({"personality": "pirate"})
+    assert refused.saved == [] and refused.rejected["personality"].startswith("Unknown")
+    assert settings.get("personality") == "minimal"
+    assert get_active_personality_id() == "minimal"
+
+
 def test_personality_goes_through_the_existing_switch():
     personality.init_personality_db()
     switched = []

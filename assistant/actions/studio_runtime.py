@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 from typing import Any, Protocol
 
@@ -24,6 +25,8 @@ from ..io.api.runtime import (
     PreferenceRecord, ProcedureRecord, Relationship, SaveOutcome, SettingRow,
     StudioRuntime, TurnRef,
 )
+
+logger = logging.getLogger("studio_runtime")
 
 _SCOPES = ("knowledge", "preferences", "procedures")
 
@@ -333,6 +336,18 @@ def _cast_env_value(cast: type, raw: str) -> Any:
         return None
 
 
+def _apply_personality(value: Any) -> None:
+    from .. import personality
+    result = personality.switch_personality(str(value))
+    if result.startswith("Unknown"):
+        raise ValueError(result)
+
+
+# Settings whose live value is not a config constant, so reloading config would
+# not apply them. Each runs before the value is stored; ValueError refuses it.
+_APPLIERS = {"personality": _apply_personality}
+
+
 # ─── Settings ────────────────────────────────────────────────────────────
 class LiveSettingsRuntime:
     async def all(self) -> list[SettingRow]:
@@ -383,7 +398,7 @@ class LiveSettingsRuntime:
     @staticmethod
     def _save_sync(changes: dict) -> SaveOutcome:
         from .. import settings as settings_facade
-        saved, rejected, restart = [], {}, []
+        saved, rejected, restart, live = [], {}, [], []
         for key, value in changes.items():
             meta = runtime_config.REGISTRY.get(key)
             if meta is None:
@@ -413,13 +428,28 @@ class LiveSettingsRuntime:
                 rejected[key] = "value does not match the setting's type"
                 continue
             try:
+                if key in _APPLIERS:
+                    _APPLIERS[key](value)
                 settings_facade.set(key, value, source="studio")
+            except ValueError as exc:
+                rejected[key] = str(exc)
+                continue
             except Exception as exc:  # storage failure, not user error
                 rejected[key] = f"could not save: {exc}"
                 continue
             saved.append(key)
-            if meta.get("needs_restart"):
-                restart.append(key)
+            (restart if meta.get("needs_restart") else live).append(key)
+        # What is reported as live has to be live. Only these keys are applied:
+        # a remote save must not move a setting it did not write, and one that
+        # needs a restart waits for it.
+        if live:
+            from .. import config
+            try:
+                config.reload_runtime_settings(only=set(live))
+            except Exception as exc:
+                logger.warning("[settings] saved but not applied: %s",
+                               type(exc).__name__)
+                restart.extend(live)
         return SaveOutcome(saved, rejected, restart)
 
 

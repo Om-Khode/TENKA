@@ -174,6 +174,17 @@ Both kill-switches accept `false`, `0`, or `no` to disable. See `assistant/knowl
 
 ---
 
+## Notch
+
+Both are read by the notch window, which is not built yet, so changing them has no visible effect today.
+
+| Var | Layer | Default | Purpose |
+|---|---|---|---|
+| `NOTCH_POSITION` | env + runtime | `top_center` | Where the notch sits: `top_left`, `top_center` or `top_right`. |
+| `NOTCH_AUTOHIDE` | env + runtime | `false` | Hide the notch while there is nothing to show. |
+
+---
+
 ## Proactive nudges
 
 Unprompted reflection / suggestion. Off by default for new users; turn on once you trust TENKA's timing.

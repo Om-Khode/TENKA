@@ -691,8 +691,8 @@ CAMERA_ENABLED = _runtime_setting(
     description="Camera + face recognition. Off saves CPU and improves privacy.",
     # No restart: every camera path reads the flag when it is called.
     quick=_QuickSpec("Camera",
-                     "Face recognition, and looking when you ask. A picture can be "
-                     "sent to a cloud model.",
+                     "Face recognition, and looking when you ask. Pictures can be "
+                     "sent to a cloud model, and some are kept on disk.",
                      "Privacy", "toggle", order=50),
 )
 FACE_RECOGNITION_TOLERANCE = _runtime_setting(
@@ -703,11 +703,12 @@ FACE_RECOGNITION_TOLERANCE = _runtime_setting(
 # ─── Proactive Nudges ────
 PROACTIVE_ENABLED = _runtime_setting(
     "proactive_enabled", PROACTIVE_ENABLED, cast=bool,
-    description="Master switch for unprompted nudges / reflection.",
+    description="Master switch for unprompted nudges.",
     needs_restart=True,  # gates analyzer thread start
     quick=_QuickSpec("Proactive nudges",
                      "Unprompted suggestions. Recent conversations and saved facts "
-                     "can be sent to a cloud model to find them.",
+                     "can be sent to a cloud model. Off stops suggestions only; "
+                     "reminders and background reflection carry on.",
                      "Privacy", "toggle", order=70),
 )
 PROACTIVE_MODE = _runtime_setting(
@@ -973,9 +974,8 @@ STUDIO_UI_PATH: str = _runtime_setting(
 # ─── Notch ────────────────────────────────────────────────────────────
 NOTCH_POSITION: str = _runtime_setting(
     "notch_position", "top_center", cast=str,
-    description="Where the notch sits: top_left, top_center, top_right, or the "
-                "coordinates it was dragged to.",
-    quick=_QuickSpec("Position", "Where the notch sits. You can also drag it.", "Notch",
+    description="Where the notch sits: top_left, top_center or top_right.",
+    quick=_QuickSpec("Position", "Where the notch sits on screen.", "Notch",
                      "choice", choices=("top_left", "top_center", "top_right"), order=80),
 )
 
@@ -996,17 +996,21 @@ EVENT_MONITOR_DEBOUNCE_SECS: float = 1.0
 TELEMETRY_RETENTION_DAYS: int = 90
 
 
-def reload_runtime_settings() -> None:
+def reload_runtime_settings(only: "set[str] | None" = None) -> None:
     """Re-read every registered runtime setting from the DB and refresh module globals.
 
     Called:
       1. Once at startup after init_db() so persisted values override the
          defaults captured during initial import.
       2. After every /set or /reset command so in-memory callers see the change.
+
+    `only` limits which settings are applied; the rest keep their current value.
     """
     from .core.runtime_config import reload_all
 
     new_values = reload_all()
+    if only is not None:
+        new_values = {k: v for k, v in new_values.items() if k in only}
 
     global ASSISTANT_NAME, ASSISTANT_NAME_LOWER, ASSISTANT_NAME_DISPLAY
     global LISTEN_TO_EVERYONE, FOLLOWUP_TIMER, FOLLOW_UP_LISTEN_SECONDS

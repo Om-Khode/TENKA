@@ -78,17 +78,33 @@ class QuickSettings:
         if spec.control == "choice" and value not in self._choices(key, spec):
             return _refused("not one of the choices")
 
-        try:
-            applier = self._appliers.get(key)
-            if applier:
+        applier = self._appliers.get(key)
+        if applier:
+            try:
                 applier(value)
+            except Exception as exc:
+                _log_failure("applying", key, exc)
+                return _refused("could not apply")
+        try:
             settings.set(key, value, source="quick")
+        except Exception as exc:
+            _log_failure("storing", key, exc)
+            # An applier that returned has already changed what is running.
+            return _refused("changed now, but could not be stored"
+                            if applier else "could not save")
+        try:
             config.reload_runtime_settings()
         except Exception as exc:
-            logger.warning("[quick] saving %s failed: %s", key, type(exc).__name__)
-            return _refused("could not save")
+            _log_failure("reloading", key, exc)
+            return {"saved": True, "reason": "stored, but not applied until restart",
+                    "needs_restart": True}
         return {"saved": True, "reason": "",
                 "needs_restart": bool(meta.get("needs_restart"))}
+
+
+def _log_failure(step: str, key: str, exc: Exception) -> None:
+    # The type only: a message can quote the value.
+    logger.warning("[quick] %s %s failed: %s", step, key, type(exc).__name__)
 
 
 def _refused(reason: str) -> dict:
