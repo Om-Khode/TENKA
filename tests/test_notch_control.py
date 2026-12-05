@@ -95,6 +95,9 @@ class FakeAbort:
     def interrupt(self, reason="user"):
         self.interrupts.append(reason)
 
+    def has_tasks(self):
+        return False
+
 
 @pytest.fixture(autouse=True)
 def _clean_bus():
@@ -1009,3 +1012,90 @@ def test_mic_state_is_a_protocol_message():
     from assistant.io.overlay.ipc import encode, parse_event
     assert parse_event(encode({"type": "mic_state", "on": True})).ok
     assert not parse_event(encode({"type": "mic_state", "on": "yes"})).ok
+
+
+# ─── Round 2: ordering, registered tasks, flood logging ─────────────────────
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", ["stop", "child_gone"])
+async def test_a_stop_right_after_a_mic_press_cancels_it(aborts, cancel):
+    """No await between the press and the stop: the loop may run the stop's
+    discard before the press's coroutine has started."""
+    mic = FakeMic()
+    control = _mic_control(mic, asyncio.get_running_loop())
+    control.handle({"type": "mic", "on": True})
+    if cancel == "stop":
+        control.handle({"type": "stop"})
+    else:
+        control.child_gone()
+    await _settle()
+    assert not mic.recording, "the mic stayed open after a stop"
+    assert mic.session == 0, "the mic was opened at all"
+    assert mic.pipelines == 0
+
+
+@pytest.mark.asyncio
+async def test_a_mic_press_after_a_stop_still_starts(aborts):
+    mic = FakeMic()
+    control = _mic_control(mic, asyncio.get_running_loop())
+    control.handle({"type": "stop"})
+    control.handle({"type": "mic", "on": True})
+    await _settle()
+    assert mic.recording, "a stop cancelled a press that came after it"
+
+
+def test_stop_latches_for_a_registered_task_that_is_not_acting(monkeypatch):
+    """A web search registers with the controller but holds no desktop lock;
+    its loop reads the flag, so a Stop must latch it."""
+    from assistant.core.abort import AbortController
+    real = AbortController()
+    monkeypatch.setattr(notch_control, "abort", real)
+    real.register_task("web_search-1")
+    Rig().handle(type="stop")
+    assert real.is_aborted() is True and real.reason == "notch"
+    real.reset()
+    real.unregister_task("web_search-1")
+    Rig().handle(type="stop")
+    assert real.is_aborted() is False
+
+
+@pytest.mark.asyncio
+async def test_mic_off_is_never_rate_limited():
+    offs = []
+
+    async def on_mic(on):
+        if on is False:
+            offs.append(on)
+
+    control = NotchControl(queue.Queue(), asyncio.get_running_loop(), on_mic,
+                           FakeSettings(), send=lambda e: None)
+    for _ in range(50):
+        control.handle({"type": "mic", "on": False})
+    await _settle()
+    assert len(offs) == 50
+
+
+def test_a_flood_is_logged_once_per_burst(rig, caplog):
+    caplog.set_level(logging.WARNING, logger="notch_control")
+    for i in range(100):
+        rig.handle(type="chat", text=f"m{i}")
+    drops = [r for r in caplog.records if "too many" in r.getMessage()]
+    assert len(drops) == 1, len(drops)
+
+    rig.control._buckets["chat"].tokens = 1.0      # one goes through...
+    rig.handle(type="chat", text="ok")
+    for i in range(10):                            # ...then a new burst
+        rig.handle(type="chat", text=f"n{i}")
+    drops = [r for r in caplog.records if "too many" in r.getMessage()]
+    assert len(drops) == 2, len(drops)
+
+
+def test_a_backlog_flood_is_logged_once(rig, caplog, monkeypatch):
+    caplog.set_level(logging.WARNING, logger="notch_control")
+    monkeypatch.setitem(notch_control.RATE_LIMITS, "set", (1e9, 10 ** 6))
+    control = NotchControl(rig.queue, rig.loop, lambda on: None, rig.settings,
+                           send=rig.sent.append)
+    for _ in range(200):
+        control.handle({"type": "set", "key": "tts_speed", "value": 1.0})
+    behind = [r for r in caplog.records if "behind" in r.getMessage()]
+    assert len(behind) == 1, len(behind)

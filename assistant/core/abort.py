@@ -82,6 +82,11 @@ class AbortController:
             self._last_reset_ts = time.time()
         logger.debug("[abort] reset")
 
+    def has_tasks(self) -> bool:
+        """Is any task registered -- something that will read the flag?"""
+        with self._lock:
+            return bool(self._tasks)
+
     def register_task(self, task_id: str) -> None:
         with self._lock:
             self._tasks.add(task_id)
