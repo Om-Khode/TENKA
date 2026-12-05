@@ -17,6 +17,12 @@ blocks that thread: an abort request or a hand-off to the asyncio loop.
   answer is enqueued. If the question is replaced between then and the turn
   that reads it, the text answers the new question -- exactly as the same
   word typed at the console would, and still through the ownership check.
+- **A private card answers only its own question.** `card_done` on an open
+  `secret` card sends that card's `done_text` as local chat (the recovery
+  key's Done says "saved it", as the keyboard would) or, with none, closes
+  the card. `secret_input` on an open `ask_secret` card sends the typed or
+  loaded secret as local chat, where the question's `sensitive_input` masks
+  it. A card that closed, expired or was replaced takes nothing.
 - **While TENKA acts on the desktop, only `stop` goes through.** Checked on
   the reader thread and again on the loop, for chat, mic and settings alike.
   `ready` is not input -- it asks for the settings rows -- and is answered.
@@ -84,6 +90,8 @@ RATE_LIMITS: dict[str, tuple[float, int]] = {
     "set": (10.0, 20),          # a dragged slider; `set_position` shares it
     "stop": (5.0, 10),
     "ready": (1.0, 3),
+    "card_done": (1.0, 3),
+    "secret_input": (1.0, 3),
 }
 _BUCKET_OF = {"set_position": "set"}
 
@@ -303,9 +311,58 @@ class NotchControl:
                 logger.warning("[notch] malformed set_position dropped")
                 return
             self._on_loop(self._save, "notch_position", stored)
+        elif kind in ("card_done", "secret_input"):
+            self._private(kind, message)
         else:
-            # card_done, secret_input, open_settings: not handled yet.
+            # open_settings: not handled yet.
             logger.debug("[notch] %s ignored", kind)
+
+    # ─── Private cards ───────────────────────────────────────────────────────
+
+    def _private(self, kind: str, message: dict) -> None:
+        card_id = message.get("card_id")
+        if not (isinstance(card_id, str) and 0 < len(card_id) <= MAX_CARD_ID_CHARS):
+            logger.warning("[notch] malformed %s dropped", kind)
+            return
+        if kind == "card_done":
+            self._on_loop(self._card_done, card_id)
+            return
+        text = message.get("text")
+        if not isinstance(text, str) or len(text) > MAX_CHAT_CHARS:
+            logger.warning("[notch] malformed secret_input dropped")
+            return
+        text = text.strip()
+        if text:
+            self._on_loop(self._secret_input, card_id, text)
+
+    def _card_done(self, card_id: str) -> None:
+        """Done on a secret card. A card that belongs to a question answers
+        it with the card's `done_text`, as the keyboard would, and the
+        question's handler closes the card; any other card just closes."""
+        if ui_bus.is_acting():
+            logger.info("[notch] card_done dropped: TENKA is acting")
+            return
+        card = ui_bus.private_card(card_id)
+        if card is None or card["type"] != "secret":
+            logger.info("[notch] done on a card that is not open dropped")
+            return
+        if card["done_text"]:
+            self._put_chat(card["done_text"])
+        else:
+            ui_bus.close_card(card_id, "done")
+
+    def _secret_input(self, card_id: str, text: str) -> None:
+        """A secret typed or loaded into a hidden input: the answer to the
+        question that asked for it, as local chat. Masked from there on by
+        that question's `sensitive_input`."""
+        if ui_bus.is_acting():
+            logger.info("[notch] secret_input dropped: TENKA is acting")
+            return
+        card = ui_bus.private_card(card_id)
+        if card is None or card["type"] != "ask_secret":
+            logger.info("[notch] secret_input for a card that is not open dropped")
+            return
+        self._put_chat(text)
 
     # ─── Stop ────────────────────────────────────────────────────────────────
 
@@ -348,6 +405,9 @@ class NotchControl:
             if answers is None or text not in answers:
                 logger.info("[notch] answer to a card that is not open dropped")
                 return
+        self._put_chat(text)
+
+    def _put_chat(self, text: str) -> None:
         if self._queue.qsize() >= MAX_QUEUED_TURNS:
             self._note_drop("queue", "[notch] chat dropped: input queue is "
                             "full (logged once per burst)")

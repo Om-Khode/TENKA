@@ -548,6 +548,9 @@ def _studio_pair(label: str) -> str:
     # Keeping the code off line one means the one line TTS ever sees never
     # contains it, regardless of source -- structurally, not by relying on
     # a heuristic to strip it back out after the fact.
+    _show_pair_code_card(pair_code.code, f"{endpoint}/pair", reach.strip(),
+                         remaining)
+
     return ConsoleOnly(
         f"Pair code minted for {label!r} -- see below. "
         f"Expires at {expires_at.isoformat()} (~{int(remaining)}s from now).\n"
@@ -555,9 +558,38 @@ def _studio_pair(label: str) -> str:
         f"Scan at {endpoint}/pair or enter the code manually.\n"
         f"{reach}"
         f"{ascii_qr}",
-        notch=(f"Pair code minted for {label!r}. The code and QR are "
-               f"shown in the console."),
+        notch=(f"Pair code minted for {label!r}. The code and QR are on a "
+               f"private card and in the console."),
     )
+
+
+STUDIO_PAIR_CARD = "pairing:studio"
+_pair_card_timer = None
+
+
+def _show_pair_code_card(code: str, url: str, reach: str,
+                         remaining: float) -> None:
+    """The live pair code on the notch's private card, with its QR.
+
+    One card: a new code replaces the last one (the store keeps only the
+    newest), and the card closes when the code expires."""
+    global _pair_card_timer
+    import threading
+
+    from .io.ui_bus import ui_bus
+
+    if _pair_card_timer is not None:
+        _pair_card_timer.cancel()
+    note = f"Scan the code with the new device, or open {url} and enter it."
+    if reach:
+        note = f"{note} {reach}"
+    ui_bus.secret(STUDIO_PAIR_CARD, "pairing", "Pair a device", code, [],
+                  note=note, qr=f"{url}#{code}")
+    timer = threading.Timer(max(1.0, remaining), ui_bus.close_card,
+                            args=(STUDIO_PAIR_CARD, "expired"))
+    timer.daemon = True
+    timer.start()
+    _pair_card_timer = timer
 
 
 def _pairing_endpoint(main_mod) -> "tuple[str, bool]":

@@ -1,6 +1,6 @@
 // Expanded: header with tabs and collapse, then the tab's content.
-// Tabs come from the bridge: Chat now; Settings (Task 8) and the recovery
-// Key (Task 7) join it there.
+// Tabs come from the bridge: Chat, and a private tab (Key, Token, Pairing)
+// only while a private card is open; Settings (Task 8) joins them there.
 import QtQuick
 
 Column {
@@ -15,7 +15,7 @@ Column {
             spacing: 9
             Segmented {
                 anchors.verticalCenter: parent.verticalCenter
-                options: notch.tabs.map(function (t) { return {value: t, label: t.charAt(0).toUpperCase() + t.slice(1)} })
+                options: notch.tabs.map(function (t) { return {value: t, label: t === "private" ? notch.privateLabel : t.charAt(0).toUpperCase() + t.slice(1)} })
                 current: notch.tab
                 onPicked: function (value) { notch.selectTab(value) }
             }
@@ -24,4 +24,5 @@ Column {
     }
     Rectangle { width: parent.width; height: 1; color: Theme.divider }
     ChatView { visible: notch.tab === "chat"; width: parent.width }
+    PrivateView { visible: notch.tab === "private" }   // sets its own inset width
 }

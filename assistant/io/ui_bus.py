@@ -206,16 +206,43 @@ class UiBus:
         self._flush()
 
     def secret(self, card_id: str, kind: str, title: str, body: str,
-               forbidden_dirs: list[str]) -> None:
-        """A one-time secret for a private card. The only unmasked body."""
-        self._open_card({"type": "secret", "card_id": card_id, "kind": kind,
-                         "title": title, "body": body,
-                         "forbidden_dirs": list(forbidden_dirs)})
+               forbidden_dirs: list[str], *, note: str = "",
+               qr: str = "", done_text: str = "") -> None:
+        """A one-time secret for a private card. The only unmasked body.
 
-    def ask_secret(self, card_id: str, title: str) -> None:
+        `forbidden_dirs`: folders the card may not save the secret into.
+        `note`: plain guidance shown beside it. `qr`: text the card draws as
+        a QR code (itself secret). `done_text`: what pressing Done says, as
+        the keyboard would -- the answer to the question the card belongs
+        to; without one, Done only closes the card.
+        """
+        event = {"type": "secret", "card_id": card_id, "kind": kind,
+                 "title": title, "body": body,
+                 "forbidden_dirs": list(forbidden_dirs)}
+        if note:
+            event["note"] = note
+        if qr:
+            event["qr"] = qr
+        if done_text:
+            event["done_text"] = done_text
+        self._open_card(event)
+
+    def ask_secret(self, card_id: str, title: str, *, note: str = "") -> None:
         """Ask for a secret through a private input instead of the chat."""
-        self._open_card({"type": "ask_secret", "card_id": card_id,
-                         "title": title})
+        event = {"type": "ask_secret", "card_id": card_id, "title": title}
+        if note:
+            event["note"] = note
+        self._open_card(event)
+
+    def private_card(self, card_id: str) -> "dict | None":
+        """`{"type", "kind", "done_text"}` of private card `card_id` if it is
+        on screen now; `None` otherwise. Never the body."""
+        with self._lock:
+            event = self._open.get(card_id)
+            if event is None or event.get("type") not in ("secret", "ask_secret"):
+                return None
+            return {"type": event["type"], "kind": event.get("kind", ""),
+                    "done_text": event.get("done_text", "")}
 
     def confirm(self, card_id: str, prompt: str,
                 answers: "tuple[str, ...] | list[str]" = ()) -> None:

@@ -672,10 +672,15 @@ def scroll(clicks: int, x: int | None = None, y: int | None = None) -> str:
 
 
 def clipboard_read() -> str:
-    """Read the current clipboard content."""
+    """Read the current clipboard content.
+
+    Something recognisably secret (a recovery phrase, a device token the
+    person just copied from the notch) is neither logged nor handed back:
+    both get `sensitive_input`'s placeholder instead."""
     try:
         import pyperclip
-        content = pyperclip.paste()
+        from ...core.sensitive_input import masked
+        content = masked(pyperclip.paste() or "")
         logger.info(f"[AGENT] Clipboard read: \"{content[:80]}...\"")
         return content
     except Exception as e:

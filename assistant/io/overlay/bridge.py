@@ -14,8 +14,20 @@ Rules this class holds, rather than the QML that calls it:
   again; this is the notch keeping its side of the rule. The lock also
   collapses the notch and gives up the keyboard.
 - **A secret is never chat.** `secret` and `ask_secret` are held apart from
-  the messages and cards QML reads; their bodies are never exposed here.
-  Private cards are drawn by Task 7.
+  the messages and cards QML reads. A body reaches QML only through
+  `privateCard`, which only the private tab draws; the activity card and
+  the chat get a bodiless "open to see it" card in its place. The private
+  tab exists only while a private card is open.
+- **Done means kept.** For the recovery key (`_KEEP_FIRST`), Done unlocks
+  only after a save or a copy succeeded; a failed or cancelled save changes
+  nothing. Other cards can always be closed. A Done that nothing answers
+  can be pressed again after `DONE_RETRY_MS`. Saving refuses the card's
+  `forbidden_dirs` (TENKA's own folders) by name and by file identity, and
+  anything but a regular file. A copy is marked to stay out of clipboard
+  history and cloud clipboard, and is cleared from the clipboard when the
+  card is done or closes, if the clipboard still holds it.
+- **A loaded file is bounded** (`secret_file.py`) and its phrase goes out
+  as `secret_input`, never into a message or a card this side keeps.
 - **No setting names.** Settings rows and notch preferences arrive as data
   (`settings`, `prefs`); nothing here knows which keys exist.
 - **One event, shown once.** A notice and a reply carrying the same text
@@ -25,11 +37,17 @@ Rules this class holds, rather than the QML that calls it:
 """
 from __future__ import annotations
 
+import os
 import time
 from collections import OrderedDict
+from typing import Callable
 
-from PySide6.QtCore import (QAbstractListModel, QByteArray, QModelIndex,
-                            QObject, Qt, QTimer, Property, Signal, Slot)
+from PySide6.QtCore import (QAbstractListModel, QByteArray, QMimeData,
+                            QModelIndex, QObject, Qt, QTimer, QUrl, Property,
+                            Signal, Slot)
+
+from . import secret_file
+from .secret_file import FileRefused
 
 MAX_MESSAGES = 200
 DEDUPE_SECS = 30.0
@@ -37,6 +55,7 @@ FLASH_MS = 1200            # Done / Stopped are shown this long
 VOICE_HOLD_MS = 4000       # a spoken exchange stays on screen after it ends
 NOTICE_HOLD_MS = 8000      # a reminder or "done" card stays this long
 SET_DEBOUNCE_MS = 150      # a dragged slider sends at most this often
+DONE_RETRY_MS = 10000      # a Done nobody answered can be pressed again
 
 # Status phase -> (what the notch shows, its label). Unknown phases are work.
 PHASES: dict[str, tuple[str, str]] = {
@@ -57,7 +76,60 @@ PHASES: dict[str, tuple[str, str]] = {
 _UNKNOWN_PHASE = ("working", "Working")
 # Phases after which an IDLE is shown as Done first (as the old pill did).
 _SUBSTANTIVE = frozenset({"thinking", "working"})
-_STICKY_CARDS = frozenset({"confirm", "attention"})
+_STICKY_CARDS = frozenset({"confirm", "attention", "private"})
+
+# ─── Private cards ───────────────────────────────────────────────────────────
+# Secret kinds -> the tab's label. Unknown kinds are drawn plainly.
+_PRIVATE_LABELS = {"recovery_phrase": "Key", "studio_token": "Token",
+                   "pairing": "Pairing"}
+_KEEP_FIRST = frozenset({"recovery_phrase"})  # Done only after a save or copy
+_SAVABLE = frozenset({"recovery_phrase"})
+_COPYABLE = frozenset({"recovery_phrase", "studio_token"})
+PRIVATE_HINT = "Shown only here in the notch. Open it to see it."
+
+# Clipboard formats Windows reads to keep an entry out of clipboard history,
+# cloud clipboard and clipboard monitors. Qt passes the bytes through as-is.
+_WIN_MIME = 'application/x-qt-windows-mime;value="%s"'
+_CLIPBOARD_PRIVATE = {
+    "ExcludeClipboardContentFromMonitorProcessing": b"\0",
+    "CanIncludeInClipboardHistory": b"\0\0\0\0",
+    "CanUploadToCloudClipboard": b"\0\0\0\0",
+}
+
+
+def private_mime(text: str) -> QMimeData:
+    """`text` as clipboard data marked private."""
+    mime = QMimeData()
+    mime.setText(text)
+    for name, value in _CLIPBOARD_PRIVATE.items():
+        mime.setData(_WIN_MIME % name, QByteArray(value))
+    return mime
+
+
+def clear_clipboard_if_holding(text: str) -> bool:
+    """Empty the clipboard if it still holds exactly `text`; True if it did."""
+    from PySide6.QtGui import QGuiApplication
+    clipboard = QGuiApplication.clipboard()
+    if clipboard is None or not text or clipboard.text() != text:
+        return False
+    clipboard.clear()
+    return True
+
+
+def write_private_clipboard(text: str) -> bool:
+    from PySide6.QtGui import QGuiApplication
+    clipboard = QGuiApplication.clipboard()
+    if clipboard is None:
+        return False
+    clipboard.setMimeData(private_mime(text))
+    return True
+
+
+def _local_path(url: str) -> str:
+    """A dialog's file URL, or a plain path, as a local path ("" if not one)."""
+    if url.startswith("file:"):
+        return QUrl(url).toLocalFile()
+    return url
 
 
 def _same_text(a: str, b: str) -> bool:
@@ -174,6 +246,10 @@ class NotchBridge(QObject):
         self._reduced_motion = False
         self._focused = False
         self._pending_sets: dict[str, object] = {}
+        # Seam: writes `text` to the clipboard marked private; True if done.
+        self.write_clipboard: "Callable[[str], bool]" = write_private_clipboard
+        # Seam: empties the clipboard if it still holds `text`.
+        self.clear_clipboard: "Callable[[str], bool]" = clear_clipboard_if_holding
 
         self._flash_timer = self._single(FLASH_MS, self._end_flash)
         self._collapse_timer = self._single(VOICE_HOLD_MS, self._timed_collapse)
@@ -212,7 +288,8 @@ class NotchBridge(QObject):
     def _top_card(self) -> dict:
         """Questions first, then failures, then the newest notice."""
         cards = list(self._cards.values())
-        for kinds in (("confirm",), ("attention",), ("reminder", "done")):
+        for kinds in (("confirm",), ("private",), ("attention",),
+                      ("reminder", "done")):
             for card in reversed(cards):
                 if card["kind"] in kinds:
                     return dict(card)
@@ -223,6 +300,46 @@ class NotchBridge(QObject):
             if card["kind"] == "confirm":
                 return dict(card)
         return {}
+
+    def _top_private(self) -> "dict | None":
+        """The private card on show: the newest one."""
+        if not self._private:
+            return None
+        return self._private[next(reversed(self._private))]
+
+    def _private_view(self) -> dict:
+        card = self._top_private()
+        if card is None:
+            return {}
+        kind = card["kind"]
+        body = card.get("body", "")
+        secret = card["type"] == "secret"
+        keep_first = secret and kind in _KEEP_FIRST
+        return {
+            "card_id": card["card_id"], "type": card["type"], "kind": kind,
+            "title": card["title"], "note": card.get("note", ""),
+            "body": body,
+            "words": body.split() if kind == "recovery_phrase" else [],
+            "qr": list(card.get("qr_rows", [])),
+            "canSave": secret and kind in _SAVABLE,
+            "canCopy": secret and kind in _COPYABLE and bool(body),
+            "saved": card["saved"], "copied": card["copied"],
+            "canDone": secret and not card["sent"] and (
+                not keep_first or card["saved"] or card["copied"]),
+            "doneLabel": "Done" if keep_first or card.get("done_text") else "Close",
+            "sent": card["sent"], "message": card["message"],
+        }
+
+    def _tabs(self) -> list:
+        return ["chat", "private"] if self._private else ["chat"]
+
+    def _private_label(self) -> str:
+        card = self._top_private()
+        if card is None:
+            return ""
+        if card["type"] == "ask_secret":
+            return "Key"
+        return _PRIVATE_LABELS.get(card["kind"], "Private")
 
     def _shown(self) -> bool:
         """Auto-hide: nothing to show while idle."""
@@ -238,7 +355,9 @@ class NotchBridge(QObject):
     micOn = Property(bool, lambda self: self._mic_on, notify=changed)
     mode = Property(str, lambda self: self._mode, notify=changed)
     tab = Property(str, lambda self: self._tab, notify=changed)
-    tabs = Property("QVariantList", lambda self: ["chat"], notify=changed)
+    tabs = Property("QVariantList", _tabs, notify=changed)
+    privateLabel = Property(str, _private_label, notify=changed)
+    privateCard = Property("QVariantMap", _private_view, notify=changed)
     transcript = Property(str, lambda self: self._transcript, notify=changed)
     replyText = Property(str, lambda self: self._reply, notify=changed)
     voice = Property(bool, lambda self: self._voice, notify=changed)
@@ -402,23 +521,64 @@ class NotchBridge(QObject):
 
     def _on_secret(self, e: dict) -> None:
         card_id = str(e.get("card_id", ""))
-        if card_id:
-            self._private[card_id] = {"type": "secret", "card_id": card_id,
-                                      "kind": str(e.get("kind", "")),
-                                      "title": str(e.get("title", "")),
-                                      "body": str(e.get("body", "")),
-                                      "forbidden_dirs": list(e.get("forbidden_dirs") or [])}
+        if not card_id:
+            return
+        old = self._private.get(card_id)
+        qr = e.get("qr")
+        qr = qr if isinstance(qr, str) else ""
+        if old is not None and old.get("qr") == qr:
+            qr_rows = old["qr_rows"]
+        else:
+            try:
+                qr_rows = secret_file.qr_rows(qr)
+            except Exception:
+                qr_rows = []        # no QR; the text still shows
+        dirs = e.get("forbidden_dirs") or []
+        self._open_private({
+            "type": "secret", "card_id": card_id,
+            "kind": str(e.get("kind", "")),
+            "title": str(e.get("title", "")),
+            "note": str(e.get("note", "") or ""),
+            "body": str(e.get("body", "")),
+            "done_text": str(e.get("done_text", "") or ""),
+            "qr": qr, "qr_rows": qr_rows,
+            "forbidden_dirs": [d for d in dirs if isinstance(d, str)]},
+            keep=old)
 
     def _on_ask_secret(self, e: dict) -> None:
         card_id = str(e.get("card_id", ""))
         if card_id:
-            self._private[card_id] = {"type": "ask_secret", "card_id": card_id,
-                                      "title": str(e.get("title", ""))}
+            self._open_private({
+                "type": "ask_secret", "card_id": card_id, "kind": "",
+                "title": str(e.get("title", "")),
+                "note": str(e.get("note", "") or "")},
+                keep=self._private.get(card_id))
+
+    def _open_private(self, card: dict, keep: "dict | None") -> None:
+        """Hold a private card (an update keeps what was already done with
+        it) and put a bodiless "open to see it" card in the activity view."""
+        if keep is not None and keep.get("body") == card.get("body"):
+            card.update(saved=keep["saved"], copied=keep["copied"],
+                        sent=keep["sent"], message=keep["message"])
+        else:
+            # New, or a new secret under the same card: nothing done yet.
+            card.update(saved=False, copied=False, sent=False, message="")
+        self._private.pop(card["card_id"], None)
+        self._private[card["card_id"]] = card
+        self._cards[card["card_id"]] = {
+            "card_id": card["card_id"], "kind": "private",
+            "title": card["title"], "body": PRIVATE_HINT, "answers": [],
+            "sent": False}
+        self._cards.move_to_end(card["card_id"])
+        self._voice = False
+        self._open_activity(card=True)
 
     def _on_close_card(self, e: dict) -> None:
         card_id = str(e.get("card_id", ""))
         self._cards.pop(card_id, None)
-        self._private.pop(card_id, None)
+        self._forget_copy(self._private.pop(card_id, None))
+        if not self._private and self._tab == "private":
+            self._tab = "chat"
 
     def _on_lock(self, e: dict) -> None:
         self._locked = bool(e.get("locked"))
@@ -563,7 +723,7 @@ class NotchBridge(QObject):
     def dismiss(self, card_id: str) -> None:
         """Put away a notice. Local: a notice asks nothing of the main side."""
         card = self._cards.get(card_id)
-        if card is not None and card["kind"] != "confirm":
+        if card is not None and card["kind"] not in ("confirm", "private"):
             del self._cards[card_id]
             self._settle()
             self.changed.emit()
@@ -590,6 +750,139 @@ class NotchBridge(QObject):
             return
         self.dragFinished.emit(int(x), int(y))
         self._emit({"type": "set_position", "value": {"x": int(x), "y": int(y)}})
+
+    # ─── Private cards (from QML) ────────────────────────────────────────────
+    # Each takes the card's id and acts only on that card while it is open,
+    # and does nothing at all while TENKA is acting.
+
+    def _usable(self, card_id: str, kind: str = "secret") -> "dict | None":
+        if self._locked:
+            return None
+        card = self._private.get(card_id)
+        if card is None or card["type"] != kind:
+            return None
+        return card
+
+    def _forget_copy(self, card: "dict | None") -> None:
+        """A secret this card copied does not outlive it on the clipboard --
+        unless the person has copied something else since."""
+        if card is None or not card.get("copied"):
+            return
+        try:
+            self.clear_clipboard(card.get("body", ""))
+        except Exception:
+            pass
+
+    def _unstick(self, card_id: str, body: str) -> None:
+        """Done went out and nothing closed the card: let it be pressed
+        again rather than leave the card stuck."""
+        card = self._private.get(card_id)
+        if card is not None and card["sent"] and card.get("body") == body:
+            card["sent"] = False
+            card["message"] = "No answer yet. Press it again, or answer in the chat."
+            self.changed.emit()
+
+    def _say(self, card: dict, message: str) -> None:
+        card["message"] = message
+        self.changed.emit()
+
+    @Slot()
+    def openPrivate(self) -> None:  # noqa: N802 (QML name)
+        if self._locked or not self._private:
+            return
+        self._mode, self._tab = "expanded", "private"
+        self._voice = False
+        self._settle()
+        self.changed.emit()
+
+    @Slot(str, str)
+    def saveTo(self, card_id: str, url: str) -> None:  # noqa: N802 (QML name)
+        """The Save dialog picked `url`. Writes the recovery file unless the
+        place is one of TENKA's own folders (links resolved)."""
+        card = self._usable(card_id)
+        if card is None or card["kind"] not in _SAVABLE:
+            return
+        path = _local_path(str(url or ""))
+        if not path:
+            self._say(card, "Couldn't save there. Pick a folder on this computer.")
+            return
+        try:
+            refused = secret_file.inside_any(path, card["forbidden_dirs"])
+        except (OSError, RuntimeError, ValueError):
+            refused = True
+        if refused:
+            self._say(card, "That folder belongs to TENKA. Save it somewhere else.")
+            return
+        if os.path.lexists(path) and not secret_file.is_regular_file(path):
+            self._say(card, "That isn't a file TENKA can write. Pick another name.")
+            return
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(secret_file.recovery_file_text(card["body"]))
+        except (OSError, ValueError):
+            self._say(card, "Couldn't save the file there.")
+            return
+        card["saved"] = True
+        self._say(card, "Saved.")
+
+    @Slot(str)
+    def copySecret(self, card_id: str) -> None:  # noqa: N802 (QML name)
+        card = self._usable(card_id)
+        if card is None or card["kind"] not in _COPYABLE or not card["body"]:
+            return
+        try:
+            ok = bool(self.write_clipboard(card["body"]))
+        except Exception:
+            ok = False
+        if ok:
+            card["copied"] = True
+            self._say(card, "Copied. It stays out of clipboard history.")
+        else:
+            self._say(card, "Couldn't copy it.")
+
+    @Slot(str)
+    def finish(self, card_id: str) -> None:
+        """Done (or Close) on a secret card."""
+        card = self._usable(card_id)
+        if card is None or card["sent"]:
+            return
+        if card["kind"] in _KEEP_FIRST and not (card["saved"] or card["copied"]):
+            return
+        if self._emit({"type": "card_done", "card_id": card_id}):
+            card["sent"] = True
+            self._forget_copy(card)
+            body = card.get("body", "")
+            QTimer.singleShot(DONE_RETRY_MS, lambda: self._unstick(card_id, body))
+            self.changed.emit()
+
+    @Slot(str, str)
+    def submitSecret(self, card_id: str, text: str) -> None:  # noqa: N802 (QML name)
+        """The hidden input was submitted."""
+        card = self._usable(card_id, "ask_secret")
+        if card is None:
+            return
+        text = " ".join(str(text or "").split())
+        if not text:
+            return
+        if self._emit({"type": "secret_input", "card_id": card_id, "text": text}):
+            self._say(card, "Sent. TENKA's answer is in the chat.")
+
+    @Slot(str, str)
+    def loadFrom(self, card_id: str, url: str) -> None:  # noqa: N802 (QML name)
+        """The Open dialog picked a recovery file."""
+        card = self._usable(card_id, "ask_secret")
+        if card is None:
+            return
+        path = _local_path(str(url or ""))
+        try:
+            if not path:
+                raise FileRefused("Couldn't read that file.")
+            phrase = secret_file.read_recovery_file(path)
+        except FileRefused as e:
+            self._say(card, str(e))
+            return
+        if self._emit({"type": "secret_input", "card_id": card_id, "text": phrase}):
+            self._say(card, "Loaded. TENKA's answer is in the chat.")
 
     # ─── Outbound ────────────────────────────────────────────────────────────
 
