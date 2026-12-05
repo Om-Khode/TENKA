@@ -1,0 +1,618 @@
+"""The UI bus: what TENKA says, what she was told, and when she is acting.
+
+The notch (later tasks) draws only what reaches this bus, so each property is
+pinned at the producer, through the real producer code:
+
+- speech publishes what it says -- `speak` as one final reply, `speak_streaming`
+  as deltas then one final -- whether or not the speaker can play it;
+- the person at this machine is the only one whose words are shown, and a
+  Studio turn's text never appears as though typed here;
+- nothing secret is published except through `secret()`;
+- a subscriber that raises breaks nothing and leaks no body into the log;
+- `acting()` nests, unlocks after an exception, and is held around every path
+  that can drive the desktop: `execute()` dispatch, every queued turn, and
+  procedure replay -- so scheduler, event-bus and procedure turns are covered;
+- a confirmation card is raised only for a question the local principal armed,
+  closes when the question ends, and carries the sentence that asked it;
+- notices come only from their real sources.
+
+Nothing here plays audio, opens a browser, or touches the desktop: TTS is
+made unavailable, handlers are stubs, and `webbrowser.open` is replaced.
+
+Run with:  py -3.11 -m pytest tests/test_ui_bus.py -v
+"""
+import ast
+import asyncio
+import concurrent.futures
+import logging
+import os
+import pathlib
+import sys
+import time
+import types
+
+import pytest
+
+# Before `assistant.main` is imported: it opens the real debug.log for writing.
+os.environ["DEBUG_LOG"] = "false"
+
+_ROOT = pathlib.Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+if str(_ROOT / "tests") not in sys.path:
+    sys.path.insert(0, str(_ROOT / "tests"))
+
+from assistant.core import sensitive_input  # noqa: E402
+from assistant.core.principal import LOCAL_PRINCIPAL, current_principal  # noqa: E402
+from assistant.io.ui_bus import ui_bus  # noqa: E402
+from assistant.pending import PendingState  # noqa: E402
+
+# The 6a.5 harness: one real turn through main.py with only the edges stubbed.
+from test_6a5_predispatch_gate import turn, _local_grants, _remote_grants  # noqa: E402,F401
+
+
+# ─── Fixtures ────────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def events():
+    """Every event published during the test, in order. Bus state reset."""
+    got: list[dict] = []
+    ui_bus._open.clear()
+    ui_bus._awaiting.clear()
+    assert ui_bus._acting == 0, "a previous test leaked the acting lock"
+    ui_bus.subscribe(got.append)
+    yield got
+    ui_bus.unsubscribe(got.append)
+    ui_bus._open.clear()
+    ui_bus._awaiting.clear()
+
+
+@pytest.fixture
+def principal():
+    """Set the turn's principal for the duration of a block."""
+    tokens = []
+
+    def _set(value):
+        tokens.append(current_principal.set(value))
+    yield _set
+    for t in reversed(tokens):
+        try:
+            current_principal.reset(t)
+        except ValueError:
+            # Set inside an async test's own context, which ended with it.
+            pass
+
+
+@pytest.fixture
+def mute(monkeypatch):
+    """TTS unavailable: no pipeline, and initialising it fails."""
+    from assistant.io.audio import streaming, tts
+    monkeypatch.setattr(tts, "_pipeline", None)
+    monkeypatch.setattr(tts, "init_tts", lambda: False)
+    monkeypatch.setattr(streaming, "_pipeline", None)
+    monkeypatch.setattr(streaming, "init_tts", lambda: False)
+
+
+def _of(events, kind):
+    return [e for e in events if e["type"] == kind]
+
+
+# ─── Speech reaches the bus ─────────────────────────────────────────────────
+
+@pytest.mark.asyncio
+async def test_speak_publishes_its_text_even_when_tts_is_unavailable(events, mute):
+    from assistant.io.audio import tts
+
+    played = await tts.speak("The kettle is on.")
+
+    assert played is False, "control: TTS really was unavailable"
+    replies = _of(events, "reply")
+    assert [r["text"] for r in replies] == ["The kettle is on."]
+    assert replies[0]["final"] is True and replies[0]["reply_id"]
+
+
+@pytest.mark.asyncio
+async def test_speak_streaming_publishes_deltas_then_one_final(events, mute):
+    from assistant.io.audio.streaming import speak_streaming
+
+    async def _tokens():
+        for t in ("The first sentence is right here. ",
+                  "And a second one follows it closely. ", "Done now."):
+            yield t
+
+    await asyncio.wait_for(speak_streaming(_tokens()), timeout=10)
+
+    replies = _of(events, "reply")
+    deltas = [r for r in replies if not r["final"]]
+    finals = [r for r in replies if r["final"]]
+    assert deltas, "no deltas were published"
+    assert len(finals) == 1, f"expected one final, got {finals}"
+    assert replies[-1]["final"], "the final must come after every delta"
+    assert len({r["reply_id"] for r in replies}) == 1, "one reply, one id"
+    for part in ("first sentence", "second one", "Done now."):
+        assert part in finals[0]["text"]
+    assert "".join(d["text"] for d in deltas).replace(" ", "") == \
+        finals[0]["text"].replace(" ", "")
+
+
+@pytest.mark.asyncio
+async def test_speech_during_a_device_turn_is_not_published(events, mute, principal):
+    from assistant.io.audio import tts
+    principal("device:phone")
+    await tts.speak("Answer for the phone.")
+    assert _of(events, "reply") == []
+
+
+@pytest.mark.asyncio
+async def test_proactive_speech_outside_any_turn_is_published(events, mute, principal):
+    """The control for the test above: no principal is TENKA's own speech."""
+    from assistant.io.audio import tts
+    principal(None)
+    await tts.speak("Time for a break.")
+    assert [r["text"] for r in _of(events, "reply")] == ["Time for a break."]
+
+
+def test_tts_failure_raises_one_attention_notice(events, monkeypatch):
+    from assistant.io.audio import tts
+    monkeypatch.setattr(tts, "_pipeline", None)
+    monkeypatch.setattr(tts, "_mute_noticed", False)
+    monkeypatch.setitem(sys.modules, "kokoro", None)  # import fails, nothing loads
+
+    assert tts.init_tts() is False
+    assert tts.init_tts() is False
+
+    notices = _of(events, "notice")
+    assert len(notices) == 1 and notices[0]["kind"] == "attention"
+
+
+# ─── Who is shown ────────────────────────────────────────────────────────────
+
+@pytest.mark.asyncio
+async def test_a_local_turn_shows_what_was_typed(turn, events, monkeypatch):
+    monkeypatch.setattr("assistant.main.detect_intent", _never_detect)
+    await turn("/help", _local_grants(), source="chat")
+    assert [e["text"] for e in _of(events, "user_said")] == ["/help"]
+
+
+@pytest.mark.asyncio
+async def test_a_studio_turn_is_not_shown_as_if_typed_here(turn, events, monkeypatch):
+    monkeypatch.setattr("assistant.main.detect_intent", _never_detect)
+    await turn("/help", _remote_grants(), source="studio",
+               principal="device:phone")
+    assert _of(events, "user_said") == []
+    assert _of(events, "reply") == []
+
+
+def test_user_said_refuses_a_device_principal_itself(events, principal):
+    """Depth behind main.py's source check: the bus asks too."""
+    principal("device:phone")
+    ui_bus.user_said("hello")
+    principal(None)
+    ui_bus.user_said("hello")
+    assert _of(events, "user_said") == []
+    principal(LOCAL_PRINCIPAL)
+    ui_bus.user_said("hello")
+    assert [e["text"] for e in _of(events, "user_said")] == ["hello"]
+
+
+async def _never_detect(*a, **k):
+    raise AssertionError("a slash command must not reach intent detection")
+
+
+@pytest.mark.asyncio
+async def test_slash_output_is_published_once_in_full(turn, events, monkeypatch, capsys):
+    monkeypatch.setattr("assistant.main.detect_intent", _never_detect)
+    from assistant import slash_commands
+    monkeypatch.setattr(slash_commands, "handle",
+                        lambda t: "line one\nline two\nline three")
+
+    await turn("/whatever", _local_grants(), source="chat")
+
+    replies = _of(events, "reply")
+    assert len(replies) == 1, f"published {len(replies)} times"
+    assert replies[0]["text"] == "line one\nline two\nline three"
+    assert "line two" in capsys.readouterr().out, "the console still prints it"
+
+
+# ─── Secrets ─────────────────────────────────────────────────────────────────
+
+def test_user_said_masks_text_a_detector_recognises(events, principal, monkeypatch):
+    monkeypatch.setattr(sensitive_input, "_detectors",
+                        [lambda t: "hunter2" in t])
+    principal(LOCAL_PRINCIPAL)
+    ui_bus.user_said("my password is hunter2")
+    assert [e["text"] for e in _of(events, "user_said")] == [
+        sensitive_input.PLACEHOLDER]
+
+
+def test_user_said_masks_the_answer_to_an_armed_secret_question(events, principal):
+    principal(LOCAL_PRINCIPAL)
+    asked = PendingState("t_secret_question", timeout=30.0, sensitive_input=True)
+    asked.set({"k": 1})
+    try:
+        ui_bus.user_said("plain words")
+    finally:
+        asked.clear()
+    assert [e["text"] for e in _of(events, "user_said")] == [
+        sensitive_input.PLACEHOLDER]
+
+
+def test_reply_masks_secret_text_but_secret_cards_carry_it(events, principal,
+                                                            monkeypatch):
+    monkeypatch.setattr(sensitive_input, "_detectors",
+                        [lambda t: "hunter2" in t])
+    principal(None)
+    ui_bus.reply("it is hunter2", "r1")
+    ui_bus.secret("c1", "recovery_phrase", "Save this", "hunter2", ["/x"])
+    assert _of(events, "reply")[0]["text"] == sensitive_input.PLACEHOLDER
+    assert _of(events, "secret")[0]["body"] == "hunter2"
+
+
+# ─── A bad subscriber ───────────────────────────────────────────────────────
+
+def test_a_subscriber_that_raises_breaks_nothing_and_logs_no_body(
+        events, principal, caplog):
+    def _bad(event):
+        raise RuntimeError(f"boom {event}")
+    after: list = []
+    ui_bus.subscribe(_bad)
+    ui_bus.subscribe(after.append)
+    try:
+        principal(None)
+        with caplog.at_level(logging.WARNING):
+            ui_bus.reply("BODY-TEXT-42", "r1")
+            with ui_bus.acting():
+                pass
+    finally:
+        ui_bus.unsubscribe(_bad)
+        ui_bus.unsubscribe(after.append)
+    assert [e["type"] for e in after] == ["reply", "lock", "lock"]
+    assert "RuntimeError" in caplog.text, "control: the failure was logged"
+    assert "BODY-TEXT-42" not in caplog.text
+    assert ui_bus.is_acting() is False
+
+
+# ─── acting() ────────────────────────────────────────────────────────────────
+
+def test_acting_nests_and_emits_only_on_the_edges(events):
+    with ui_bus.acting():
+        assert ui_bus.is_acting()
+        with ui_bus.acting():
+            assert ui_bus.is_acting()
+        assert ui_bus.is_acting(), "the inner exit must not unlock the outer"
+    assert not ui_bus.is_acting()
+    assert _of(events, "lock") == [{"type": "lock", "locked": True},
+                                   {"type": "lock", "locked": False}]
+
+
+def test_acting_unlocks_after_an_exception(events):
+    with pytest.raises(ValueError):
+        with ui_bus.acting():
+            with ui_bus.acting():
+                raise ValueError("x")
+    assert not ui_bus.is_acting()
+    assert _of(events, "lock")[-1] == {"type": "lock", "locked": False}
+
+
+def _recording_handler(seen):
+    async def _handler(params, llm_response, bridge):
+        seen.append(ui_bus.is_acting())
+        return "ok"
+    return _handler
+
+
+@pytest.fixture
+def stub_dispatch(monkeypatch):
+    """`execute()` resolves this stub for any intent; no preferences DB."""
+    import assistant.actions as act
+    seen: list = []
+    monkeypatch.setattr(act.tool_registry, "get",
+                        lambda intent: _recording_handler(seen))
+    monkeypatch.setattr(act, "_apply_preference_defaults", lambda i, p: p)
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_execute_holds_acting_around_dispatch(events, stub_dispatch):
+    import assistant.actions as act
+    token = act.current_grants.set(act.LOCAL_GRANTS)
+    try:
+        assert await act.execute("get_time", {}) == "ok"
+    finally:
+        act.current_grants.reset(token)
+    assert stub_dispatch == [True]
+    assert not ui_bus.is_acting()
+
+
+@pytest.mark.asyncio
+async def test_a_refused_intent_takes_no_lock(events, stub_dispatch):
+    import assistant.actions as act
+    token = act.current_grants.set(frozenset())
+    try:
+        await act.execute("get_time", {})
+    finally:
+        act.current_grants.reset(token)
+    assert stub_dispatch == [], "control: the gate refused before dispatch"
+    assert _of(events, "lock") == []
+
+
+@pytest.mark.asyncio
+async def test_every_queued_turn_holds_acting(events, monkeypatch):
+    from assistant import main as main_mod
+    seen = []
+
+    async def _pipeline(*a, **k):
+        seen.append(ui_bus.is_acting())
+        raise RuntimeError("the turn failed")
+    monkeypatch.setattr(main_mod, "_turn_pipeline", _pipeline)
+
+    with pytest.raises(RuntimeError):
+        await main_mod.process_text_from_queue(
+            "studio", "x", None, grants=frozenset(), principal="device:p")
+    assert seen == [True]
+    assert not ui_bus.is_acting(), "a failed turn must release the lock"
+
+
+@pytest.mark.asyncio
+async def test_procedure_replay_holds_acting_for_every_caller(events, monkeypatch):
+    from assistant import procedure_executor as pe
+    seen = []
+
+    async def _steps(proc, text):
+        seen.append(ui_bus.is_acting())
+        return types.SimpleNamespace(text="done")
+    monkeypatch.setattr(pe, "_run_procedure_steps", _steps)
+    assert await pe.run_procedure({"name": "p"}, "go") == "done"
+    assert seen == [True]
+
+
+@pytest.mark.asyncio
+async def test_scheduled_turns_hold_acting(events, monkeypatch, stub_dispatch):
+    """Both scheduler entry points, through their real code."""
+    from assistant import procedure_executor as pe
+    from assistant import procedures, scheduler
+    seen = []
+
+    async def _steps(proc, text):
+        seen.append(ui_bus.is_acting())
+        return types.SimpleNamespace(text="done")
+    monkeypatch.setattr(pe, "_run_procedure_steps", _steps)
+    monkeypatch.setattr(procedures, "find_by_name_or_trigger",
+                        lambda *a, **k: {"name": "p"})
+
+    await scheduler._async_run_handler({"task_type": "web_search", "task_goal": "q"})
+    await scheduler._async_run_handler({"task_type": "procedure", "task_goal": "p"})
+    assert stub_dispatch == [True], "the scheduled search dispatched unlocked"
+    assert seen == [True], "the scheduled procedure ran unlocked"
+
+
+@pytest.mark.asyncio
+async def test_a_fired_monitor_holds_acting(events, stub_dispatch):
+    from assistant.brain.turn import run_local_intent
+    await run_local_intent(intent="code_executor", params={"goal": "g"},
+                           label="test")
+    assert stub_dispatch == [True]
+
+
+# ─── Confirmation cards ─────────────────────────────────────────────────────
+
+def test_a_voice_armed_question_raises_a_confirm_card(events, principal):
+    principal(LOCAL_PRINCIPAL)
+    q = PendingState("t_voice_q", timeout=30.0)
+    q.set({"op": "delete"})
+    assert _of(events, "confirm") == [], "no card before the question is asked"
+    ui_bus.reply("Delete the file?", "r1")
+    q.clear()
+
+    assert _of(events, "confirm") == [{"type": "confirm",
+                                       "card_id": "pending:t_voice_q",
+                                       "prompt": "Delete the file?"}]
+    assert _of(events, "close_card") == [{"type": "close_card",
+                                          "card_id": "pending:t_voice_q",
+                                          "reason": "closed"}]
+
+
+def test_a_device_armed_question_raises_no_card(events, principal):
+    principal("device:phone")
+    q = PendingState("t_device_q", timeout=30.0)
+    q.set({"op": "delete"})
+    principal(None)  # a reply that *is* published, so silence means something
+    ui_bus.reply("Something else entirely.", "r1")
+    q.clear()
+    assert _of(events, "reply"), "control: the reply was published"
+    assert _of(events, "confirm") == []
+
+
+def test_a_secret_question_raises_no_confirm_card(events, principal):
+    principal(LOCAL_PRINCIPAL)
+    q = PendingState("t_secret_q", timeout=30.0, sensitive_input=True)
+    q.set({"k": 1})
+    ui_bus.reply("Say your phrase.", "r1")
+    q.clear()
+    assert _of(events, "confirm") == []
+
+
+def test_an_expired_question_closes_its_card(events, principal):
+    principal(LOCAL_PRINCIPAL)
+    q = PendingState("t_expiring_q", timeout=0.01)
+    q.set({"k": 1})
+    ui_bus.reply("Shall I?", "r1")
+    time.sleep(0.03)
+    assert q.payload is None
+    assert _of(events, "close_card") == [{"type": "close_card",
+                                          "card_id": "pending:t_expiring_q",
+                                          "reason": "expired"}]
+
+
+def test_rearming_an_open_question_does_not_capture_a_later_reply(events, principal):
+    principal(LOCAL_PRINCIPAL)
+    q = PendingState("t_rearm_q", timeout=30.0)
+    q.set([1])
+    ui_bus.reply("Read it?", "r1")
+    q.set([1, 2])  # the trim-the-payload shape
+    ui_bus.reply("Unrelated news.", "r2")
+    q.clear()
+    assert [c["prompt"] for c in _of(events, "confirm")] == ["Read it?"]
+
+
+def test_a_device_overwriting_a_local_question_closes_its_card(events, principal):
+    principal(LOCAL_PRINCIPAL)
+    q = PendingState("t_overwrite_q", timeout=30.0)
+    q.set({"k": 1})
+    ui_bus.reply("Shall I?", "r1")
+    q.set({"k": 2}, principal="device:phone")
+    assert _of(events, "close_card")[-1]["card_id"] == "pending:t_overwrite_q"
+    q.clear()
+
+
+@pytest.mark.asyncio
+async def test_an_announced_message_raises_its_card_with_the_announcement(
+        events, mute, monkeypatch):
+    """The real source outside a turn: the notification flusher."""
+    from assistant import config, main as main_mod, recording
+    import assistant.actions as act
+    monkeypatch.setattr(config, "MESSAGING_NOTIFY_DEBOUNCE", 1.0, raising=False)
+    monkeypatch.setattr(recording, "is_active", lambda: False)
+    # A batch whose debounce window has already passed.
+    monkeypatch.setattr(main_mod, "_notification_debounce_buffer", {
+        ("chatapp", "s1"): {"sender_name": "Sam", "messages": [{"text": "hi"}],
+                            "first_seen": time.time() - 5, "chat_type": "private",
+                            "service": "chatapp"}})
+    monkeypatch.setattr(main_mod.messaging_bridge, "drain_notifications",
+                        lambda: [])
+    act.pending_incoming_messages.clear()
+    try:
+        await main_mod._drain_and_announce_notifications(None)
+    finally:
+        act.pending_incoming_messages.clear()
+
+    confirms = _of(events, "confirm")
+    assert len(confirms) == 1, f"events: {events}"
+    assert "Sam" in confirms[0]["prompt"]
+    assert confirms[0]["card_id"] == "pending:incoming_messages"
+
+
+def test_replay_returns_the_lock_and_every_open_card(events, principal):
+    principal(LOCAL_PRINCIPAL)
+    ui_bus.ask_secret("a1", "Phrase")
+    ui_bus.confirm("c1", "Sure?")
+    ui_bus.close_card("c1", "closed")
+    with ui_bus.acting():
+        got = ui_bus.replay()
+    assert got == [{"type": "lock", "locked": True},
+                   {"type": "ask_secret", "card_id": "a1", "title": "Phrase"}]
+    ui_bus.close_card("a1", "closed")
+
+
+def test_closing_an_unknown_card_publishes_nothing(events):
+    ui_bus.close_card("never-opened", "closed")
+    assert events == []
+
+
+# ─── Links ───────────────────────────────────────────────────────────────────
+
+def test_a_setup_page_puts_its_link_in_the_chat_without_becoming_a_prompt(
+        events, principal, monkeypatch):
+    import webbrowser
+    from assistant.actions.pending_handlers import open_setup_page
+    opened = []
+    monkeypatch.setattr(webbrowser, "open", lambda url: opened.append(url))
+    principal(LOCAL_PRINCIPAL)
+    q = PendingState("t_link_q", timeout=30.0)
+    q.set({"k": 1})
+    open_setup_page("https://example.invalid/setup")
+    ui_bus.reply("Paste the code here.", "r2")
+    q.clear()
+    assert opened == ["https://example.invalid/setup"]
+    assert "https://example.invalid/setup" in _of(events, "reply")[0]["text"]
+    assert [c["prompt"] for c in _of(events, "confirm")] == ["Paste the code here."]
+
+
+# ─── Notices, from their real sources ───────────────────────────────────────
+
+def test_a_fired_reminder_raises_a_reminder_notice(events, monkeypatch):
+    from assistant import proactive, reminders
+    waits = iter([False, True])
+    monkeypatch.setattr(reminders._stop_event, "wait",
+                        lambda timeout=None: next(waits))
+    monkeypatch.setattr(reminders, "list_pending", lambda: [
+        {"id": 7, "remind_at": "2000-01-01T00:00:00", "message": "stretch"}])
+    monkeypatch.setattr(reminders, "_mark_fired", lambda rid: None)
+    put = []
+    monkeypatch.setattr(proactive._proactive_queue, "put", put.append)
+
+    reminders._poll_loop()
+
+    assert put, "control: the reminder fired"
+    assert _of(events, "notice") == [{"type": "notice", "kind": "reminder",
+                                      "title": "Reminder", "body": "stretch"}]
+
+
+@pytest.mark.parametrize("ran, kind", [(True, "done"), (False, "attention")])
+def test_a_scheduled_task_raises_done_or_attention(events, monkeypatch, ran, kind):
+    from assistant import scheduler
+    monkeypatch.setattr(scheduler, "_run_handler", lambda t: (ran, "result text"))
+    monkeypatch.setattr(scheduler, "_evaluate_condition", lambda t, r: (True, r))
+    monkeypatch.setattr(scheduler, "_should_notify_sync", lambda t, r: (True, r))
+    monkeypatch.setattr(scheduler, "_push_notification", lambda n, s: None)
+    monkeypatch.setattr(scheduler, "_compute_next_fire", lambda c, n: "next")
+
+    class _Repo:
+        def update_after_fire(self, *a):
+            pass
+    monkeypatch.setattr(scheduler, "_repo", _Repo(), raising=False)
+
+    scheduler._fire_task({"id": 1, "name": "nightly", "cron_expr": "* * * * *",
+                          "notify_mode": "always"}, None)
+    notices = _of(events, "notice")
+    assert [n["kind"] for n in notices] == [kind]
+    assert "nightly" in notices[0]["title"]
+
+
+def test_a_monitor_raises_notices_when_it_fires_and_finishes(events, monkeypatch):
+    from assistant import proactive
+    from assistant.automation.event_bus import EventBus
+    bus = EventBus()
+    monkeypatch.setattr(bus, "_record_fire_async", lambda mid: None)
+    monkeypatch.setattr(proactive._proactive_queue, "put", lambda item: None)
+
+    bus._fire_action({"id": 1, "name": "battery", "action_type": "tts_notify",
+                      "action_payload": "battery low"}, {})
+
+    # What `run_coroutine_threadsafe` hands the callback.
+    ok = concurrent.futures.Future()
+    ok.set_result("cleaned up")
+    bad = concurrent.futures.Future()
+    bad.set_exception(RuntimeError("x"))
+    bus._on_action_complete(ok)
+    bus._on_action_complete(bad)
+
+    assert [n["kind"] for n in _of(events, "notice")] == [
+        "attention", "done", "attention"]
+
+
+def test_notices_are_raised_only_at_their_real_sources():
+    """The enumeration. A notice is a card on the person's screen; one raised
+    from anywhere not listed here is a card nobody decided should exist."""
+    expected = {
+        ("assistant/reminders.py", "reminder"),
+        ("assistant/scheduler.py", None),          # kind chosen by `ran`
+        ("assistant/automation/event_bus.py", None),
+        ("assistant/main.py", "done"),             # background file search
+        ("assistant/io/audio/tts.py", "attention"),  # no voice
+    }
+    found = set()
+    for path in (_ROOT / "assistant").rglob("*.py"):
+        rel = path.relative_to(_ROOT).as_posix()
+        if rel == "assistant/io/ui_bus.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8-sig"))
+        for n in ast.walk(tree):
+            if (isinstance(n, ast.Call)
+                    and getattr(n.func, "attr", None) == "notice"
+                    and "ui_bus" in ast.unparse(n.func)):
+                first = n.args[0] if n.args else None
+                kind = first.value if isinstance(first, ast.Constant) else None
+                found.add((rel, kind))
+    assert found, "walked nothing"
+    assert found == expected, f"notice sources changed: {sorted(found ^ expected)}"

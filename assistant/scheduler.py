@@ -103,6 +103,9 @@ def _fire_task(task: dict, now: datetime) -> None:
 
     if notify:
         _push_notification(task["name"], summary)
+        # A card as well as the spoken line: "done" for a task that ran, and
+        # "attention" for one that did not -- that one needs the person.
+        _notice(task["name"], summary, "done" if ran else "attention")
 
     next_fire = _compute_next_fire(task["cron_expr"], now)
     # The failure text is hashed too, deliberately: under `on_change` a task
@@ -292,6 +295,16 @@ def _push_notification(name: str, summary: str) -> None:
         msg = msg[:297] + "..."
     proactive._proactive_queue.put(msg)
     logger.info(f"[scheduler] Notified: {msg}")
+
+
+def _notice(name: str, summary: str, kind: str) -> None:
+    try:
+        from assistant.io.ui_bus import ui_bus
+        title = (f"Scheduled task finished: {name}" if kind == "done"
+                 else f"Scheduled task did not run: {name}")
+        ui_bus.notice(kind, title, summary)
+    except Exception as e:
+        logger.warning(f"[scheduler] notice not published: {type(e).__name__}")
 
 
 # ─── Utilities ───────────────────────────────────────────────────

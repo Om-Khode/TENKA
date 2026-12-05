@@ -19,6 +19,24 @@ async def _llm_text(prompt, **kwargs):
     return result.text
 
 
+def open_setup_page(url: str) -> None:
+    """Open a setup page in the browser and put its address in the notch.
+
+    The spoken reply says a page was opened but never reads the address out
+    (no URLs in speech), so a person who closed the tab, or whose browser
+    opened somewhere they cannot see, had only the console to find it in.
+    """
+    import webbrowser
+    webbrowser.open(url)
+    try:
+        import uuid
+        from ..io.ui_bus import ui_bus
+        ui_bus.reply(f"Opened in your browser: {url}", uuid.uuid4().hex,
+                     asks=False)
+    except Exception as e:
+        logger.warning(f"[ACTIONS] setup link not published: {type(e).__name__}")
+
+
 async def handle_pending_device_auth(text: str, bridge=None) -> str | None:
     """
     Handle pending device auth (QR code pairing) for messaging services.
@@ -157,8 +175,7 @@ async def handle_pending_oauth_setup(text: str, bridge=None) -> str | None:
             setup_url = oauth_helper.get_setup_url(service, auth_url, scopes, redirect_uri,
                                                     extra_params=extra_params)
             if setup_url:
-                import webbrowser
-                webbrowser.open(setup_url)
+                open_setup_page(setup_url)
                 _act.pending_oauth_setup.payload["step"] = "auth_code"
                 return (
                     f"Your {service.title()} app credentials are already saved. "
@@ -177,8 +194,7 @@ async def handle_pending_oauth_setup(text: str, bridge=None) -> str | None:
             from ..service_registry import DEVELOPER_URLS
             dev_url = DEVELOPER_URLS.get(service, "")
             if dev_url:
-                import webbrowser
-                webbrowser.open(dev_url)
+                open_setup_page(dev_url)
             _act.pending_oauth_setup.payload["step"] = "client_id"
             return (
                 f"I've opened the {service.title()} developer dashboard. "
@@ -214,8 +230,7 @@ async def handle_pending_oauth_setup(text: str, bridge=None) -> str | None:
         setup_url = oauth_helper.get_setup_url(service, auth_url, scopes, redirect_uri,
                                                 extra_params=extra_params)
         if setup_url:
-            import webbrowser
-            webbrowser.open(setup_url)
+            open_setup_page(setup_url)
             _act.pending_oauth_setup.payload["step"] = "auth_code"
             return (
                 "I've opened the authorization page in your browser. "

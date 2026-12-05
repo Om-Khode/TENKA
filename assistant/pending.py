@@ -32,7 +32,8 @@ import time
 from typing import Generic, Optional, TypeVar
 
 from .core import sensitive_input as _sensitive_input
-from .core.principal import current_principal
+from .core.principal import LOCAL_PRINCIPAL, current_principal
+from .io.ui_bus import ui_bus as _ui_bus
 
 logger = logging.getLogger(__name__)
 
@@ -120,6 +121,25 @@ class PendingState(Generic[T]):
                            if isinstance(principal, _AmbientPrincipal)
                            else principal)
         self._foreign_attempts = 0
+        self._announce()
+
+    # ─── The notch's confirmation card ───────────────────────────────────
+    # Announced here, where every arm and every end passes, rather than at
+    # the ~18 arming sites. Only a question the person at this machine owns
+    # gets a card: a device's question is the device's to answer, and a
+    # secret's answer is never typed into a card -- it gets `ask_secret`.
+
+    @property
+    def card_id(self) -> str:
+        return f"pending:{self.name}"
+
+    def _announce(self) -> None:
+        if self.sensitive_input:
+            return
+        if self._principal == LOCAL_PRINCIPAL:
+            _ui_bus.arm_confirm(self.card_id)
+        else:
+            _ui_bus.close_card(self.card_id, "replaced")
 
     def touch(self) -> None:
         """Reset the timeout without changing the payload (for re-prompts).
@@ -133,10 +153,14 @@ class PendingState(Generic[T]):
 
     def clear(self) -> None:
         """End the pending state."""
+        self._end("closed")
+
+    def _end(self, reason: str) -> None:
         self._payload = None
         self._ts = 0.0
         self._principal = None
         self._foreign_attempts = 0
+        _ui_bus.close_card(self.card_id, reason)
 
     def note_foreign_attempt(self) -> None:
         """Somebody who does not own this state just tried to answer it.
@@ -182,7 +206,7 @@ class PendingState(Generic[T]):
         if self._payload is None:
             return None
         if time.time() - self._ts > self.timeout:
-            self.clear()
+            self._end("expired")
             return None
         return self._payload
 

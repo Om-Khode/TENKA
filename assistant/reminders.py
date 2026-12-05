@@ -217,6 +217,15 @@ def stop() -> None:
     logger.info("[REMINDERS] Poller stopped")
 
 
+def _notice_reminder(message: str) -> None:
+    """A reminder card in the notch, raised where the reminder fires."""
+    try:
+        from .io.ui_bus import ui_bus
+        ui_bus.notice("reminder", "Reminder", message)
+    except Exception as e:
+        logger.warning(f"[REMINDERS] notice not published: {type(e).__name__}")
+
+
 def _poll_loop() -> None:
     """Check for due reminders every 10 seconds. Zero LLM, zero I/O cost."""
     from . import proactive
@@ -231,6 +240,7 @@ def _poll_loop() -> None:
                 if now >= remind_at:
                     msg = f"⏰ Reminder: {reminder['message']}"
                     proactive._proactive_queue.put(msg)
+                    _notice_reminder(reminder["message"])
                     _mark_fired(reminder["id"])
                     logger.info(f"[REMINDERS] Fired: '{reminder['message']}'")
 

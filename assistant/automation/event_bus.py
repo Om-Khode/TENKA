@@ -21,6 +21,15 @@ from .event_sources.base import normalize_process_name
 logger = logging.getLogger("event_bus")
 
 
+def _notice(kind: str, title: str, body: str) -> None:
+    """A card in the notch, raised where the monitor fires or finishes."""
+    try:
+        from ..io.ui_bus import ui_bus
+        ui_bus.notice(kind, title, body)
+    except Exception as e:
+        logger.warning("[event-monitor] notice not published: %s", type(e).__name__)
+
+
 # ─── Condition Evaluation ────────────────────────────────────────────────────
 
 def compile_condition(expr: str) -> Any | None:
@@ -369,6 +378,9 @@ class EventBus:
         if action_type == "tts_notify":
             from assistant import proactive
             proactive._proactive_queue.put((payload, "neutral"))
+            _name = monitor.get("name") or ""
+            _notice("attention", f"Monitor: {_name}" if _name else "Monitor",
+                    payload)
             logger.info("[event-monitor] TTS notify: %s", payload[:80])
         elif action_type == "code_executor":
             if self._main_loop is not None:
@@ -431,8 +443,11 @@ class EventBus:
         try:
             result = future.result(timeout=0)
             logger.info("[event-monitor] Action completed: %s", str(result)[:120])
+            _notice("done", "Monitor action finished", str(result))
         except Exception as e:
             logger.warning("[event-monitor] Action failed: %s", e)
+            _notice("attention", "Monitor action failed",
+                    f"It stopped with {type(e).__name__}.")
 
     def _record_fire_async(self, monitor_id: int) -> None:
         try:

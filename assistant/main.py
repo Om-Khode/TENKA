@@ -64,6 +64,7 @@ from .core import sensitive_input
 from .io.backup import phrase_shape as _phrase_shape  # noqa: F401 -- registers the detector
 from .io.esc_monitor import esc_monitor
 from .io.status_broadcaster import status, StatusPhase
+from .io.ui_bus import ui_bus
 from .overlay_manager import overlay_manager
 from .io.audio.streaming import stop_streaming
 
@@ -778,10 +779,11 @@ async def _drain_and_announce_notifications(bridge: UnityBridge):
 
         logger.info(f"[NOTIFY] {announcement}")
 
-        # Speak the announcement
-        await tts.speak(announcement, bridge, emotion="neutral")
-
         # Set pending state so user can say "read it"
+        #
+        # Armed *before* the announcement is spoken: the notch's card for a
+        # question is published with the reply that asks it (`io/ui_bus.py`),
+        # so the reply has to come after the arm, as it does inside a turn.
         #
         # `principal=` is stated, not inherited: this runs on the notification
         # poller's own task with no turn around it, so `current_principal` is
@@ -793,6 +795,9 @@ async def _drain_and_announce_notifications(bridge: UnityBridge):
         msgs.append(batch)
         _actions.pending_incoming_messages.set(
             msgs, principal=_actions.LOCAL_PRINCIPAL)
+
+        # Speak the announcement
+        await tts.speak(announcement, bridge, emotion="neutral")
 
     # Keep only the most recent 5 batches to prevent unbounded growth
     msgs = _actions.pending_incoming_messages.payload
@@ -1499,13 +1504,17 @@ async def process_text_from_queue(source: str, transcription: str, bridge: Unity
     """
     from .brain.turn import run_turn as _run_turn
 
-    return await _run_turn(
-        grants=frozenset() if grants is None else grants,
-        principal=principal,
-        raise_context=raise_context,
-        work=lambda: _turn_pipeline(source, transcription, bridge, stt_ms),
-        label=f"pipeline:{source}",
-    )
+    # Held for the whole turn, whoever sent it: everything between here and
+    # dispatch can drive the desktop -- procedure replay, shortcuts, the
+    # planner -- and the notch must accept nothing but Stop while it does.
+    with ui_bus.acting():
+        return await _run_turn(
+            grants=frozenset() if grants is None else grants,
+            principal=principal,
+            raise_context=raise_context,
+            work=lambda: _turn_pipeline(source, transcription, bridge, stt_ms),
+            label=f"pipeline:{source}",
+        )
 
 
 async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
@@ -1679,6 +1688,8 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
         # caller has one open, and nowhere else. It ends here either way.
         if _sensitive:
             logger.info(f"Input ({source}): {sensitive_input.PLACEHOLDER}")
+            if source in _LOCAL_SOURCES:
+                ui_bus.user_said(sensitive_input.PLACEHOLDER)
             _publish_turn_status(source, StatusPhase.THINKING)
             await bridge.send_command(
                 "show_subtitle", text=f"You: {sensitive_input.PLACEHOLDER}")
@@ -1742,6 +1753,10 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
             logger.info(f'Transcription (STT): {redact_secrets(transcription)!r}')
         else:
             logger.info(f'Transcription (Chat): {redact_secrets(transcription)!r}')
+        # What was said or typed here, shown in the notch. A remote caller's
+        # message is not shown as though someone at this machine sent it.
+        if source in _LOCAL_SOURCES:
+            ui_bus.user_said(transcription)
 
         # The turn has begun. See _publish_turn_status: this is a no-op for
         # every local source, and for "studio" it is the frame that replaces
@@ -1810,7 +1825,11 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                 response = slash_commands.handle(transcription)
                 outcome = "success"
             if source == "chat":
+                # Printed for the console, published for the notch -- once,
+                # in full. Voice speaks the first line, and speech publishes
+                # what it speaks, so voice is not published here as well.
                 print(response)
+                ui_bus.reply(response, f"slash-{_time.monotonic_ns()}")
             elif source in _LOCAL_SOURCES:
                 # Speak a short confirmation only (full help text would be a
                 # wall of speech). Truncate and keep the first line.
@@ -4039,6 +4058,7 @@ async def async_main():
                     # Don't interrupt active recording
                     if not recording.is_active():
                         logger.info(f"[FILE] Delivering background search result")
+                        ui_bus.notice("done", "File search finished", search_result)
                         from .personalities import get_active_loader as _get_loader
                         if _get_loader().get_emotion_mode() == "neutral":
                             emotion = "neutral"

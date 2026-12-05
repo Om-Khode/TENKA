@@ -776,37 +776,44 @@ async def execute(intent: str, params: dict, llm_response: str = "",
     # Look up the handler; fall back to handle_unknown
     handler = tool_registry.get(intent) or handle_unknown
 
-    try:
-        # Check if the handler is async (new handlers)
-        import asyncio
-        if asyncio.iscoroutinefunction(handler):
-            # Pass _from_planner to code_executor if it accepts it
-            import inspect
-            sig = inspect.signature(handler)
-            if '_from_planner' in sig.parameters:
-                result = await handler(params, llm_response, bridge,
-                                       _from_planner=_from_planner)
+    # Held while the handler runs, and only after both gates have passed: a
+    # refused intent touches nothing. Every dispatch passes here -- a direct
+    # turn, a planner step, a scheduled search, a fired monitor -- so the
+    # notch accepts nothing but Stop while any handler may be driving the
+    # desktop. Re-entrant, so a planner step inside a planned turn nests.
+    from ..io.ui_bus import ui_bus as _ui_bus
+    with _ui_bus.acting():
+        try:
+            # Check if the handler is async (new handlers)
+            import asyncio
+            if asyncio.iscoroutinefunction(handler):
+                # Pass _from_planner to code_executor if it accepts it
+                import inspect
+                sig = inspect.signature(handler)
+                if '_from_planner' in sig.parameters:
+                    result = await handler(params, llm_response, bridge,
+                                           _from_planner=_from_planner)
+                else:
+                    result = await handler(params, llm_response, bridge)
             else:
-                result = await handler(params, llm_response, bridge)
-        else:
-            result = handler(params, llm_response)
-        logger.info(f"Executed '{intent}': {result}")
+                result = handler(params, llm_response)
+            logger.info(f"Executed '{intent}': {result}")
 
-        # Track successful preference application
-        # If a preference was applied and the handler completed without
-        # the user correcting it, record the successful use.
-        _pref_key = params.get("_pref_applied")
-        if _pref_key:
-            try:
-                from .. import preferences
-                preferences.record_preference_used(_pref_key)
-                logger.debug(f"Preference '{_pref_key}' applied successfully")
-            except Exception:
-                pass
+            # Track successful preference application
+            # If a preference was applied and the handler completed without
+            # the user correcting it, record the successful use.
+            _pref_key = params.get("_pref_applied")
+            if _pref_key:
+                try:
+                    from .. import preferences
+                    preferences.record_preference_used(_pref_key)
+                    logger.debug(f"Preference '{_pref_key}' applied successfully")
+                except Exception:
+                    pass
 
-        return result
-    except Exception as e:
-        logger.error(f"Error executing '{intent}': {e}")
-        return f"Sorry, I encountered an error: {e}"
+            return result
+        except Exception as e:
+            logger.error(f"Error executing '{intent}': {e}")
+            return f"Sorry, I encountered an error: {e}"
 
 
