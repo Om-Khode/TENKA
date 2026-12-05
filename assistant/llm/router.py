@@ -5,7 +5,7 @@ Four-provider fallback chain:
   1. Primary:  Google Gemini (unified multimodal — Flash + Flash-Lite)
   2. Fallback: Groq cloud API (llama-3.3-70b, kimi-k2, etc.)
   3. Fallback: Cerebras cloud API (gpt-oss-120b — synthesis workhorse)
-  4. Local:    Ollama server (llama3.1:8b)
+  4. Local:    Ollama server (the OLLAMA_MODEL setting)
 
 The module tries each provider in order. If one fails (no API key,
 network error, rate limit, etc.), it falls back to the next.
@@ -179,8 +179,8 @@ PROVIDERS = [
     {"name": "groq",     "model": "llama-3.1-8b-instant",        "api_key_env": "GROQ_API_KEY"},
     # Cerebras free-tier fallback
     {"name": "cerebras", "model": "gpt-oss-120b",              "api_key_env": "CEREBRAS_API_KEY"},
-    # Local fallback
-    {"name": "ollama",   "model": "llama3.1:8b",              "api_key_env": None},
+    # Local fallback. No model named here: it is the user's OLLAMA_MODEL.
+    {"name": "ollama",   "model": None,                       "api_key_env": None},
 ]
 
 
@@ -265,13 +265,16 @@ async def get_llm_response(
         if not provider:
             continue
 
+        # Read at call time so a changed setting applies without a restart.
+        model = prov_entry["model"] or config.OLLAMA_MODEL
+
         result = provider.chat(prompt, system_prompt, max_tokens,
-                               model=prov_entry.get("model"), temperature=temperature,
+                               model=model, temperature=temperature,
                                messages=messages)
 
         if result:
             llm_result = LLMResult(
-                text=result.text, provider=name, model=prov_entry.get("model", "unknown"),
+                text=result.text, provider=name, model=model,
                 tokens_in=result.tokens_in, tokens_out=result.tokens_out,
                 latency_ms=(_time_mod.monotonic() - _call_start) * 1000,
                 fallback_depth=_depth, task_type=task_type,
