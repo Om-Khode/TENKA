@@ -4,7 +4,7 @@
 `run_notch(say)` is the GUI child's main loop: it loads `qml/Notch.qml`
 against a `NotchBridge`, reads protocol lines from stdin on a thread, and
 hands each to the bridge on the Qt thread. `NotchUnavailable` is raised
-before stdin is touched, so the caller can fall back.
+before stdin is touched, so the caller can say so and exit cleanly.
 
 What `NotchHost` holds to:
 
@@ -32,6 +32,11 @@ What `NotchHost` holds to:
 - **Auto-hide never hides the window.** The shape shrinks to a handle at
   the top edge (`bridge.shown` false) and the mask follows it, so the rest
   of the screen is untouched and the handle can be pointed at.
+- **A full-screen window in front hides it.** Once a second
+  (`FULLSCREEN_POLL_MS`; no hook) the host asks `Win32Fullscreen` whether
+  the foreground window covers the notch's monitor without a title bar,
+  and tells the bridge, which decides (`bridge.hidden`): never while TENKA
+  acts, nor while a question or private card waits.
 """
 from __future__ import annotations
 
@@ -270,14 +275,95 @@ class Win32Pointer:
         return QCursor.pos() if self._user32 else None
 
 
+_WS_CAPTION = 0x00C00000
+_GWL_STYLE = -16
+_MONITOR_DEFAULTTONULL = 0
+# The desktop itself (wallpaper and icons) is a borderless window the size of
+# the screen; it is the shell, not a full-screen app.
+_SHELL_CLASSES = frozenset({"Progman", "WorkerW"})
+
+
+def covers_monitor(window: "tuple[int, int, int, int]",
+                   monitor: "tuple[int, int, int, int]", style: int) -> bool:
+    """A window rect (left, top, right, bottom) is full screen on a monitor
+    rect: it covers all of it and has no title bar. A maximised window has
+    one (and leaves the taskbar), so it is not full screen."""
+    if style & _WS_CAPTION == _WS_CAPTION:
+        return False
+    return (window[0] <= monitor[0] and window[1] <= monitor[1]
+            and window[2] >= monitor[2] and window[3] >= monitor[3])
+
+
+class Win32Fullscreen:
+    """Is a full-screen window in front, on the notch's monitor? Asked on a
+    timer -- no hook, nothing kept. Behind one seam so tests can substitute a
+    fake. Inert (always False) off Windows."""
+
+    def __init__(self) -> None:
+        self._user32 = None
+        if QGuiApplication.platformName() != "windows":
+            return
+        try:
+            from ctypes import wintypes
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+        except (AttributeError, OSError, ImportError):
+            return
+        HWND, BOOL, RECT = wintypes.HWND, wintypes.BOOL, wintypes.RECT
+
+        class MONITORINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", RECT),
+                        ("rcWork", RECT), ("dwFlags", wintypes.DWORD)]
+        self._MONITORINFO, self._RECT = MONITORINFO, RECT
+        for name, args, res in (
+                ("GetForegroundWindow", [], HWND),
+                ("GetShellWindow", [], HWND),
+                ("GetWindowRect", [HWND, ctypes.POINTER(RECT)], BOOL),
+                ("GetWindowLongW", [HWND, ctypes.c_int], ctypes.c_long),
+                ("GetClassNameW", [HWND, wintypes.LPWSTR, ctypes.c_int], ctypes.c_int),
+                ("MonitorFromWindow", [HWND, wintypes.DWORD], wintypes.HMONITOR),
+                ("GetMonitorInfoW", [wintypes.HMONITOR, ctypes.POINTER(MONITORINFO)], BOOL)):
+            fn = getattr(user32, name)
+            fn.argtypes, fn.restype = args, res
+        self._user32 = user32
+
+    def in_front(self, own: "int | None") -> bool:
+        u = self._user32
+        if not u or not own:
+            return False
+        try:
+            fg = u.GetForegroundWindow()
+            if not fg or fg == own or fg == u.GetShellWindow():
+                return False
+            name = ctypes.create_unicode_buffer(64)
+            if u.GetClassNameW(fg, name, 64) and name.value in _SHELL_CLASSES:
+                return False
+            monitor = u.MonitorFromWindow(fg, _MONITOR_DEFAULTTONULL)
+            if not monitor or monitor != u.MonitorFromWindow(own, _MONITOR_DEFAULTTONULL):
+                return False            # full screen elsewhere is not in front of us
+            info = self._MONITORINFO()
+            info.cbSize = ctypes.sizeof(info)
+            rect = self._RECT()
+            if not (u.GetMonitorInfoW(monitor, ctypes.byref(info))
+                    and u.GetWindowRect(fg, ctypes.byref(rect))):
+                return False
+            m = info.rcMonitor
+            return covers_monitor((rect.left, rect.top, rect.right, rect.bottom),
+                                  (m.left, m.top, m.right, m.bottom),
+                                  u.GetWindowLongW(fg, _GWL_STYLE) & 0xFFFFFFFF)
+        except (OSError, ValueError, ctypes.ArgumentError):
+            return False
+
+
 OUTSIDE_POLL_MS = 40
+FULLSCREEN_POLL_MS = 1000
 MASK_GRACE_S = 1.0      # the shape a moment ago still counts as the notch
 
 
 class NotchHost(QObject):
     def __init__(self, app: QGuiApplication, bridge: NotchBridge, window, *,
                  foreground: "Win32Foreground | None" = None,
-                 pointer: "Win32Pointer | None" = None) -> None:
+                 pointer: "Win32Pointer | None" = None,
+                 fullscreen: "Win32Fullscreen | None" = None) -> None:
         super().__init__()
         self.app, self.bridge, self.win = app, bridge, window
         self.stop_win = window.findChild(QQuickWindow, "stopWindow")
@@ -293,6 +379,11 @@ class NotchHost(QObject):
         self._outside.setInterval(OUTSIDE_POLL_MS)
         self._outside.timeout.connect(self._check_outside)
         window.destroyed.connect(self._outside.stop)
+        self._fullscreen = fullscreen or Win32Fullscreen()
+        self._covered_poll = QTimer(self)
+        self._covered_poll.setInterval(FULLSCREEN_POLL_MS)
+        self._covered_poll.timeout.connect(self.check_fullscreen)
+        window.destroyed.connect(self._covered_poll.stop)
 
         bridge.changed.connect(self.sync)
         bridge.heldChanged.connect(self._on_held)
@@ -324,6 +415,7 @@ class NotchHost(QObject):
         self.place(force=True)
         self.sync()
         self.apply_mask()
+        self._covered_poll.start()
 
     # ─── State to window ─────────────────────────────────────────────────────
 
@@ -336,17 +428,29 @@ class NotchHost(QObject):
             self._set_flag(Qt.WindowTransparentForInput, self._locked)
         if bridge.locked or bridge.mode != "expanded":
             self._set_flag(Qt.WindowDoesNotAcceptFocus, True)
-        if not self.win.isVisible():
-            # Auto-hide draws a handle (Notch.qml), never hides the window:
-            # a hidden window could not be pointed at to come back.
-            self.win.setVisible(True)
+        # Auto-hide draws a handle (Notch.qml), never hides the window: a
+        # hidden window could not be pointed at to come back. Only a
+        # full-screen window in front hides it (`bridge.hidden`), and the
+        # poll brings it back when that window goes.
+        want = not bridge.hidden
+        if self.win.isVisible() != want:
+            self.win.setVisible(want)
         self._watch_outside()
+
+    def check_fullscreen(self) -> None:
+        """Ask whether a full-screen window is in front; the bridge decides
+        whether that hides the notch."""
+        self.bridge.set_covered(self._fullscreen.in_front(self._own_hwnd()))
 
     def _on_held(self) -> None:
         if self._held and not self.bridge.held:
             # A press that closed the dialog is not a press elsewhere.
             self._pointer.reset()
         self._held = self.bridge.held
+        if not self._held and self.bridge.hidden:
+            # A dialog kept it up over a full-screen window; it has closed.
+            # Later, not from inside the QML update that closed it.
+            QTimer.singleShot(0, self.sync)
 
     # ─── A press elsewhere collapses ─────────────────────────────────────────
 
@@ -506,7 +610,7 @@ def _start_window() -> "tuple[QGuiApplication, NotchBridge, object, NotchHost]":
 def run_notch(say: Callable[[dict], None]) -> int:
     """Run the notch until stdin closes or `cmd quit`. Raises
     `NotchUnavailable` if anything fails before stdin is first read, so the
-    caller can still fall back with the pipe untouched."""
+    caller can still say so and exit with the pipe untouched."""
     try:
         app, bridge, engine, host = _start_window()
     except NotchUnavailable:

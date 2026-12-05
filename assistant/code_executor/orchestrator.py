@@ -118,8 +118,8 @@ async def _generate_code(gen_prompt: str, llm_func) -> str | None:
         from ..core.abort import abort, UserAborted
         if abort.is_aborted():
             raise UserAborted(abort.reason)
-        from ..io.status_broadcaster import status, StatusPhase
-        from ..io.overlay.theme import CODE_GEN_LABELS, rotating_label
+        from ..io.status_broadcaster import (CODE_GEN_LABELS, StatusPhase,
+                                             rotating_label, status)
         status.set(StatusPhase.THINKING,
                    detail=rotating_label(CODE_GEN_LABELS, gen_attempt - 1),
                    step=(gen_attempt, _MAX_GEN_ATTEMPTS))

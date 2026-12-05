@@ -112,7 +112,7 @@ for port in (7777, 7778, 7780):
 ```
 
 A port in use means either TENKA is already running or something else took it.
-Terminal-only mode (`UNITY_ENABLED=false`) needs none of them.
+7777 and 7778 are opened only for the optional Unity avatar (`UNITY_ENABLED=true`; off by default).
 
 ---
 

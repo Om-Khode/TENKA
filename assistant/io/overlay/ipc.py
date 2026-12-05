@@ -27,9 +27,20 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 
-from .theme import PHASE_STYLES
-
 PROTOCOL_VERSION = 3
+
+# The child's exit code for "the notch cannot start here" (Qt missing, the
+# window would not load). The manager does not respawn a child that exits
+# with it: the next one would fail the same way.
+EXIT_UNAVAILABLE = 3
+
+# Status phases a `status` event may carry (`io/status_broadcaster.py`'s
+# `StatusPhase`). Another phase still parses, with a warning; the notch
+# shows it as work.
+KNOWN_PHASES: frozenset[str] = frozenset({
+    "IDLE", "LISTENING", "THINKING", "PLANNING", "READING", "VISION",
+    "CLICKING", "TYPING", "BROWSING", "HEALING", "SPEAKING", "DONE", "STOPPED",
+})
 
 # ─── Message tables ──────────────────────────────────────────────────────────
 # type -> {field: expected type(s)}. A field listed here is required; a field
@@ -144,7 +155,7 @@ def parse_event(line: str) -> ParseResult:
                 ok=False, error=f"{kind} event field '{name}' has the wrong type")
 
     warning = None
-    if kind == "status" and payload["phase"] not in PHASE_STYLES:
+    if kind == "status" and payload["phase"] not in KNOWN_PHASES:
         warning = "unknown phase -- falling back to default"
     return ParseResult(ok=True, event=payload, warning=warning)
 

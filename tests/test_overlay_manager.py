@@ -778,3 +778,34 @@ def test_an_on_gone_that_raises_breaks_nothing(env, caplog):
     env["procs"][0].crash()
     assert until(lambda: len(env["procs"]) == 2), "a raising on_gone stopped the respawn"
     assert MARKER not in caplog.text
+
+
+# ─── A notch that cannot start here ──────────────────────────────────────────
+
+def test_a_child_that_cannot_start_is_not_respawned_and_tenka_carries_on(env, caplog):
+    """Qt missing or the window would not load: the child exits with
+    `EXIT_UNAVAILABLE`. Another child would fail the same way, so none is
+    started -- no crash loop -- and sending stays a harmless no-op."""
+    from assistant.io.overlay.ipc import EXIT_UNAVAILABLE
+    gone = []
+    m = env["make"]()
+    m.set_on_gone(lambda: gone.append(1))
+    m.start()
+    with caplog.at_level(logging.ERROR, logger="overlay_manager"):
+        env["procs"][0]._exit(EXIT_UNAVAILABLE)
+        assert until(lambda: m._silent_mode), "the manager kept trying"
+    time.sleep(0.2)
+    assert len(env["procs"]) == 1, "a child that cannot start was started again"
+    assert "unavailable" in caplog.text and "keeps running" in caplog.text
+    assert gone == [1]
+    m.start()
+    m.send({"type": "reply", "text": "x", "reply_id": "r", "final": True})
+    assert len(env["procs"]) == 1
+
+
+def test_an_ordinary_crash_is_still_respawned(env):
+    m = env["make"]()
+    m.start()
+    env["procs"][0]._exit(1)
+    assert until(lambda: len(env["procs"]) == 2)
+    assert not m._silent_mode

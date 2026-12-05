@@ -2,10 +2,12 @@
 main.py — Entry point for the TENKA Voice Assistant.
 
 This is the pipeline orchestrator that ties everything together:
-  1. Starts the TCP bridge (for Unity communication)
-  2. Listens for events from Unity OR keyboard input
+  1. Starts the notch (overlay_manager) and, if `unity_enabled`, the TCP
+     bridge for the optional Unity avatar
+  2. Listens for input: the notch, the wake word, push-to-talk, the console
   3. Runs the pipeline: STT → Intent → Policy → Action/LLM → TTS
-  4. Sends animation/expression commands back to Unity
+  4. Publishes what happens to the notch (ui_bus, status) and, if the
+     avatar is connected, sends it animation/expression commands
 
 Run with:
     python -m assistant.main
@@ -3243,6 +3245,24 @@ quick_settings = default_quick_settings(
 _notch_bridge: "UnityBridge | None" = None
 
 
+def _ready_lines(*, notch: bool, wake_word: bool, talk_key: str,
+                 avatar: bool) -> list[str]:
+    """What the console says once TENKA is ready: only the ways in that are
+    actually on."""
+    ways = []
+    if notch:
+        ways.append("type in the notch at the top of the screen")
+    if wake_word:
+        ways.append("say the wake word")
+    ways.append(f"press {talk_key.upper()} to talk")
+    said = ", ".join(ways[:-1]) + (", or " if len(ways) > 1 else "") + ways[-1]
+    lines = [f"Ready! {said[:1].upper()}{said[1:]}.",
+             "You can also type a message here and press Enter."]
+    if avatar:
+        lines.append("The Unity avatar can connect now (optional).")
+    return lines
+
+
 async def _notch_mic(on: bool) -> None:
     """The notch's mic button: the same start and stop as Unity's push-to-talk
     (`on_unity_event`'s `start_listening` / `stop_listening`), not a copy."""
@@ -3501,14 +3521,13 @@ async def on_unity_event(event: dict, bridge: UnityBridge):
         logger.debug(f"Unknown event: {event_name}")
 
 
-# ─── Keyboard Listener (fallback when Unity not connected) ───────────────────
+# ─── Keyboard Listener (push-to-talk from the terminal) ─────────────────────
 
 
 async def keyboard_listener(bridge: UnityBridge):
     """
     Listen for the V key press in the terminal.
     Press V once to start recording, press V again to stop and process.
-    This is for testing without Unity running.
     """
     global _is_processing
 
@@ -4097,7 +4116,7 @@ async def async_main():
     # during model loading, overriding the module-level settings above.
     _silence_third_party_loggers()
 
-    # Create the bridge — terminal-only mode swaps in a no-op stub.
+    # Create the bridge — with the avatar off (the default) a no-op stub.
     bridge = UnityBridge() if config.UNITY_ENABLED else NullBridge()
     _notch_bridge = bridge
 
@@ -4129,8 +4148,11 @@ async def async_main():
         pass
 
     logger.info("")
-    logger.info("Ready! Waiting for Unity to connect, say the wake word, or press V to talk...")
-    logger.info("Or type a message in the console and hit Enter.")
+    for line in _ready_lines(notch=overlay_manager.is_running(),
+                             wake_word=config.WAKE_WORD_ENABLED,
+                             talk_key=config.PUSH_TO_TALK_KEY,
+                             avatar=config.UNITY_ENABLED):
+        logger.info(line)
     logger.info("")
 
     # Start the chat thread

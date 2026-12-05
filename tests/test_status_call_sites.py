@@ -5,9 +5,11 @@ status.set(StatusPhase.THINKING) at entry."""
 import ast
 from pathlib import Path
 
+# `handle_planner` only writes a plan now; running it (and its THINKING /
+# IDLE-in-finally) moved to main.py's planner branch around `plan_runner.run`.
 HANDLERS = [
     ("assistant/actions/da_handlers.py",
-     ["handle_computer_task", "handle_find_and_click", "handle_planner",
+     ["handle_computer_task", "handle_find_and_click",
       "handle_code_executor", "handle_browser_action", "handle_app_action"]),
     ("assistant/actions/manifest_dispatch.py", ["handle_manifest_dispatch"]),
 ]
@@ -48,3 +50,17 @@ def test_all_handlers_call_status_thinking_at_entry_and_idle_in_finally():
                 if not _function_has_idle_in_finally(node):
                     failures.append(f"{path}::{node.name} missing status.set(StatusPhase.IDLE) in finally")
     assert not failures, "\n".join(failures)
+
+
+def test_esc_announces_stopped_for_the_notch_to_flash():
+    """Parity with the old pill: the abort (ESC, or the notch's Stop) sets
+    STOPPED, which the notch flashes instead of a Done."""
+    tree = ast.parse(Path("assistant/main.py").read_text(encoding="utf-8"))
+    found = False
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "on_abort"
+                and isinstance(node.func.value, ast.Name) and node.func.value.id == "abort"):
+            for arg in node.args:
+                found |= _function_calls_status_set(arg, "STOPPED")
+    assert found, "no abort subscriber sets StatusPhase.STOPPED"

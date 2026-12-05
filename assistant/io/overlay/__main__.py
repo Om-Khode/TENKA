@@ -10,20 +10,19 @@ at stderr at startup so a stray print cannot corrupt the pipe. Says `ready`
 once it can draw, which is what makes the parent replay the current state.
 
 The window is the Qt Quick notch (`host.py`, `bridge.py`, `qml/`). If Qt is
-missing or the window does not load, the child says so on stderr and falls
-back to the Tk status pill, so TENKA is never left without a status display.
-(The pill is removed in Task 9; until then it is the fallback.)
+missing or the window does not load, the child says so plainly on the
+console (its stderr is TENKA's) and exits with `EXIT_UNAVAILABLE`; the
+manager then stops trying and TENKA runs on without a notch.
 
 Nothing here prints a message body.
 """
 from __future__ import annotations
 
 import argparse
-import ctypes
 import sys
 import threading
 
-from .ipc import TO_OVERLAY, encode, parse_event
+from .ipc import EXIT_UNAVAILABLE, TO_OVERLAY, encode, parse_event
 
 _protocol_out = None  # the real stdout, taken over by `_claim_stdout`
 _say_lock = threading.Lock()
@@ -80,137 +79,27 @@ def _run_headless() -> int:
     return 0
 
 
+def _unavailable(reason: str) -> int:
+    """Say plainly on the console that there is no notch, and why, then
+    exit with `EXIT_UNAVAILABLE` so the manager does not try again."""
+    print(f"[overlay] The notch cannot start: {reason}. TENKA keeps running "
+          f"without it -- use voice or type in this console. To get it back, "
+          f"install the requirements (PySide6-Essentials) and restart TENKA.",
+          file=sys.stderr, flush=True)
+    return EXIT_UNAVAILABLE
+
+
 def _run_gui() -> int:
-    """The Qt notch, or the Tk pill if the notch cannot start."""
+    """The Qt notch. If it cannot start, says so and exits; nothing is read
+    from stdin and nothing is said on the pipe first."""
     try:
         from .host import NotchUnavailable, run_notch
     except ImportError as e:
-        print(f"[overlay] Qt notch unavailable ({type(e).__name__}: is "
-              f"PySide6-Essentials installed?) -- using the status pill",
-              file=sys.stderr, flush=True)
-        return _run_tk()
+        return _unavailable(f"Qt could not be loaded ({type(e).__name__})")
     try:
         return run_notch(_say)
     except NotchUnavailable as e:
-        print(f"[overlay] {e} -- using the status pill", file=sys.stderr, flush=True)
-        return _run_tk()
-
-
-def _run_tk() -> int:
-    """Fallback: the Tk status pill. Draws `status`, obeys `cmd`."""
-    import tkinter as tk
-    if not hasattr(ctypes, "windll"):
-        print("[overlay] ctypes.windll not available — overlay requires Windows", file=sys.stderr)
-        return 1
-    from .windows import StatusPill
-
-    root = tk.Tk()
-    root.withdraw()  # no main window
-    pill = StatusPill(root)
-
-    state = {
-        "phase": "IDLE", "detail": "", "step": None, "tier": None, "running": True,
-        "prev_substantive": False,  # was the last shown phase non-IDLE / non-LISTENING?
-        "hide_job": None,           # tk.after id for delayed hide after DONE/STOPPED
-        "stopped_armed": False,     # STOPPED was just shown — suppress the next Done flash
-    }
-
-    # Phases that, when followed by IDLE, should briefly show "Done" first.
-    # SPEAKING is excluded — the audio itself is the acknowledgment, no need
-    # for a redundant green check after every small-talk reply.
-    # STOPPED is excluded — the red X already announced the cancellation.
-    _NON_DONE_TRANSITIONS = frozenset({"IDLE", "LISTENING", "SPEAKING", "DONE", "STOPPED"})
-    _DONE_HOLD_MS = 1200
-    _STOPPED_HOLD_MS = 1200
-
-    def _on_event(evt: dict) -> None:
-        if evt["type"] == "cmd" and evt["cmd"] == "quit":
-            state["running"] = False
-            root.after(0, root.quit)
-            return
-        if evt["type"] != "status":
-            return  # the pill draws status only; the notch draws the rest
-        state["phase"] = evt["phase"]
-        state["detail"] = evt.get("detail", "")
-        raw_step = evt.get("step")
-        state["step"] = tuple(raw_step) if raw_step else None
-        state["tier"] = evt.get("tier")
-        root.after(0, _apply_state)
-
-    def _cancel_hide_job():
-        job = state.get("hide_job")
-        if job is not None:
-            try:
-                root.after_cancel(job)
-            except Exception:
-                pass
-            state["hide_job"] = None
-
-    def _hide_now():
-        state["hide_job"] = None
-        pill.hide()
-
-    def _apply_state() -> None:
-        phase = state["phase"]
-        if phase == "IDLE":
-            # If STOPPED just flashed, the pill is already holding the X —
-            # the trailing IDLE from the handler's finally must NOT collapse
-            # it early or replace it with Done. Leave the timer running.
-            if state["stopped_armed"]:
-                return
-            # If we just finished a substantive task, flash Done for ~1.2s.
-            if state["prev_substantive"]:
-                state["prev_substantive"] = False
-                _cancel_hide_job()
-                pill.update_content("DONE", "", None, None)
-                pill.show()
-                state["hide_job"] = root.after(_DONE_HOLD_MS, _hide_now)
-            else:
-                _cancel_hide_job()
-                pill.hide()
-            return
-        if phase == "STOPPED":
-            # Show the red X for ~1.2s, then hide. Mark stopped_armed so the
-            # handler's finally-IDLE doesn't pre-empt the flash or trigger Done.
-            _cancel_hide_job()
-            state["stopped_armed"] = True
-            state["prev_substantive"] = False
-            pill.update_content("STOPPED", "", None, None)
-            pill.show()
-
-            def _hide_stopped():
-                state["hide_job"] = None
-                state["stopped_armed"] = False
-                pill.hide()
-            state["hide_job"] = root.after(_STOPPED_HOLD_MS, _hide_stopped)
-            return
-        # Non-IDLE, non-STOPPED update: cancel any pending hide and render.
-        _cancel_hide_job()
-        state["stopped_armed"] = False
-        if phase not in _NON_DONE_TRANSITIONS:
-            state["prev_substantive"] = True
-        pill.update_content(phase, state["detail"], state["step"], state["tier"])
-        pill.show()
-
-    def _stdin_reader() -> None:
-        sys.stdin.reconfigure(line_buffering=True)
-        for line in sys.stdin:
-            result = parse_event(line)
-            if result.ok:
-                _on_event(result.event)
-            else:
-                print(f"[overlay] {result.error}", file=sys.stderr, flush=True)
-        state["running"] = False
-        root.after(0, root.quit)
-
-    threading.Thread(target=_stdin_reader, daemon=True, name="overlay-stdin").start()
-    _say({"type": "ready"})
-
-    try:
-        root.mainloop()
-    except KeyboardInterrupt:
-        pass  # parent TENKA was Ctrl+C'd; exit cleanly
-    return 0
+        return _unavailable(str(e))
 
 
 def main() -> int:

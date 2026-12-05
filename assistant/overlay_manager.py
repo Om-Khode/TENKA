@@ -23,7 +23,8 @@ Its stderr is inherited, so the child's own logs land beside ours.
   with `set_handler`; a line longer than `_MAX_LINE` is discarded unread.
   EOF on its stdout means the child is gone: it is respawned within a budget
   (3 in 60s), after which the manager goes silent and TENKA keeps running
-  without it. A restart for not reading has its own budget of the same size,
+  without it. A child that exits with `EXIT_UNAVAILABLE` (the notch cannot
+  start on this machine) is not respawned at all. A restart for not reading has its own budget of the same size,
   so a slow notch cannot spend the crash budget, nor restart forever.
 - **`set_on_gone`** is told each time a child is gone (died, stopped or
   replaced), so what it started -- a recording -- can be undone.
@@ -45,7 +46,8 @@ import threading
 import time
 from typing import Callable
 
-from assistant.io.overlay.ipc import FROM_OVERLAY, droppable, encode, parse_event
+from assistant.io.overlay.ipc import (EXIT_UNAVAILABLE, FROM_OVERLAY, droppable,
+                                      encode, parse_event)
 from assistant.io.status_broadcaster import status
 from assistant.io.ui_bus import ui_bus
 
@@ -133,6 +135,11 @@ class OverlayManager:
         """Called, on the reader thread, with each valid message the child
         sends (including `ready`, after the replay has been queued)."""
         self._handler = handler
+
+    def is_running(self) -> bool:
+        """A notch child is up (or starting), and the manager has not given
+        up on it."""
+        return self._proc is not None and not self._silent_mode
 
     def set_on_gone(self, callback: "Callable[[], None] | None") -> None:
         """Called whenever a child is gone -- it died, was stopped, or is
@@ -243,7 +250,8 @@ class OverlayManager:
                 self._respawn_attempts = attempts
             if len(attempts) > _RESPAWN_BUDGET:
                 logger.error("[overlay_mgr] %s budget exhausted (%d in %.0fs) "
-                             "— going silent",
+                             "— the notch stays off; TENKA keeps running "
+                             "without it until restarted",
                              "restart" if wedged else "respawn",
                              _RESPAWN_BUDGET, _RESPAWN_WINDOW_SECS)
                 self._silent_mode = True
@@ -425,7 +433,28 @@ class OverlayManager:
         with self._life:
             if gen != self._gen or self._proc is None:
                 return  # stopped or already replaced meanwhile
+            if not wedged and self._exited_unavailable(self._proc):
+                # The notch cannot start here (no Qt, the window would not
+                # load); another child would fail the same way. The child
+                # has said why on the console.
+                logger.error("[overlay_mgr] the notch is unavailable — TENKA "
+                             "keeps running without it")
+                self._silent_mode = True
+                with self._cond:
+                    self._early.clear()
+                self._stop_child()
+                return
             self.respawn(wedged=wedged)
+
+    @staticmethod
+    def _exited_unavailable(proc: subprocess.Popen) -> bool:
+        """The child exited saying it cannot start (`EXIT_UNAVAILABLE`).
+        Its stdout has closed; give it a moment to finish exiting."""
+        try:
+            code = proc.wait(timeout=_STOP_GRACE_SECS)
+        except subprocess.TimeoutExpired:
+            return False
+        return code == EXIT_UNAVAILABLE
 
     def _stop_child(self) -> None:
         """Call with `_life` held."""
