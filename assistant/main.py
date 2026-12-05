@@ -60,6 +60,7 @@ from datetime import datetime as _dt
 from .core.abort import abort
 from .core.capabilities import Capability
 from .core.redact import redact_secrets
+from .core import sensitive_input
 from .io.esc_monitor import esc_monitor
 from .io.status_broadcaster import status, StatusPhase
 from .overlay_manager import overlay_manager
@@ -1525,10 +1526,16 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
     """
     global _turn_counter
     from . import session as session_mod
+    # Is this message the answer to a question whose answer is a secret? Asked
+    # before anything can record it. `_recorded` is the only spelling of the
+    # text that may be logged or stored.
+    _sensitive = sensitive_input.armed_for(
+        _actions_module.current_principal.get())
+    _recorded = sensitive_input.PLACEHOLDER if _sensitive else transcription
     _tracker = _telemetry.TurnTracker(
         session_id=session_mod.get_current_session_id(),
         input_modality="voice" if source == "stt" else "text",
-        transcript=transcription,
+        transcript=_recorded,
     )
     _tracker.latency_stt_ms = stt_ms
     _tracker_token = _telemetry.set_current_tracker(_tracker)
@@ -1619,7 +1626,7 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
             refuses non-local sources itself as well; this is the near half of
             that pair.
             """
-            memory.save_turn(transcription, mem_intent, text,
+            memory.save_turn(_recorded, mem_intent, text,
                              session_mod.get_current_session_id())
             if source in _LOCAL_SOURCES:
                 await tts.speak(text, bridge, emotion=emotion)
@@ -1646,6 +1653,59 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
         # question differently. `None` -- "nobody said" -- owns nothing; see
         # `PendingState.owned_by` and core/principal.py.
         _principal = _actions_module.current_principal.get()
+
+        # ─── A secret answer takes none of the ordinary pipeline ─────────
+        # Everything below either records the text or hands it to something
+        # that does: the log, the subtitle, procedure and shortcut matching,
+        # the intent model (off this machine), the topic tracker, the other
+        # pending handlers. So this turn goes to the handler that asked and
+        # nowhere else, and ends here whether or not that handler could run.
+        if _sensitive:
+            logger.info(f"Input ({source}): {sensitive_input.PLACEHOLDER}")
+            _publish_turn_status(source, StatusPhase.THINKING)
+            await bridge.send_command(
+                "show_subtitle", text=f"You: {sensitive_input.PLACEHOLDER}")
+            resp, mem_intent = "That question expired. Ask me again.", "unknown"
+            for handler, label, row_intent, needs_bridge, required, state \
+                    in _PENDING_HANDLERS:
+                if not (state.sensitive_input and state.active
+                        and state.owned_by(_principal)):
+                    continue
+                # Refused rather than skipped: the caller armed this state, so
+                # there is nothing to disclose, and a skip would fall through.
+                if await _gate(required, "sensitive_input", row_intent):
+                    return
+                mem_intent = row_intent
+                resp = await (handler(transcription, bridge) if needs_bridge
+                              else handler(transcription))
+                if state.take_foreign_attempts() \
+                        and _principal == _actions_module.LOCAL_PRINCIPAL:
+                    resp = f"{resp} {_FOREIGN_ATTEMPT_NOTICE}"
+                _tracker.action_dispatched = f"pending_{label.lower()}"
+                break
+            _tracker.intent_detected = mem_intent
+            _tracker.action_outcome = "success"
+            if source in _LOCAL_SOURCES:
+                await tts.speak(resp, bridge, emotion="neutral")
+            # A restore has already closed the database; see the pending chain.
+            from .core import shutdown_signal
+            if shutdown_signal.is_requested():
+                await _finish_turn(bridge, source)
+                _shutdown_event.set()
+                return
+            memory.save_turn(_recorded, mem_intent, resp,
+                             session_mod.get_current_session_id())
+            from .brain import plan_runner as _plan_runner
+            if _plan_runner.has_suspended_plan():
+                resumed = await _plan_runner.resume(resp)
+                if resumed:
+                    _, resumed = llm.parse_emotion_tag(resumed)
+                    if source in _LOCAL_SOURCES:
+                        await tts.speak(resumed, bridge, emotion="neutral")
+                    memory.save_turn("[plan resumed]", "planner", resumed,
+                                     session_mod.get_current_session_id())
+            await _finish_turn(bridge, source)
+            return
 
         # `!r`, not hand-written quotes. A newline in the text used to end the
         # log line and start a second one that an operator grepping debug.log
@@ -3304,7 +3364,8 @@ async def on_unity_event(event: dict, bridge: UnityBridge):
     elif event_name == "chat_message":
         text = event.get("text", "")
         if text.strip():
-            logger.debug(f"Adding chat message to input queue: {text}")
+            logger.debug("Adding chat message to input queue: "
+                         f"{sensitive_input.loggable(text)}")
             _input_queue.put(("chat", text.strip()))
 
     else:
@@ -3465,9 +3526,11 @@ async def _follow_up_listen() -> tuple[str, int | None]:
     if not text:
         return "", None
     if text.lower().rstrip(" .,!?") in _WHISPER_HALLUCINATIONS:
-        logger.debug(f"[FOLLOWUP] Hallucination filtered: '{text}'")
+        logger.debug("[FOLLOWUP] Hallucination filtered: "
+                     f"'{sensitive_input.loggable(text)}'")
         return "", None
-    logger.info(f"[FOLLOWUP] Heard: '{text}' (stt={_stt_ms}ms)")
+    logger.info(f"[FOLLOWUP] Heard: '{sensitive_input.loggable(text)}' "
+                f"(stt={_stt_ms}ms)")
     return text, _stt_ms
 
 

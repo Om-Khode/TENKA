@@ -31,6 +31,7 @@ import logging
 import time
 from typing import Generic, Optional, TypeVar
 
+from .core import sensitive_input as _sensitive_input
 from .core.principal import current_principal
 
 logger = logging.getLogger(__name__)
@@ -75,8 +76,13 @@ AMBIENT_PRINCIPAL = _AmbientPrincipal()
 class PendingState(Generic[T]):
     """Single multi-turn interaction state."""
 
-    def __init__(self, name: str, timeout: float):
+    def __init__(self, name: str, timeout: float,
+                 sensitive_input: bool = False):
         self.name = name
+        # The answer is a secret: while armed it is never logged or stored.
+        self.sensitive_input = sensitive_input
+        if sensitive_input:
+            _sensitive_input.register(self)
         self.timeout = timeout
         self._payload: Optional[T] = None
         self._ts: float = 0.0

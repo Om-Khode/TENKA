@@ -27,6 +27,7 @@ import struct
 import logging
 
 from .. import config
+from ..core import sensitive_input
 
 logger = logging.getLogger("bridge")
 
@@ -225,7 +226,11 @@ class UnityBridge:
                 json_bytes = await reader.readexactly(msg_len)
                 message = json.loads(json_bytes.decode("utf-8"))
 
-                logger.debug(f"Received from Unity: {message}")
+                traced = message
+                if isinstance(message, dict) and "text" in message:
+                    traced = {**message, "text": sensitive_input.loggable(
+                        message["text"])}
+                logger.debug(f"Received from Unity: {traced}")
 
                 # Dispatch to the callback
                 if self._event_callback:

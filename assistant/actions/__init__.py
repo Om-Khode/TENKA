@@ -101,8 +101,10 @@ pending_backup_confirm_phrase = pending_registry.register(PendingState("backup_c
 # create one, enable the Drive API, and set a scope. Each step also
 # .touch()es, so this is a per-step silence budget, not a total budget.
 pending_backup_oauth = pending_registry.register(PendingState("backup_oauth", timeout=300.0))
-pending_backup_unlock_phrase = pending_registry.register(PendingState("backup_unlock_phrase", timeout=60.0))
-pending_backup_restore_phrase = pending_registry.register(PendingState("backup_restore_phrase", timeout=60.0))
+pending_backup_unlock_phrase = pending_registry.register(PendingState("backup_unlock_phrase", timeout=60.0,
+                                                         sensitive_input=True))
+pending_backup_restore_phrase = pending_registry.register(PendingState("backup_restore_phrase", timeout=60.0,
+                                                         sensitive_input=True))
 
 _destructive_disclosed: bool = False
 
