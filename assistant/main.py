@@ -1504,7 +1504,9 @@ async def process_text_from_queue(source: str, transcription: str, bridge: Unity
     """
     from .brain.turn import run_turn as _run_turn
 
-    try:
+    # A question armed in this turn is asked by this turn's reply or not at
+    # all; it may not borrow another turn's (`UiBus.turn`).
+    with ui_bus.turn():
         return await _run_turn(
             grants=frozenset() if grants is None else grants,
             principal=principal,
@@ -1512,10 +1514,6 @@ async def process_text_from_queue(source: str, transcription: str, bridge: Unity
             work=lambda: _turn_pipeline(source, transcription, bridge, stt_ms),
             label=f"pipeline:{source}",
         )
-    finally:
-        # A question armed in this turn was asked by this turn's reply, or
-        # not at all; either way it may not borrow the next one's.
-        ui_bus.end_turn()
 
 
 async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,

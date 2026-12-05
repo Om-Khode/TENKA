@@ -433,11 +433,16 @@ class EventBus:
             )
             return "the monitor could not run: no dispatcher installed"
 
-        return await self._run_turn(
-            intent="code_executor",
-            params={"goal": goal},
-            label="monitor:code_executor",
-        )
+        # A turn for the notch too: whatever this arms waits for this turn's
+        # reply and is dropped with it, rather than becoming the question of
+        # the next thing the person says.
+        from ..io.ui_bus import ui_bus
+        with ui_bus.turn():
+            return await self._run_turn(
+                intent="code_executor",
+                params={"goal": goal},
+                label="monitor:code_executor",
+            )
 
     def _on_action_complete(self, future: asyncio.Future) -> None:
         try:

@@ -156,7 +156,7 @@ class PendingState(Generic[T]):
         about to be given is its new prompt. Called by the dispatch loop."""
         if (self._has_card() and self.active
                 and self.owned_by(LOCAL_PRINCIPAL)):
-            _ui_bus.reask_confirm(self.card_id)
+            _ui_bus.reask_confirm(self.card_id, self.answers)
 
     def touch(self) -> None:
         """Reset the timeout without changing the payload (for re-prompts).

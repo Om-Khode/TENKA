@@ -33,8 +33,8 @@ question whose state declares the answers a button may send. Armed by the
 local principal, the card is published with the next reply TENKA gives --
 the sentence that asked it -- so its prompt is the real question rather than
 a label. A question still open after its handler answered is re-asked the
-same way, updating the card in place. Anything still waiting when the turn
-ends is dropped (`end_turn`), so it cannot attach to a later, unrelated reply.
+same way, updating the card in place. A question waits only for a reply of
+the turn that armed it (`turn()`), and is dropped when that turn ends.
 
 Layering: io/ -- imports core/ only.
 """
@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import contextvars
 import logging
 import threading
 from typing import Callable, Iterator, Literal
@@ -51,6 +52,14 @@ from ..core.principal import LOCAL_PRINCIPAL, current_principal
 from ..core.redact import redact_secrets
 
 logger = logging.getLogger("ui_bus")
+
+_current_turn: contextvars.ContextVar["object | None"] =     contextvars.ContextVar("tenka_ui_turn", default=None)
+"""The turn in flight, as `UiBus.turn()` marks it; `None` outside any turn.
+
+A question waits for the reply *of the turn that armed it*. Turns run
+concurrently -- a scheduled task can fire mid-conversation -- so "the next
+reply" alone would let one turn's sentence become another turn's question,
+and one turn ending would drop another's question before it was asked."""
 
 NoticeKind = Literal["reminder", "done", "attention"]
 NOTICE_KINDS: frozenset[str] = frozenset({"reminder", "done", "attention"})
@@ -74,8 +83,9 @@ class UiBus:
         # card_id -> the event that opened it, in opening order. What a
         # restarted notch needs to be shown again.
         self._open: dict[str, dict] = {}
-        # Confirmations waiting for the reply that asks them: card_id -> answers.
-        self._awaiting: dict[str, tuple[str, ...]] = {}
+        # Confirmations waiting for the reply that asks them:
+        # card_id -> (answers, the turn that armed it).
+        self._awaiting: dict[str, tuple[tuple[str, ...], object | None]] = {}
         self._outbox: collections.deque[dict] = collections.deque()
         self._draining = False
 
@@ -158,17 +168,30 @@ class UiBus:
             self._queue({"type": "reply", "text": shown,
                          "reply_id": reply_id, "final": final})
             if final and asks:
-                awaiting, self._awaiting = self._awaiting, {}
-                for card_id, answers in awaiting.items():
+                turn = _current_turn.get()
+                for card_id, (answers, armed_in) in list(self._awaiting.items()):
+                    if armed_in is not turn:
+                        continue
+                    del self._awaiting[card_id]
                     self._open_card_locked({
                         "type": "confirm", "card_id": card_id,
                         "prompt": shown, "answers": list(answers)})
         self._flush()
 
-    def end_turn(self) -> None:
-        """A turn ended: nothing still waiting may attach to a later reply."""
-        with self._lock:
-            self._awaiting.clear()
+    @contextlib.contextmanager
+    def turn(self) -> Iterator[None]:
+        """Mark a turn. A question it armed and never asked is dropped when it
+        ends, so it cannot attach to a later, unrelated reply."""
+        marker = object()
+        token = _current_turn.set(marker)
+        try:
+            yield
+        finally:
+            _current_turn.reset(token)
+            with self._lock:
+                for card_id, (_, armed_in) in list(self._awaiting.items()):
+                    if armed_in is marker:
+                        del self._awaiting[card_id]
 
     # ─── Cards ───────────────────────────────────────────────────────────────
 
@@ -204,25 +227,25 @@ class UiBus:
                          "prompt": prompt, "answers": list(answers)})
 
     def arm_confirm(self, card_id: str, answers: "tuple[str, ...]") -> None:
-        """A question was armed; publish it with the reply that asks it.
+        """A new question was armed; publish it with the reply that asks it.
 
-        A no-op while that card is already open or waiting, so re-arming the
-        same question -- or trimming its payload -- does not attach some later,
-        unrelated reply to it as its prompt.
+        A card already open for the same id is closed first: it showed the
+        old question, and leaving it up until (or unless) the new one is asked
+        would put buttons beside a question that is no longer the one they
+        answer.
         """
         with self._lock:
-            if card_id in self._open or card_id in self._awaiting:
-                return
-            self._awaiting[card_id] = tuple(answers)
+            if self._open.pop(card_id, None) is not None:
+                self._queue({"type": "close_card", "card_id": card_id,
+                             "reason": "replaced"})
+            self._awaiting[card_id] = (tuple(answers), _current_turn.get())
+        self._flush()
 
-    def reask_confirm(self, card_id: str) -> None:
-        """An open question was answered and is still open: the next reply
-        is its new prompt, and updates the card in place."""
+    def reask_confirm(self, card_id: str, answers: "tuple[str, ...]") -> None:
+        """The same question, re-asked after its handler answered: the reply
+        about to be given replaces the open card's prompt in place."""
         with self._lock:
-            event = self._open.get(card_id)
-            if event is None or event.get("type") != "confirm":
-                return
-            self._awaiting[card_id] = tuple(event.get("answers", ()))
+            self._awaiting[card_id] = (tuple(answers), _current_turn.get())
 
     def close_card(self, card_id: str, reason: str) -> None:
         """Close a card. Ignored for a card that is not open."""
@@ -257,8 +280,10 @@ class UiBus:
             self._acting += 1
             if self._acting == 1:
                 self._queue({"type": "lock", "locked": True})
-        self._flush()
         try:
+            # Inside the `try`: a delivery that raised would otherwise leave
+            # the count incremented with no `finally` to take it back.
+            self._flush()
             yield
         finally:
             with self._lock:

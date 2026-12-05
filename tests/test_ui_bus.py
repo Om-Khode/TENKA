@@ -324,6 +324,23 @@ def test_acting_nests_and_emits_only_on_the_edges(events):
                                    {"type": "lock", "locked": False}]
 
 
+def test_acting_unlocks_when_announcing_the_lock_raises(events):
+    """A delivery that raises past the subscriber guard (BaseException) while
+    announcing the lock must not leave the count held."""
+    def _interrupt(event):
+        if event == {"type": "lock", "locked": True}:
+            raise KeyboardInterrupt
+    ui_bus.subscribe(_interrupt)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            with ui_bus.acting():
+                pass
+    finally:
+        ui_bus.unsubscribe(_interrupt)
+    assert not ui_bus.is_acting(), "the lock count leaked"
+    assert _of(events, "lock")[-1] == {"type": "lock", "locked": False}
+
+
 def test_acting_unlocks_after_an_exception(events):
     with pytest.raises(ValueError):
         with ui_bus.acting():
@@ -655,6 +672,38 @@ async def test_the_dispatch_loop_reasks_an_answered_open_question(
         "Send it to Alex?", "Send it to Sam instead?"]
 
 
+@pytest.mark.parametrize("personality", ["tsundere", "warm_honest", "minimal"])
+@pytest.mark.asyncio
+async def test_an_unclear_answer_reasks_what_yes_will_send(
+        events, principal, monkeypatch, personality):
+    """The re-prompt replaces the card's question while "yes" still sends, so
+    it has to name what is sent and to whom -- in every personality."""
+    import assistant.actions as act
+    from assistant import personalities
+    from assistant.actions.pending_handlers import handle_pending_messaging_send
+    from assistant.io import messaging_bridge
+    sent = []
+    monkeypatch.setattr(messaging_bridge, "execute",
+                        lambda *a, **k: sent.append(a) or {"ok": True})
+    monkeypatch.setattr(personalities, "_active_loader",
+                        personalities.PersonalityLoader(personality))
+    principal(LOCAL_PRINCIPAL)
+    act.pending_messaging_send.set(
+        {"service": "chatapp", "phone": "+100", "resolved_name": "Sam",
+         "text": "running late, see you at six"})
+    ui_bus.reply("Send it?", "r0")
+    try:
+        act.pending_messaging_send.reask()
+        reply = await handle_pending_messaging_send("wait what")
+        ui_bus.reply(reply, "r1")
+        assert act.pending_messaging_send.active, "control: still asking"
+    finally:
+        act.pending_messaging_send.clear()
+    assert sent == [], "an unclear answer sent the message"
+    assert "Sam" in reply and "running late, see you at six" in reply, reply
+    assert _of(events, "confirm")[-1]["prompt"] == reply
+
+
 async def _real_speak_publishes(text, *a, **k):
     """The one thing about `tts.speak` these tests need: it publishes."""
     from assistant.io.audio.tts import _publish_reply
@@ -664,8 +713,9 @@ async def _real_speak_publishes(text, *a, **k):
 def test_a_waiting_question_is_dropped_at_turn_end(events, principal):
     principal(LOCAL_PRINCIPAL)
     q = PendingState("t_turn_end_q", answers=("yes", "no"), timeout=30.0)
-    q.set({"k": 1})
-    ui_bus.end_turn()  # the turn ended without asking it
+    with ui_bus.turn():
+        q.set({"k": 1})  # the turn ends without asking it
+    assert not ui_bus.is_open("pending:t_turn_end_q"), "still waiting after its turn"
     ui_bus.reply("Something unrelated, later.", "r1")
     q.clear()
     assert _of(events, "confirm") == []
@@ -687,6 +737,47 @@ async def test_every_queued_turn_drops_its_unasked_questions(events, monkeypatch
     ui_bus.reply("Reminder: stretch.", "r1")
     q.clear()
     assert _of(events, "reply"), "control: the later reply was published"
+    assert _of(events, "confirm") == []
+
+
+@pytest.mark.asyncio
+async def test_a_scheduled_turn_drops_its_unasked_questions(events, monkeypatch):
+    from assistant import procedure_executor as pe
+    from assistant import procedures, scheduler
+    q = PendingState("t_sched_q", answers=("yes", "no"), timeout=30.0)
+
+    async def _steps(proc, text):
+        q.set({"k": 1})  # under the scheduler's local principal; never asked
+        return types.SimpleNamespace(text="done")
+    monkeypatch.setattr(pe, "_run_procedure_steps", _steps)
+    monkeypatch.setattr(procedures, "find_by_name_or_trigger",
+                        lambda *a, **k: {"name": "p"})
+    await scheduler._async_run_handler({"task_type": "procedure", "task_goal": "p"})
+    assert q.active and q.owned_by(LOCAL_PRINCIPAL), "control: it was armed"
+    ui_bus.reply("Something unrelated, later.", "r1")
+    q.clear()
+    assert _of(events, "confirm") == []
+
+
+@pytest.mark.asyncio
+async def test_a_fired_monitor_drops_its_unasked_questions(events, monkeypatch):
+    """Through the real event bus and the dispatcher `main.py` installs."""
+    import assistant.actions as act
+    from assistant.automation.event_bus import EventBus
+    from assistant.brain.turn import run_local_intent
+    q = PendingState("t_monitor_q", answers=("yes", "no"), timeout=30.0)
+
+    async def _arms(params, llm_response, bridge):
+        q.set({"k": 1})  # under the monitor's local principal; never asked
+        return "ok"
+    monkeypatch.setattr(act.tool_registry, "get", lambda intent: _arms)
+    monkeypatch.setattr(act, "_apply_preference_defaults", lambda i, p: p)
+    bus = EventBus()
+    bus.set_turn_dispatcher(run_local_intent)
+    await bus._run_code_executor("g")
+    assert q.active and q.owned_by(LOCAL_PRINCIPAL), "control: it was armed"
+    ui_bus.reply("Something unrelated, later.", "r1")
+    q.clear()
     assert _of(events, "confirm") == []
 
 
@@ -712,15 +803,38 @@ def test_an_expired_question_closes_its_card(events, principal):
                                           "reason": "expired"}]
 
 
-def test_rearming_an_open_question_does_not_capture_a_later_reply(events, principal):
+def test_a_concurrent_turn_cannot_ask_another_turns_question(events, principal):
+    """A scheduled task can fire mid-conversation: its sentence must not
+    become the question the conversation armed, nor end it."""
+    principal(LOCAL_PRINCIPAL)
+    q = PendingState("t_concurrent_q", answers=("yes", "no"), timeout=30.0)
+    with ui_bus.turn():
+        q.set({"k": 1})
+        with ui_bus.turn():  # the other turn, interleaved
+            ui_bus.reply("Your scheduled search finished.", "r1")
+        assert _of(events, "confirm") == [], "another turn's reply asked it"
+        ui_bus.reply("Delete it?", "r2")
+    q.clear()
+    assert [c["prompt"] for c in _of(events, "confirm")] == ["Delete it?"]
+
+
+def test_a_new_arm_takes_down_the_old_question(events, principal):
+    """A new payload is a new question: the card that showed the old one
+    closes at once, and only a reply of the arming turn asks the new one."""
     principal(LOCAL_PRINCIPAL)
     q = PendingState("t_rearm_q", answers=("yes", "no"), timeout=30.0)
-    q.set([1])
-    ui_bus.reply("Read it?", "r1")
-    q.set([1, 2])  # the trim-the-payload shape
+    with ui_bus.turn():
+        q.set({"to": "Alex"})
+        ui_bus.reply("Send it to Alex?", "r1")
+    with ui_bus.turn():
+        q.set({"to": "Sam"})  # re-armed; this turn never asks it
+        assert _of(events, "close_card") == [{"type": "close_card",
+                                              "card_id": "pending:t_rearm_q",
+                                              "reason": "replaced"}]
     ui_bus.reply("Unrelated news.", "r2")
     q.clear()
-    assert [c["prompt"] for c in _of(events, "confirm")] == ["Read it?"]
+    assert [c["prompt"] for c in _of(events, "confirm")] == ["Send it to Alex?"]
+    assert ui_bus.replay() == [{"type": "lock", "locked": False}],         "an old prompt is still on screen"
 
 
 def test_a_device_overwriting_a_local_question_closes_its_card(events, principal):

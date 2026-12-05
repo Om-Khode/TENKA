@@ -344,10 +344,7 @@ async def handle_pending_messaging_disambig(text: str, bridge=None) -> str | Non
         if isinstance(inner, dict) and inner.get("needs_confirmation"):
             from ..pending import try_arm
             try_arm(_act.pending_messaging_send, inner)
-            resolved_name = inner.get("resolved_name", inner.get("phone", "someone"))
-            text_preview = inner.get("text", "")
-            if len(text_preview) > 50:
-                text_preview = text_preview[:47] + "..."
+            resolved_name, text_preview = _send_target(inner)
             return (
                 personality_say("msg_confirm") + f" (Send '{text_preview}' to {resolved_name}?)"
             )
@@ -402,7 +399,21 @@ async def handle_pending_messaging_send(text: str, bridge=None) -> str | None:
         _act.pending_messaging_send.clear()
         return None
 
-    return personality_say("msg_read_prompt")
+    # Re-asked, not replaced. "Yes" still sends, so the question has to say
+    # what it sends and to whom -- the notch's card shows this sentence as the
+    # question its buttons answer, and a generic "read it?" there would make
+    # "yes" mean something the person was never asked.
+    name, preview = _send_target(_act.pending_messaging_send.payload or {})
+    return personality_say("msg_send_reprompt", name=name, preview=preview)
+
+
+def _send_target(payload: dict) -> "tuple[str, str]":
+    """Who a pending send goes to, and a short preview of what it says."""
+    name = payload.get("resolved_name", payload.get("phone", "someone"))
+    preview = payload.get("text", "")
+    if len(preview) > 50:
+        preview = preview[:47] + "..."
+    return name, preview
 
 
 async def handle_pending_incoming_message(text: str, bridge=None) -> str | None:
