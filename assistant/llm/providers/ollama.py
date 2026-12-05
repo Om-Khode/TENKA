@@ -53,15 +53,13 @@ class OllamaProvider:
             "model": model or config.OLLAMA_MODEL,
             "messages": all_messages,
             "stream": False,
+            # A thinking model otherwise spends the token budget before answering.
+            "think": False,
             "options": {
                 "temperature": temperature if temperature is not None else 0.7,
                 "num_predict": max_tokens,
             },
         }
-
-        if is_sensitive():
-            # A thinking model otherwise spends the token budget before answering.
-            payload["think"] = False
 
         try:
             resp = requests.post(url, json=payload, timeout=config.LLM_TIMEOUT)
@@ -113,6 +111,7 @@ class OllamaProvider:
             "model": model or config.OLLAMA_MODEL,
             "messages": all_messages,
             "stream": True,
+            "think": False,
             "options": {
                 "temperature": temperature if temperature is not None else 0.7,
                 "num_predict": max_tokens,
