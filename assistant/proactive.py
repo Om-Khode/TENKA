@@ -141,6 +141,10 @@ def _run_analysis() -> None:
     global _last_nudge_time
     from . import config, memory
 
+    # The thread outlives the switch, so turning it off is honoured here.
+    if not config.PROACTIVE_ENABLED:
+        return
+
     # Throttle: don't nudge more than once every 5 minutes regardless of interval
     if time.time() - _last_nudge_time < 300:
         logger.debug("[PROACTIVE] Throttled — nudged too recently")

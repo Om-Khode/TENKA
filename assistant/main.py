@@ -66,6 +66,7 @@ from .io.esc_monitor import esc_monitor
 from .io.status_broadcaster import status, StatusPhase
 from .io.ui_bus import ui_bus
 from .overlay_manager import overlay_manager
+from .quick_settings import default_quick_settings
 from .io.audio.streaming import stop_streaming
 
 # ─── Logging Setup ────────────────────────────────────────────────────────────
@@ -3186,6 +3187,18 @@ _is_processing = False
 
 _compression_cache: dict | None = None
 _RECOMPRESS_INTERVAL = 5
+
+
+def _drop_compression_cache() -> None:
+    """A summary written in the old personality's voice is not reused."""
+    global _compression_cache
+    _compression_cache = None
+
+
+# For the local UI only: it writes `local_only` settings, so it is never handed
+# to a remote surface.
+quick_settings = default_quick_settings(
+    on_personality_switched=_drop_compression_cache)
 
 
 def _get_personality_switch_ts() -> str | None:

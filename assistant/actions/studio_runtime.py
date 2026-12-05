@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 from typing import Any, Protocol
 
@@ -24,6 +25,8 @@ from ..io.api.runtime import (
     PreferenceRecord, ProcedureRecord, Relationship, SaveOutcome, SettingRow,
     StudioRuntime, TurnRef,
 )
+
+logger = logging.getLogger("studio_runtime")
 
 _SCOPES = ("knowledge", "preferences", "procedures")
 
@@ -333,30 +336,25 @@ def _cast_env_value(cast: type, raw: str) -> Any:
         return None
 
 
-def _matches_cast(cast: type, value: Any) -> bool:
-    """Whether `value` is a legitimate value for a setting whose registry
-    entry declares `cast`. Guards the write path the read path
-    (_cast_env_value / runtime_config.setting()) both already have to
-    tolerate: a value that fails its cast was being stored as-is, then
-    silently served back as `default` by runtime_config the next time
-    anything actually read it -- Studio would show the submitted value while
-    the assistant used something else entirely.
+_CHANGED_NOT_STORED = "changed now, but could not be stored"
 
-    `bool` is checked by identity, not by attempting the cast: Python's
-    `bool("anything non-empty")` never raises, so a bare try/except would
-    accept literally any non-empty string for a toggle setting. `bool` is
-    also a subclass of `int`, so True/False must be excluded before an
-    int/float/str setting's own try/except gets a chance to accept them.
-    """
-    if cast is bool:
-        return isinstance(value, bool)
-    if isinstance(value, bool):
-        return False
-    try:
-        cast(value)
-    except (TypeError, ValueError):
-        return False
-    return True
+
+def _apply_personality(value: Any) -> None:
+    from .. import personality
+    result = personality.switch_personality(str(value))
+    if result.startswith("Unknown"):
+        raise ValueError(result)
+
+
+def _running_personality() -> str:
+    from ..personalities import get_active_personality_id
+    return get_active_personality_id()
+
+
+# Settings whose live value is not a config constant, so reloading config would
+# not apply them: (apply, read what is running). Apply runs before the value is
+# stored; ValueError refuses it.
+_APPLIERS = {"personality": (_apply_personality, _running_personality)}
 
 
 # ─── Settings ────────────────────────────────────────────────────────────
@@ -397,7 +395,10 @@ class LiveSettingsRuntime:
                 kind=_KIND_BY_CAST.get(cast, "text"),
                 value=value,
                 default=meta["default"],
-                needs_restart=bool(meta.get("needs_restart")),
+                # Per row, so a value-limited opt-in counts as waiting; the
+                # save outcome is the answer for the value actually sent.
+                needs_restart=bool(meta.get("needs_restart"))
+                or meta.get("remote_live") is not True,
                 source=source,
                 options=[],
             ))
@@ -409,7 +410,7 @@ class LiveSettingsRuntime:
     @staticmethod
     def _save_sync(changes: dict) -> SaveOutcome:
         from .. import settings as settings_facade
-        saved, rejected, restart = [], {}, []
+        saved, rejected, restart, live = [], {}, [], []
         for key, value in changes.items():
             meta = runtime_config.REGISTRY.get(key)
             if meta is None:
@@ -435,17 +436,44 @@ class LiveSettingsRuntime:
             # it -- Studio would show `value: "banana"` while the assistant
             # used something else entirely.
             cast = meta.get("cast", str)
-            if not _matches_cast(cast, value):
+            if not runtime_config.matches_cast(cast, value):
                 rejected[key] = "value does not match the setting's type"
                 continue
+            now = runtime_config.applies_remotely(meta, cast(value))
+            applier, running = _APPLIERS.get(key, (None, None)) if now else (None, None)
+            if applier:
+                before = running()
+                try:
+                    applier(value)
+                except Exception as exc:
+                    # An applier may switch and then fail on its own write.
+                    if running() != before:
+                        rejected[key] = _CHANGED_NOT_STORED
+                    elif isinstance(exc, ValueError):
+                        rejected[key] = str(exc)
+                    else:
+                        rejected[key] = f"could not save: {exc}"
+                    continue
             try:
                 settings_facade.set(key, value, source="studio")
             except Exception as exc:  # storage failure, not user error
-                rejected[key] = f"could not save: {exc}"
+                # An applier that returned has already changed what is running.
+                rejected[key] = (_CHANGED_NOT_STORED if applier
+                                 else f"could not save: {exc}")
                 continue
             saved.append(key)
-            if meta.get("needs_restart"):
-                restart.append(key)
+            (live if now else restart).append(key)
+        # What is reported as live has to be live. Only these keys are applied:
+        # a remote save must not move a setting it did not write, and only a
+        # registration that opted in (`remote_live`) is applied at all.
+        if live:
+            from .. import config
+            try:
+                config.reload_runtime_settings(only=set(live))
+            except Exception as exc:
+                logger.warning("[settings] saved but not applied: %s",
+                               type(exc).__name__)
+                restart.extend(live)
         return SaveOutcome(saved, rejected, restart)
 
 

@@ -657,7 +657,9 @@ def set_listen_to_everyone(enabled: bool) -> None:
     """Toggle open-mic mode. Persists across restarts via settings_store."""
     from ... import settings  # local import — settings initialized at startup
     settings.set("listen_to_everyone", bool(enabled), source="user")
-    config.reload_runtime_settings()
+    # Only this key: a Studio chat turn can say the phrase, and a full reload
+    # would apply whatever a remote save left waiting.
+    config.reload_runtime_settings(only={"listen_to_everyone"})
     logger.info(f"[SV] Listen to everyone: {'ON' if enabled else 'OFF'} (persisted)")
 
 

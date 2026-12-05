@@ -138,7 +138,7 @@ The wake-word model file is `assistant/models/<assistant_name>.onnx` — default
 
 | Var | Layer | Default | Purpose |
 |---|---|---|---|
-| `CAMERA_ENABLED` | env + runtime | `true` | Master switch for camera + face recognition. Off saves CPU and improves privacy. **Restart required**. |
+| `CAMERA_ENABLED` | env + runtime | `true` | Master switch for camera + face recognition. Off saves CPU and improves privacy. `/set` applies at once; from Studio only turning it off does, turning it on waits for a restart. |
 | `CAMERA_INDEX` | env | `0` | Which camera to use if you have multiple. |
 | `CAMERA_MAX_WIDTH` | env | `1280` | Frame width cap. Lower = less CPU. |
 | `FACE_RECOGNITION_TOLERANCE` | env + runtime | `0.5` | Match strictness (0.4 strict — 0.6 loose). Lower = fewer false positives but more rejections of you on bad lighting. |
@@ -171,6 +171,17 @@ Voiceprint storage: `~/TENKA/memory/voiceprint.npz`.
 | `KNOWLEDGE_APPROVAL_MODE` | env | `immediate` | Code-executor service-knowledge approval flow. `immediate` asks right after the successful retry; `deferred` asks on the next unrelated interaction (less intrusive). |
 
 Both kill-switches accept `false`, `0`, or `no` to disable. See `assistant/knowledge_graph.py` and knowledge-graph spec for details.
+
+---
+
+## Notch
+
+Both are read by the notch window, which is not built yet, so changing them has no visible effect today.
+
+| Var | Layer | Default | Purpose |
+|---|---|---|---|
+| `NOTCH_POSITION` | env + runtime | `top_center` | Where the notch sits: `top_left`, `top_center` or `top_right`. |
+| `NOTCH_AUTOHIDE` | env + runtime | `false` | Hide the notch while there is nothing to show. |
 
 ---
 
