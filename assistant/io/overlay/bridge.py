@@ -216,6 +216,9 @@ class NotchBridge(QObject):
     focusWanted = Signal(bool)          # host gives or takes the keyboard
     dragFinished = Signal(int, int)     # host moves the window, then we save
     changed = Signal()                  # one notify for every property below
+    # `held` alone: it changes from inside QML updates (a lock closing a
+    # dialog), where a `changed` would re-evaluate every binding mid-update.
+    heldChanged = Signal()
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -382,7 +385,7 @@ class NotchBridge(QObject):
     autohide = Property(bool, lambda self: self._autohide, notify=changed)
     shown = Property(bool, _shown, notify=changed)
     focused = Property(bool, lambda self: self._focused, notify=changed)
-    held = Property(bool, lambda self: bool(self._held), notify=changed)
+    held = Property(bool, lambda self: bool(self._held), notify=heldChanged)
     messages = Property(QObject, lambda self: self._messages, constant=True)
 
     def _get_place(self) -> str:
@@ -714,7 +717,7 @@ class NotchBridge(QObject):
         before = bool(self._held)
         (self._held.add if on else self._held.discard)(str(name))
         if bool(self._held) != before:
-            self.changed.emit()
+            self.heldChanged.emit()
 
     @Slot(bool)
     def wantFocus(self, on: bool) -> None:  # noqa: N802 (QML name)

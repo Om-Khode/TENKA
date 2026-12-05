@@ -289,6 +289,7 @@ class NotchHost(QObject):
         window.destroyed.connect(self._outside.stop)
 
         bridge.changed.connect(self.sync)
+        bridge.heldChanged.connect(self._on_held)
         bridge.focusWanted.connect(self._focus)
         bridge.dragFinished.connect(self._on_drag)
         window.shellRectChanged.connect(self.apply_mask)
@@ -331,11 +332,13 @@ class NotchHost(QObject):
             self._set_flag(Qt.WindowDoesNotAcceptFocus, True)
         if self.win.isVisible() != bridge.shown:
             self.win.setVisible(bridge.shown)
-        if self._held and not bridge.held:
+        self._watch_outside()
+
+    def _on_held(self) -> None:
+        if self._held and not self.bridge.held:
             # A press that closed the dialog is not a press elsewhere.
             self._pointer.reset()
-        self._held = bridge.held
-        self._watch_outside()
+        self._held = self.bridge.held
 
     # ─── A press elsewhere collapses ─────────────────────────────────────────
 
@@ -389,7 +392,12 @@ class NotchHost(QObject):
         rect = self.win.property("shellRect").toRect().adjusted(-1, -1, 1, 1)
         old = self.win.mask()
         if old.boundingRect() != rect:
-            self._prev_mask, self._mask_changed = old, time.monotonic()
+            # While it animates this runs every frame: keep every shape of
+            # the last moment, not just the last frame's.
+            now = time.monotonic()
+            if now - self._mask_changed < MASK_GRACE_S:
+                old = old.united(self._prev_mask)
+            self._prev_mask, self._mask_changed = old, now
         self.win.setMask(QRegion(rect))
 
     def place(self, force: bool = False) -> None:

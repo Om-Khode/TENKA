@@ -1239,3 +1239,45 @@ def test_the_win32_pointer_reports_each_new_press_once():
     u.release(0x04)
     u.press(0x05)                               # an X button is not a click
     assert not ptr.pressed()
+
+
+# ─── Review round 2 (6f) ─────────────────────────────────────────────────────
+
+def test_a_press_that_shrank_the_panel_is_inside_while_it_animates(notch):
+    """With motion on the shape changes every frame; the shape of a moment
+    ago is every frame's, not only the last one's."""
+    b, win, host, _ = notch
+    b.reducedMotion = False
+    b.apply(dict(type="user_said", text="hi"))
+    b.apply(dict(type="confirm", card_id="pending:q:1", prompt="Sure?", answers=["yes"]))
+    b.open()
+    pump(700)                                   # the open animation finishes
+    old = win.property("shellRect").toRect()
+    point = win.position() + QPoint(old.center().x(), old.bottom() - 4)
+    b.apply(dict(type="close_card", card_id="pending:q:1", reason="answered"))
+    pump(150)                                   # mid-animation
+    host._pointer.press(point)
+    _settle_poll()
+    assert b.mode == "expanded", "mid-animation"
+    pump(400)                                   # settled, still within the grace
+    assert win.property("shellRect").toRect().height() < old.height() - 20
+    assert not win.mask().translated(win.position()).contains(point)
+    host._pointer.press(point)
+    _settle_poll()
+    assert b.mode == "expanded", "after the animation"
+
+
+def test_locking_with_a_dialog_open_closes_it_without_a_binding_loop(notch):
+    b, win, host, warnings = notch
+    b.apply(dict(type="ask_secret", card_id="a:1", title="Unlock"))
+    b.openPrivate()
+    pump(40)
+    dialog = win.findChild(QObject, "openDialog")
+    QMetaObject.invokeMethod(dialog, "open")    # offscreen: nothing on screen
+    pump(40)
+    assert b.held
+    b.apply(dict(type="lock", locked=True))
+    assert not dialog.property("visible"), "closed at once, not later"
+    pump(40)
+    assert not b.held
+    assert warnings == []
