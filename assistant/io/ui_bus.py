@@ -80,6 +80,7 @@ class UiBus:
         self._lock = threading.RLock()
         self._subscribers: list[Callable[[dict], None]] = []
         self._acting = 0
+        self._mic_on = False
         # card_id -> the event that opened it, in opening order. What a
         # restarted notch needs to be shown again.
         self._open: dict[str, dict] = {}
@@ -280,6 +281,15 @@ class UiBus:
         self._flush()
         return True
 
+    def confirm_answers(self, card_id: str) -> "tuple[str, ...] | None":
+        """The answers of confirmation card `card_id` if it is on screen now;
+        `None` for any other card, or one not (or no longer) shown."""
+        with self._lock:
+            event = self._open.get(card_id)
+            if event is None or event.get("type") != "confirm":
+                return None
+            return tuple(event["answers"])
+
     def is_open(self, card_id: str) -> bool:
         with self._lock:
             return card_id in self._open or card_id in self._awaiting
@@ -319,12 +329,26 @@ class UiBus:
         with self._lock:
             return self._acting > 0
 
+    # ─── Microphone ──────────────────────────────────────────────────────────
+
+    def mic_state(self, on: bool) -> None:
+        """Whether the microphone is recording now (`stt.Recorder`), so the
+        notch's mic button shows what really happened. Published on change."""
+        with self._lock:
+            if self._mic_on == bool(on):
+                return
+            self._mic_on = bool(on)
+            self._queue({"type": "mic_state", "on": self._mic_on})
+        self._flush()
+
     # ─── Replay ──────────────────────────────────────────────────────────────
 
     def replay(self) -> list[dict]:
-        """What a notch that just (re)started needs: lock state, open cards."""
+        """What a notch that just (re)started needs: lock state, the mic if it
+        is recording, open cards."""
         with self._lock:
-            return ([{"type": "lock", "locked": self._acting > 0}]
+            mic = ([{"type": "mic_state", "on": True}] if self._mic_on else [])
+            return ([{"type": "lock", "locked": self._acting > 0}] + mic
                     + [dict(e) for e in self._open.values()])
 
 

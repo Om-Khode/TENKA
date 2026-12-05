@@ -95,6 +95,9 @@ class PendingState(Generic[T]):
         self._ts: float = 0.0
         self._principal: Optional[str] = None
         self._foreign_attempts: int = 0
+        # Bumped on every arm: a card names the question, not the state, so
+        # a button pressed on a replaced card cannot answer its successor.
+        self._arm_seq: int = 0
 
     def set(self, payload: T, *,
             principal: "Optional[str] | _AmbientPrincipal" = AMBIENT_PRINCIPAL,
@@ -127,6 +130,12 @@ class PendingState(Generic[T]):
                            if isinstance(principal, _AmbientPrincipal)
                            else principal)
         self._foreign_attempts = 0
+        previous_card = self.card_id
+        self._arm_seq += 1
+        if self._has_card():
+            # Ends the card of the question this one replaces (a no-op if
+            # none was shown) before the new one is announced.
+            _ui_bus.close_card(previous_card, "replaced")
         self._announce()
 
     # ─── The notch's confirmation card ───────────────────────────────────
@@ -138,18 +147,17 @@ class PendingState(Generic[T]):
 
     @property
     def card_id(self) -> str:
-        return f"pending:{self.name}"
+        """The card of the question armed now: `pending:<name>:<arm>`."""
+        return f"pending:{self.name}:{self._arm_seq}"
 
     def _has_card(self) -> bool:
         return self.answers is not None and not self.sensitive_input
 
     def _announce(self) -> None:
-        if not self._has_card():
-            return
-        if self._principal == LOCAL_PRINCIPAL:
+        # A question armed by anyone else gets no card; `set` has already
+        # closed the card of the one it replaced.
+        if self._has_card() and self._principal == LOCAL_PRINCIPAL:
             _ui_bus.arm_confirm(self.card_id, self.answers)
-        else:
-            _ui_bus.close_card(self.card_id, "replaced")
 
     def reask(self) -> None:
         """Its handler answered and the question is still open: the reply

@@ -583,11 +583,11 @@ def test_a_voice_armed_question_raises_a_confirm_card(events, principal):
     q.clear()
 
     assert _of(events, "confirm") == [{"type": "confirm",
-                                       "card_id": "pending:t_voice_q",
+                                       "card_id": "pending:t_voice_q:1",
                                        "prompt": "Delete the file?",
                                        "answers": ["yes", "no"]}]
     assert _of(events, "close_card") == [{"type": "close_card",
-                                          "card_id": "pending:t_voice_q",
+                                          "card_id": "pending:t_voice_q:1",
                                           "reason": "closed"}]
 
 
@@ -640,7 +640,7 @@ def test_an_answered_question_still_open_updates_its_card(events, principal):
     confirms = _of(events, "confirm")
     assert [c["prompt"] for c in confirms] == [
         "Move it to Downloads?", "Move it to Desktop instead?"]
-    assert {c["card_id"] for c in confirms} == {"pending:t_reask_q"}
+    assert {c["card_id"] for c in confirms} == {"pending:t_reask_q:1"}
 
 
 @pytest.mark.asyncio
@@ -799,7 +799,7 @@ def test_an_expired_question_closes_its_card(events, principal):
     time.sleep(0.03)
     assert q.payload is None
     assert _of(events, "close_card") == [{"type": "close_card",
-                                          "card_id": "pending:t_expiring_q",
+                                          "card_id": "pending:t_expiring_q:1",
                                           "reason": "expired"}]
 
 
@@ -829,7 +829,7 @@ def test_a_new_arm_takes_down_the_old_question(events, principal):
     with ui_bus.turn():
         q.set({"to": "Sam"})  # re-armed; this turn never asks it
         assert _of(events, "close_card") == [{"type": "close_card",
-                                              "card_id": "pending:t_rearm_q",
+                                              "card_id": "pending:t_rearm_q:1",
                                               "reason": "replaced"}]
     ui_bus.reply("Unrelated news.", "r2")
     q.clear()
@@ -843,7 +843,7 @@ def test_a_device_overwriting_a_local_question_closes_its_card(events, principal
     q.set({"k": 1})
     ui_bus.reply("Shall I?", "r1")
     q.set({"k": 2}, principal="device:phone")
-    assert _of(events, "close_card")[-1]["card_id"] == "pending:t_overwrite_q"
+    assert _of(events, "close_card")[-1]["card_id"] == "pending:t_overwrite_q:1"
     q.clear()
 
 
@@ -875,7 +875,9 @@ async def test_an_announced_message_raises_its_card_with_the_announcement(
     confirms = _of(events, "confirm")
     assert len(confirms) == 1, f"events: {events}"
     assert "Sam" in confirms[0]["prompt"]
-    assert confirms[0]["card_id"] == "pending:incoming_messages"
+    # A card id names one arming: `pending:<state>:<arm>`.
+    assert confirms[0]["card_id"] == act.pending_incoming_messages.card_id
+    assert confirms[0]["card_id"].startswith("pending:incoming_messages:")
 
 
 def test_subscribers_never_run_under_the_bus_lock(events, principal):

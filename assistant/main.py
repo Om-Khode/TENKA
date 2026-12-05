@@ -66,6 +66,7 @@ from .io.esc_monitor import esc_monitor
 from .io.status_broadcaster import status, StatusPhase
 from .io.ui_bus import ui_bus
 from .overlay_manager import overlay_manager
+from .notch_control import NotchControl
 from .quick_settings import default_quick_settings
 from .io.audio.streaming import stop_streaming
 
@@ -3200,6 +3201,34 @@ def _drop_compression_cache() -> None:
 quick_settings = default_quick_settings(
     on_personality_switched=_drop_compression_cache)
 
+# The bridge the notch's mic button records through, set once `async_main`
+# has built it. Until then the button does nothing.
+_notch_bridge: "UnityBridge | None" = None
+
+
+async def _notch_mic(on: bool) -> None:
+    """The notch's mic button: the same start and stop as Unity's push-to-talk
+    (`on_unity_event`'s `start_listening` / `stop_listening`), not a copy."""
+    bridge = _notch_bridge
+    if bridge is None:
+        return
+    await on_unity_event(
+        {"event": "start_listening" if on else "stop_listening"}, bridge)
+
+
+def _notch_recording_session() -> "int | None":
+    """The recording in progress, by `recorder.session`; `None` if none."""
+    return recorder.session if recorder.is_recording else None
+
+
+def _notch_discard_recording(session: int) -> None:
+    """Stop recording `session` without transcribing it -- no pipeline, no
+    turn. Another recording running by now is left alone."""
+    if recorder.is_recording and recorder.session == session:
+        recorder.stop()
+        status.set(StatusPhase.IDLE)
+        logger.info("[MIC] notch recording discarded")
+
 
 def _get_personality_switch_ts() -> str | None:
     """Return the timestamp of the last personality switch, or None."""
@@ -3696,7 +3725,7 @@ async def _on_wake_word_detected(bridge: UnityBridge):
 
 async def async_main():
     """Main async entry point."""
-    global _wake_listener, _session_resume_context
+    global _wake_listener, _session_resume_context, _notch_bridge
 
     logger.info("=" * 60)
     logger.info("  TENKA — Voice Assistant (Python)")
@@ -3896,6 +3925,13 @@ async def async_main():
     # immediate visual confirmation (overlay auto-hides after ~1.2s).
     abort.on_abort(lambda _reason: status.set(StatusPhase.STOPPED))
     esc_monitor.start()
+    # Before `start`, so the child's first `ready` already has a handler.
+    _notch_control = NotchControl(
+        _input_queue, _overlay_loop, _notch_mic, quick_settings,
+        recording_session=_notch_recording_session,
+        discard_recording=_notch_discard_recording)
+    overlay_manager.set_handler(_notch_control.handle)
+    overlay_manager.set_on_gone(_notch_control.child_gone)
     overlay_manager.start()
     status.set(StatusPhase.IDLE)
 
@@ -4023,6 +4059,7 @@ async def async_main():
 
     # Create the bridge — terminal-only mode swaps in a no-op stub.
     bridge = UnityBridge() if config.UNITY_ENABLED else NullBridge()
+    _notch_bridge = bridge
 
     # Set up the event callback — wraps on_unity_event to pass bridge
     async def event_handler(event):

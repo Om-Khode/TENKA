@@ -43,6 +43,7 @@ EXAMPLES = {
     "save_result": {"type": "save_result", "key": "k", "saved": False,
                     "reason": "out of range", "needs_restart": False},
     "prefs": {"type": "prefs", "position": "top_centre", "autohide": True},
+    "mic_state": {"type": "mic_state", "on": True},
     "cmd": {"type": "cmd", "cmd": "quit"},
     "chat": {"type": "chat", "text": "what time is it"},
     "mic": {"type": "mic", "on": True},
@@ -169,12 +170,15 @@ def test_every_ui_bus_event_parses_as_a_to_overlay_type():
         bus.close_card("c1", "closed")
         bus.notice("done", "Finished", "body")
         with bus.acting():
-            pass
+            bus.mic_state(True)
+            replay = bus.replay()
+            bus.mic_state(False)
     finally:
         current_principal.reset(token)
     kinds = {e["type"] for e in got}
     assert kinds == {"user_said", "reply", "secret", "ask_secret", "confirm",
-                     "close_card", "notice", "lock"}, kinds
+                     "close_card", "notice", "lock", "mic_state"}, kinds
+    got += replay
     for event in got + bus.replay():
         r = parse_event(encode(event))
         assert r.ok, (event["type"], r.error)

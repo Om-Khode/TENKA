@@ -20,7 +20,9 @@ class QuickSettings:
     """`appliers[key](value)` runs before the value is stored, and raising
     refuses the save. `choice_sources[key]()` supplies choices known only at
     runtime. `value_sources` and `hint_sources` override the stored value and
-    the registered hint where the truth lives elsewhere."""
+    the registered hint where the truth lives elsewhere. `also_accepts[key]`
+    is a predicate for values a choice key takes besides its listed choices
+    (the notch's dragged position)."""
 
     def __init__(
         self,
@@ -29,11 +31,13 @@ class QuickSettings:
         *,
         value_sources: dict[str, Callable] | None = None,
         hint_sources: dict[str, Callable] | None = None,
+        also_accepts: dict[str, Callable[[Any], bool]] | None = None,
     ) -> None:
         self._appliers = appliers or {}
         self._choice_sources = choice_sources or {}
         self._value_sources = value_sources or {}
         self._hint_sources = hint_sources or {}
+        self._also_accepts = also_accepts or {}
 
     def _choices(self, key: str, spec: QuickSpec) -> list[str]:
         source = self._choice_sources.get(key)
@@ -76,7 +80,9 @@ class QuickSettings:
         if spec.control == "slider" and not spec.minimum <= value <= spec.maximum:
             return _refused(f"must be between {spec.minimum} and {spec.maximum}")
         if spec.control == "choice" and value not in self._choices(key, spec):
-            return _refused("not one of the choices")
+            accepts = self._also_accepts.get(key)
+            if accepts is None or not accepts(value):
+                return _refused("not one of the choices")
 
         applier = self._appliers.get(key)
         if applier:
@@ -138,6 +144,7 @@ def default_quick_settings(
 ) -> QuickSettings:
     """The instance TENKA runs with."""
     from . import personality
+    from .notch_control import is_dragged_position
     from .personalities import get_active_personality_id
 
     def switch(name: str) -> None:
@@ -152,4 +159,5 @@ def default_quick_settings(
         choice_sources={"personality": personality.list_personalities},
         value_sources={"personality": get_active_personality_id},
         hint_sources={"wake_word_enabled": _wake_hint},
+        also_accepts={"notch_position": is_dragged_position},
     )

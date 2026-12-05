@@ -62,12 +62,30 @@ class AbortController:
             except Exception as e:
                 logger.warning("[abort] subscriber raised: %s", e)
 
+    def interrupt(self, reason: str = "user") -> None:
+        """Run the subscribers (stop speech, show Stopped) without latching
+        the flag. For a stop pressed while nothing is acting: a latched flag
+        would be read by the next task that checks it without resetting."""
+        with self._lock:
+            subs = list(self._subscribers)
+        logger.info("[abort] interrupt: %s", reason)
+        for cb in subs:
+            try:
+                cb(reason)
+            except Exception as e:
+                logger.warning("[abort] subscriber raised: %s", e)
+
     def reset(self) -> None:
         with self._lock:
             self._aborted = False
             self._reason = None
             self._last_reset_ts = time.time()
         logger.debug("[abort] reset")
+
+    def has_tasks(self) -> bool:
+        """Is any task registered -- something that will read the flag?"""
+        with self._lock:
+            return bool(self._tasks)
 
     def register_task(self, task_id: str) -> None:
         with self._lock:
