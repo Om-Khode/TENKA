@@ -53,7 +53,7 @@ def setting(
     needs_restart: bool = False,
     local_only: bool = False,
     quick: QuickSpec | None = None,
-    defer_remote: bool = False,
+    remote_live: bool | tuple = False,
 ) -> Any:
     """Register and resolve a runtime-configurable setting.
 
@@ -61,8 +61,12 @@ def setting(
 
     `local_only` marks a setting no remote surface may write.
     `quick` lists it in the quick-settings panel.
-    `defer_remote` marks a setting that governs whose voice is obeyed: a remote
-    save is stored but not applied until a restart or a reload at this computer.
+    `remote_live` opts a setting into being applied the moment a remote surface
+    saves it: True for any value, or a tuple of the only values that may be
+    (the narrowing ones). By default a remote save is stored and waits for a
+    restart or a reload at this computer. Never opt in anything that turns on a
+    sensor or a cloud send, takes over a browser, changes who is obeyed, or
+    weakens a safety check.
     """
     REGISTRY[key] = {
         "default": default,
@@ -71,7 +75,7 @@ def setting(
         "needs_restart": needs_restart,
         "local_only": local_only,
         "quick": quick,
-        "defer_remote": defer_remote,
+        "remote_live": remote_live,
     }
 
     return resolve(key)
@@ -123,11 +127,19 @@ def matches_cast(cast: type, value: Any) -> bool:
     return True
 
 
+def applies_remotely(meta: dict, value: Any) -> bool:
+    """Whether a remote save of `value` may take effect at once."""
+    allowed = meta.get("remote_live", False)
+    return allowed is True or bool(allowed) and value in allowed
+
+
 def reload_all() -> dict[str, Any]:
     """Re-resolve every registered setting. Returns {key: new_value}.
 
-    Called from main.py after init_db(), and after /set or /reset commands.
-    Callers must assign the returned values to their module globals.
+    Reached only through `config.reload_runtime_settings()`, which assigns the
+    values to its module globals: all of them at startup and after a change made
+    at this computer, or only the keys named. Anything a remote turn can reach
+    must name its keys, or it also applies what a remote save left waiting.
     """
     results = {}
     for key, meta in REGISTRY.items():
@@ -137,7 +149,7 @@ def reload_all() -> dict[str, Any]:
             needs_restart=meta.get("needs_restart", False),
             local_only=meta.get("local_only", False),
             quick=meta.get("quick"),
-            defer_remote=meta.get("defer_remote", False),
+            remote_live=meta.get("remote_live", False),
         )
     return results
 

@@ -621,12 +621,10 @@ LISTEN_TO_EVERYONE: bool = _runtime_setting(
     "listen_to_everyone", False, cast=bool,
     description="If true, speaker verification is disabled — anyone can issue commands. "
                 "Also toggled by the 'listen to everyone' voice phrase.",
-    defer_remote=True,
 )
 FOLLOWUP_TIMER: float = _runtime_setting(
     "followup_timer", FOLLOW_UP_LISTEN_SECONDS, cast=float,
     description="Seconds the assistant listens for a follow-up utterance after TTS finishes.",
-    defer_remote=True,  # the follow-up window does not verify the speaker
 )
 FOLLOW_UP_LISTEN_SECONDS = FOLLOWUP_TIMER  # keep legacy name in sync
 
@@ -635,6 +633,7 @@ TTS_SPEED = _runtime_setting(
     description="TTS speech rate multiplier (0.5–2.0). Lower = slower & clearer, higher = faster.",
     quick=_QuickSpec("Voice speed", "How fast she talks. 1.0 is normal.", "Voice",
                      "slider", minimum=0.5, maximum=2.0, step=0.05, order=30),
+    remote_live=True,
 )
 VOCAL_VOICE_ENABLED = _runtime_setting(
     "vocal_voice_enabled", VOCAL_VOICE_ENABLED, cast=bool,
@@ -642,6 +641,7 @@ VOCAL_VOICE_ENABLED = _runtime_setting(
     quick=_QuickSpec("Voice effect",
                      "Pitch, EQ and tremolo effects on her voice. Off uses plain voices.",
                      "Voice", "toggle", order=20),
+    remote_live=True,
 )
 VOCAL_CASUAL_LANGUAGE = _runtime_setting(
     "vocal_casual_language", VOCAL_CASUAL_LANGUAGE, cast=bool,
@@ -654,13 +654,13 @@ ACTIVE_PERSONALITY = _runtime_setting(
                 "Changes take effect immediately — no restart needed.",
     quick=_QuickSpec("Personality", "How she talks to you.", "Personality",
                      "choice", order=40),
+    remote_live=True,
 )
 
 # ─── Wake Word ────
 WAKE_WORD_SENSITIVITY: float = _runtime_setting(
     "wake_word_sensitivity", WAKE_WORD_THRESHOLD, cast=float,
     description="openWakeWord detection threshold (0.0–1.0). Lower = more sensitive.",
-    defer_remote=True,  # decides what sound opens a turn
 )
 WAKE_WORD_THRESHOLD = WAKE_WORD_SENSITIVITY  # keep legacy name in sync
 
@@ -681,13 +681,11 @@ WAKE_WORD_ENABLED = _runtime_setting(
 SPEAKER_VERIFY_ENABLED = _runtime_setting(
     "speaker_verify_enabled", SPEAKER_VERIFY_ENABLED, cast=bool,
     description="Master switch for speaker verification. Off = any speaker is trusted.",
-    defer_remote=True,
 )
 SPEAKER_VERIFY_THRESHOLD = _runtime_setting(
     "speaker_verify_threshold", SPEAKER_VERIFY_THRESHOLD, cast=float,
     description="SV cosine similarity threshold (0.0–1.0). Lower if it rejects you often, "
                 "higher if impostors slip through.",
-    defer_remote=True,
 )
 
 # ─── Camera / Face ────
@@ -699,6 +697,7 @@ CAMERA_ENABLED = _runtime_setting(
                      "Face recognition, and looking when you ask. Pictures can be "
                      "sent to a cloud model, and some are kept on disk.",
                      "Privacy", "toggle", order=50),
+    remote_live=(False,),  # off only: on starts a sensor
 )
 FACE_RECOGNITION_TOLERANCE = _runtime_setting(
     "face_recognition_tolerance", FACE_RECOGNITION_TOLERANCE, cast=float,
@@ -715,6 +714,7 @@ PROACTIVE_ENABLED = _runtime_setting(
                      "can be sent to a cloud model. Off stops suggestions only; "
                      "reminders and background reflection carry on.",
                      "Privacy", "toggle", order=70),
+    remote_live=(False,),  # off only: on sends history to a cloud model
 )
 PROACTIVE_MODE = _runtime_setting(
     "proactive_mode", PROACTIVE_MODE, cast=str,
@@ -741,6 +741,7 @@ ACTIVITY_ENABLED = _runtime_setting(
                      "doing. For apps set to cloud, that text goes to a cloud model. "
                      "Turning it off stops reading at once.",
                      "Privacy", "toggle", order=60),
+    remote_live=(False,),  # off only; local_only refuses Studio either way
 )
 ACTIVITY_DEFAULT_POLICY = _runtime_setting(
     "activity_default_policy", "local", cast=str,
@@ -982,6 +983,7 @@ NOTCH_POSITION: str = _runtime_setting(
     description="Where the notch sits: top_left, top_center or top_right.",
     quick=_QuickSpec("Position", "Where the notch sits on screen.", "Notch",
                      "choice", choices=("top_left", "top_center", "top_right"), order=80),
+    remote_live=True,
 )
 
 NOTCH_AUTOHIDE: bool = _runtime_setting(
@@ -989,6 +991,7 @@ NOTCH_AUTOHIDE: bool = _runtime_setting(
     description="Hide the notch while there is nothing to show.",
     quick=_QuickSpec("Auto-hide", "Hide the notch while there is nothing to show.",
                      "Notch", "toggle", order=90),
+    remote_live=True,
 )
 
 # ─── Event monitor settings ───────────────────────────────────────────

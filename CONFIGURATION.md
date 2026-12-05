@@ -138,7 +138,7 @@ The wake-word model file is `assistant/models/<assistant_name>.onnx` — default
 
 | Var | Layer | Default | Purpose |
 |---|---|---|---|
-| `CAMERA_ENABLED` | env + runtime | `true` | Master switch for camera + face recognition. Off saves CPU and improves privacy. Applies at once. |
+| `CAMERA_ENABLED` | env + runtime | `true` | Master switch for camera + face recognition. Off saves CPU and improves privacy. `/set` applies at once; from Studio only turning it off does, turning it on waits for a restart. |
 | `CAMERA_INDEX` | env | `0` | Which camera to use if you have multiple. |
 | `CAMERA_MAX_WIDTH` | env | `1280` | Frame width cap. Lower = less CPU. |
 | `FACE_RECOGNITION_TOLERANCE` | env + runtime | `0.5` | Match strictness (0.4 strict — 0.6 loose). Lower = fewer false positives but more rejections of you on bad lighting. |

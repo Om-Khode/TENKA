@@ -188,15 +188,15 @@ async def test_camera_off_from_studio_takes_effect():
 @pytest.mark.asyncio
 async def test_a_studio_save_applies_only_the_live_keys_it_wrote():
     """Rows stored by someone else, or waiting for a restart, stay put."""
-    before = (config.ACTIVITY_DEFAULT_POLICY, config.FOLLOWUP_TIMER,
+    before = (config.ACTIVITY_DEFAULT_POLICY, config.TTS_SPEED,
               config.STUDIO_API_PORT)
     settings.set("activity_default_policy", "cloud")  # stored, never reloaded
-    settings.set("followup_timer", 41.0)
+    settings.set("tts_speed", 1.7)
     outcome = await LiveSettingsRuntime().save(
         {"camera_enabled": False, "studio_api_port": 9999})
     assert outcome.restart_required == ["studio_api_port"]
     assert config.CAMERA_ENABLED is False
-    assert (config.ACTIVITY_DEFAULT_POLICY, config.FOLLOWUP_TIMER,
+    assert (config.ACTIVITY_DEFAULT_POLICY, config.TTS_SPEED,
             config.STUDIO_API_PORT) == before
 
 
@@ -233,28 +233,50 @@ async def test_a_personality_saved_from_studio_really_switches():
     assert get_active_personality_id() == "minimal"
 
 
-# ─── Settings that govern whose voice is obeyed ─────────────────────────────
+# ─── What a Studio save may apply at once ───────────────────────────────────
+
+# The whole opt-in list. Adding to it is a security decision.
+REMOTE_LIVE = {
+    "tts_speed": True,
+    "vocal_voice_enabled": True,
+    "personality": True,
+    "notch_position": True,
+    "notch_autohide": True,
+    "camera_enabled": (False,),
+    "proactive_enabled": (False,),
+    "activity_enabled": (False,),
+}
 
 # key -> (config constant, a value that differs from the default)
-OBEDIENCE = {
+MUST_WAIT = {
     "listen_to_everyone": ("LISTEN_TO_EVERYONE", True),
     "speaker_verify_enabled": ("SPEAKER_VERIFY_ENABLED", False),
     "speaker_verify_threshold": ("SPEAKER_VERIFY_THRESHOLD", 0.01),
     "followup_timer": ("FOLLOW_UP_LISTEN_SECONDS", 600.0),
     "wake_word_sensitivity": ("WAKE_WORD_THRESHOLD", 0.001),
+    "browser_prefer_extension": ("BROWSER_PREFER_EXTENSION", False),
+    "verify_enabled": ("VERIFY_ENABLED", False),
+    "dialog_engagement_gate_enabled": ("DIALOG_ENGAGEMENT_GATE_ENABLED", False),
 }
 
 
-def test_which_settings_wait_for_this_computer():
-    config.reload_runtime_settings()  # the mark must survive re-registration
-    assert {k for k, m in runtime_config.REGISTRY.items()
-            if m.get("defer_remote")} == set(OBEDIENCE)
+def test_only_the_listed_settings_opt_in():
+    config.reload_runtime_settings()  # the opt-in must survive re-registration
+    assert {k: m["remote_live"] for k, m in runtime_config.REGISTRY.items()
+            if m.get("remote_live")} == REMOTE_LIVE
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("key", sorted(OBEDIENCE))
-async def test_a_studio_save_does_not_apply_who_is_obeyed(key):
-    name, value = OBEDIENCE[key]
+async def test_a_setting_registered_without_opting_in_waits(monkeypatch):
+    _register(monkeypatch, "brand_new_thing", 3, int, None)
+    outcome = await LiveSettingsRuntime().save({"brand_new_thing": 4})
+    assert outcome.restart_required == ["brand_new_thing"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", sorted(MUST_WAIT))
+async def test_a_studio_save_waits_unless_opted_in(key):
+    name, value = MUST_WAIT[key]
     before = getattr(config, name)
     assert before != value, "control: the save asks for a change"
 
@@ -275,14 +297,73 @@ async def test_a_studio_save_does_not_apply_who_is_obeyed(key):
     assert getattr(config, name) == value
 
 
-@pytest.mark.parametrize("key", sorted(OBEDIENCE))
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key,name", [("camera_enabled", "CAMERA_ENABLED"),
+                                      ("proactive_enabled", "PROACTIVE_ENABLED")])
+async def test_only_the_off_direction_applies_from_studio(monkeypatch, key, name):
+    monkeypatch.setattr(config, name, True)
+    off = await LiveSettingsRuntime().save({key: False})
+    assert (off.restart_required, getattr(config, name)) == ([], False)
+
+    on = await LiveSettingsRuntime().save({key: True})
+    assert on.restart_required == [key]
+    assert getattr(config, name) is False
+
+
+@pytest.mark.parametrize("enabled,passes", [(False, 0), (True, 1)])
+def test_a_running_nudge_analyzer_honours_off(monkeypatch, enabled, passes):
+    """Why proactive off may be reported as applied."""
+    from assistant import proactive
+
+    loaded = []
+    monkeypatch.setattr(config, "PROACTIVE_ENABLED", enabled)
+    monkeypatch.setattr(proactive, "_last_nudge_time", 0.0)
+    monkeypatch.setattr(proactive, "_load_recent_turns",
+                        lambda memory: loaded.append(1) or [])
+    monkeypatch.setattr(proactive, "_load_recent_facts", lambda memory: [])
+    monkeypatch.setattr(proactive, "_check_idle", lambda *a: None)
+    proactive._run_analysis()
+    assert len(loaded) == passes
+
+
+@pytest.mark.parametrize("key", sorted(k for k in MUST_WAIT))
 def test_set_at_the_keyboard_still_applies_at_once(key):
     from assistant import slash_commands
 
-    name, value = OBEDIENCE[key]
+    name, value = MUST_WAIT[key]
     out = slash_commands.handle(f"/set {key} {value}")
     assert getattr(config, name) == value
     assert "Restart required" not in out
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_the_listen_phrase_applies_only_its_own_key(enabled):
+    """A Studio chat turn can say it."""
+    from assistant.io.audio import speaker_verify
+
+    waiting = {k: v for k, v in MUST_WAIT.items() if k != "listen_to_everyone"}
+    before = {k: getattr(config, name) for k, (name, _) in waiting.items()}
+    outcome = await LiveSettingsRuntime().save(
+        {k: v for k, (_, v) in waiting.items()})
+    assert sorted(outcome.restart_required) == sorted(waiting)
+
+    speaker_verify.set_listen_to_everyone(enabled)
+    assert config.LISTEN_TO_EVERYONE is enabled
+    assert {k: getattr(config, name)
+            for k, (name, _) in waiting.items()} == before
+
+
+@pytest.mark.asyncio
+async def test_studio_says_when_a_personality_changed_but_was_not_stored(monkeypatch):
+    personality.init_personality_db()
+    monkeypatch.setattr(settings, "set", _fail)
+    outcome = await LiveSettingsRuntime().save(
+        {"personality": "minimal", "tts_speed": 1.5})
+    assert outcome.saved == []
+    assert outcome.rejected["personality"] == "changed now, but could not be stored"
+    assert outcome.rejected["tts_speed"].startswith("could not save")
+    assert get_active_personality_id() == "minimal"
 
 
 def test_personality_goes_through_the_existing_switch():

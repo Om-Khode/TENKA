@@ -348,11 +348,6 @@ def _apply_personality(value: Any) -> None:
 _APPLIERS = {"personality": _apply_personality}
 
 
-def _waits_when_saved_here(meta: dict) -> bool:
-    """Whether a save from Studio takes effect only later."""
-    return bool(meta.get("needs_restart") or meta.get("defer_remote"))
-
-
 # ─── Settings ────────────────────────────────────────────────────────────
 class LiveSettingsRuntime:
     async def all(self) -> list[SettingRow]:
@@ -391,7 +386,10 @@ class LiveSettingsRuntime:
                 kind=_KIND_BY_CAST.get(cast, "text"),
                 value=value,
                 default=meta["default"],
-                needs_restart=_waits_when_saved_here(meta),
+                # Per row, so a value-limited opt-in counts as waiting; the
+                # save outcome is the answer for the value actually sent.
+                needs_restart=bool(meta.get("needs_restart"))
+                or meta.get("remote_live") is not True,
                 source=source,
                 options=[],
             ))
@@ -432,21 +430,29 @@ class LiveSettingsRuntime:
             if not runtime_config.matches_cast(cast, value):
                 rejected[key] = "value does not match the setting's type"
                 continue
+            now = runtime_config.applies_remotely(meta, cast(value))
+            applier = _APPLIERS.get(key) if now else None
+            if applier:
+                try:
+                    applier(value)
+                except ValueError as exc:
+                    rejected[key] = str(exc)
+                    continue
+                except Exception as exc:
+                    rejected[key] = f"could not save: {exc}"
+                    continue
             try:
-                if key in _APPLIERS:
-                    _APPLIERS[key](value)
                 settings_facade.set(key, value, source="studio")
-            except ValueError as exc:
-                rejected[key] = str(exc)
-                continue
             except Exception as exc:  # storage failure, not user error
-                rejected[key] = f"could not save: {exc}"
+                # An applier that returned has already changed what is running.
+                rejected[key] = ("changed now, but could not be stored"
+                                 if applier else f"could not save: {exc}")
                 continue
             saved.append(key)
-            (restart if _waits_when_saved_here(meta) else live).append(key)
+            (live if now else restart).append(key)
         # What is reported as live has to be live. Only these keys are applied:
-        # a remote save must not move a setting it did not write, and one that
-        # has to wait does.
+        # a remote save must not move a setting it did not write, and only a
+        # registration that opted in (`remote_live`) is applied at all.
         if live:
             from .. import config
             try:
