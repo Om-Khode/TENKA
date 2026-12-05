@@ -32,6 +32,7 @@ import numpy as np
 from datetime import datetime
 
 from . import memory
+from .core import sensitive_input
 
 logger = logging.getLogger("recording")
 
@@ -307,10 +308,14 @@ def _flush_chunk(session_id: str, buffers: list[np.ndarray], transcribe_func):
 
     cleaned = transcript.strip()
     if cleaned.lower().rstrip(".!?,") in _STOP_PHRASES:
-        logger.info(f"[RECORDING] Detected stop command in transcript: {cleaned!r}")
+        logger.info("[RECORDING] Detected stop command in transcript: "
+                    f"{sensitive_input.loggable(cleaned)!r}")
         _voice_stop_event.set()
         return
 
+    # Masked whole, before the slice below: a truncated phrase would no longer
+    # be recognised as one.
+    cleaned = sensitive_input.loggable(cleaned)
     memory.save_chunk(session_id, _chunk_index, cleaned)
-    logger.info(f"[RECORDING] Chunk {_chunk_index} saved ({len(transcript)} chars): {transcript[:60]}...")
+    logger.info(f"[RECORDING] Chunk {_chunk_index} saved ({len(transcript)} chars): {cleaned[:60]}...")
     _chunk_index += 1

@@ -96,13 +96,16 @@ pending_messaging_disambig = pending_registry.register(PendingState("messaging_d
 pending_incoming_messages = pending_registry.register(PendingState("incoming_messages", timeout=30.0))
 pending_monitor_disambig = pending_registry.register(PendingState("monitor_disambig", timeout=30.0))
 teaching_session = pending_registry.register(PendingState("teaching_session", timeout=300.0))
-pending_backup_confirm_phrase = pending_registry.register(PendingState("backup_confirm_phrase", timeout=180.0))
+pending_backup_confirm_phrase = pending_registry.register(PendingState("backup_confirm_phrase", timeout=180.0,
+                                                          sensitive_input=True))
 # 300s: the "I don't have an OAuth app yet" branch sends the user off to
 # create one, enable the Drive API, and set a scope. Each step also
 # .touch()es, so this is a per-step silence budget, not a total budget.
 pending_backup_oauth = pending_registry.register(PendingState("backup_oauth", timeout=300.0))
-pending_backup_unlock_phrase = pending_registry.register(PendingState("backup_unlock_phrase", timeout=60.0))
-pending_backup_restore_phrase = pending_registry.register(PendingState("backup_restore_phrase", timeout=60.0))
+pending_backup_unlock_phrase = pending_registry.register(PendingState("backup_unlock_phrase", timeout=60.0,
+                                                         sensitive_input=True))
+pending_backup_restore_phrase = pending_registry.register(PendingState("backup_restore_phrase", timeout=60.0,
+                                                         sensitive_input=True))
 
 _destructive_disclosed: bool = False
 

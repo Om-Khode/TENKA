@@ -23,6 +23,7 @@ import numpy as np
 import sounddevice as sd
 
 from ... import config
+from ...core import sensitive_input
 
 logger = logging.getLogger("stt")
 
@@ -182,7 +183,7 @@ def _transcribe_whisper_cpp(audio: np.ndarray) -> str:
 
         result = resp.json()
         text = result.get("text", "").strip()
-        logger.info(f"whisper.cpp result: \"{text}\"")
+        logger.info(f"whisper.cpp result: \"{sensitive_input.loggable(text)}\"")
         return text
 
     except requests.ConnectionError:
@@ -211,7 +212,7 @@ def _transcribe_faster_whisper(audio: np.ndarray) -> str:
     )
 
     text = " ".join(seg.text for seg in segments).strip()
-    logger.info(f"faster-whisper result: \"{text}\"")
+    logger.info(f"faster-whisper result: \"{sensitive_input.loggable(text)}\"")
     return text
 
 

@@ -1049,6 +1049,7 @@ def _guard_signatures(region):
 # split out of the pipeline -- disappears from here and is named in the
 # failure. A new one has to be added deliberately.
 _PINNED_GUARDS = {
+    "_gate:sensitive_input": 1,
     "_gate:slash_command": 1,
     "_gate:batch_teaching": 1,
     "_gate:teaching_trigger": 1,
