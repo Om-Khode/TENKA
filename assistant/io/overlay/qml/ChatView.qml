@@ -21,7 +21,8 @@ Column {
         property bool follow: true
         property bool placing: false
         readonly property bool atEnd: contentY + height >= originY + contentHeight - 1
-        function toEnd() { placing = true; positionViewAtEnd(); placing = false; follow = true }
+        // Laid out first, so the end is where the newest row really is.
+        function toEnd() { placing = true; forceLayout(); positionViewAtEnd(); placing = false; follow = true }
         function keepUp() { if (follow) toEnd() }
         onContentYChanged: if (!placing) follow = atEnd
         onVisibleChanged: if (visible) { follow = true; Qt.callLater(keepUp) }
@@ -42,6 +43,13 @@ Column {
         onContentHeightChanged: Qt.callLater(keepUp)
         onCountChanged: Qt.callLater(keepUp)
         onHeightChanged: Qt.callLater(keepUp)
+        // The model itself, too: at the cap a row in and a row out leave
+        // count and content height as they were.
+        Connections {
+            target: notch.messages
+            function onRowsInserted() { Qt.callLater(list.keepUp) }
+            function onDataChanged() { Qt.callLater(list.keepUp) }
+        }
         delegate: Item {
             id: row
             required property string who
@@ -95,12 +103,13 @@ Column {
             Repeater {
                 model: notch.confirmCard.answers || []
                 NButton {
+                    objectName: "answerButton"
                     required property var modelData
                     height: 30; implicitHeight: 30
                     text: modelData.label
                     enabled: !notch.confirmCard.sent
                     ink: enabled ? Theme.fg : Theme.dim
-                    onClicked: notch.answer(notch.confirmCard.card_id, modelData.text)
+                    onClicked: { notch.answer(notch.confirmCard.card_id, modelData.text); list.toEnd() }
                 }
             }
         }

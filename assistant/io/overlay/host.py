@@ -22,7 +22,8 @@ What `NotchHost` holds to:
   host polls the mouse buttons (`Win32Pointer`; no hook, nothing kept). A
   new press outside the shape and Stop collapses the notch as Esc does --
   unless the notch is being dragged or one of its own dialogs is open
-  (`bridge.held`).
+  (`bridge.held`). Inside means the shape (as it is or was within
+  `MASK_GRACE_S`) or any other visible window of this app.
 - **Not in screenshots.** `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`
   on each window as it is shown, and again after a flag change.
 - **On a screen.** A remembered position whose shell would sit outside
@@ -34,6 +35,7 @@ from __future__ import annotations
 import ctypes
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -263,6 +265,7 @@ class Win32Pointer:
 
 
 OUTSIDE_POLL_MS = 40
+MASK_GRACE_S = 1.0      # the shape a moment ago still counts as the notch
 
 
 class NotchHost(QObject):
@@ -277,6 +280,9 @@ class NotchHost(QObject):
         self._fg = foreground or Win32Foreground()
         self._previous: "int | None" = None     # foreground before we took it
         self._pointer = pointer or Win32Pointer()
+        self._held = False
+        self._prev_mask = QRegion()
+        self._mask_changed = 0.0
         self._outside = QTimer(self)
         self._outside.setInterval(OUTSIDE_POLL_MS)
         self._outside.timeout.connect(self._check_outside)
@@ -325,6 +331,10 @@ class NotchHost(QObject):
             self._set_flag(Qt.WindowDoesNotAcceptFocus, True)
         if self.win.isVisible() != bridge.shown:
             self.win.setVisible(bridge.shown)
+        if self._held and not bridge.held:
+            # A press that closed the dialog is not a press elsewhere.
+            self._pointer.reset()
+        self._held = bridge.held
         self._watch_outside()
 
     # ─── A press elsewhere collapses ─────────────────────────────────────────
@@ -358,17 +368,28 @@ class NotchHost(QObject):
         self.bridge.collapse()          # as Esc: focus goes back the same way
 
     def _inside(self, pos: QPoint) -> bool:
-        """`pos` (global) is on what takes clicks: the shape or Stop."""
-        if self.win.mask().translated(self.win.position()).contains(pos):
+        """`pos` (global) is on the notch: its shape -- as it is, or as it was
+        a moment ago, so a press that shrank it is not outside it -- or any
+        other visible window of this app (Stop, a context menu, a popup)."""
+        shape = self.win.mask()
+        if time.monotonic() - self._mask_changed < MASK_GRACE_S:
+            shape = shape.united(self._prev_mask)
+        if shape.translated(self.win.position()).contains(pos):
             return True
-        stop = self.stop_win
-        return bool(stop is not None and stop.isVisible()
-                    and stop.geometry().contains(pos))
+        for window in self.app.topLevelWindows():
+            if window == self.win or not window.isVisible():
+                continue
+            if window.geometry().contains(pos):
+                return True
+        return False
 
     def apply_mask(self) -> None:
         """Only the visible shape takes clicks; the rest of the window passes
         them to whatever is underneath."""
         rect = self.win.property("shellRect").toRect().adjusted(-1, -1, 1, 1)
+        old = self.win.mask()
+        if old.boundingRect() != rect:
+            self._prev_mask, self._mask_changed = old, time.monotonic()
         self.win.setMask(QRegion(rect))
 
     def place(self, force: bool = False) -> None:

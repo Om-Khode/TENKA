@@ -246,6 +246,7 @@ class NotchBridge(QObject):
         self._reduced_motion = False
         self._focused = False
         self._held: set[str] = set()    # dialogs/popups of ours now open
+        self._reopen: "dict | None" = None  # private card collapsed while shown
         self._pending_sets: dict[str, object] = {}
         # Seam: writes `text` to the clipboard marked private; True if done.
         self.write_clipboard: "Callable[[str], bool]" = write_private_clipboard
@@ -584,6 +585,8 @@ class NotchBridge(QObject):
         card_id = str(e.get("card_id", ""))
         self._cards.pop(card_id, None)
         self._forget_copy(self._private.pop(card_id, None))
+        if self._reopen is not None and self._reopen["card_id"] == card_id:
+            self._reopen = None
         if not self._private and self._tab == "private":
             self._tab = "chat"
 
@@ -668,13 +671,18 @@ class NotchBridge(QObject):
 
     @Slot()
     def open(self) -> None:
-        """Expand, on the tab it was left on if that still exists: a private
-        card put away by a collapse is one click from where it was."""
+        """Expand on Chat -- or on the private tab, if it was showing when
+        the notch was collapsed and the same card is still the one on show,
+        and no question is waiting (that is answered in Chat)."""
         if self._locked:
             return
-        self._mode = "expanded"
-        if self._tab not in self.tabs:
-            self._tab = "chat"
+        card, self._reopen = self._reopen, None
+        self._mode, self._tab = "expanded", "chat"
+        top = self._top_private()
+        if (card is not None and top is not None and not self._confirm_card()
+                and top["card_id"] == card["card_id"]
+                and top.get("body") == card.get("body")):
+            self._tab = "private"
         self._forget_passing_cards()
         self._voice = False
         self._settle()
@@ -682,6 +690,9 @@ class NotchBridge(QObject):
 
     @Slot()
     def collapse(self) -> None:
+        self._reopen = (self._top_private()
+                        if self._mode == "expanded" and self._tab == "private"
+                        else None)
         self._mode = "pill"
         self._voice = False
         self._forget_passing_cards()

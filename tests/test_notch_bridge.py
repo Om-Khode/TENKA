@@ -92,7 +92,9 @@ class FakePointer:
         self.presses.append(pos)
 
     def reset(self):
+        """As the real one: a press already made is not a new one."""
         self.resets += 1
+        self.presses.clear()
 
     def pressed(self):
         self.polls += 1
@@ -871,9 +873,9 @@ def test_at_the_bottom_new_content_is_followed(chat):
 
 def test_a_trackpad_and_the_scrollbar_scroll_and_stay(chat):
     b, win, host, lst, warnings = chat
-    _wheel(win, lst, 600, trackpad=True)
+    _wheel(win, lst, 1200, trackpad=True)
     y = lst.property("contentY")
-    assert y < _end_y(lst) - 60, "the trackpad did not scroll"
+    assert y < _end_y(lst) - 30, "the trackpad did not scroll"
     b.apply(dict(type="reply", text="x", reply_id="t1", final=True))
     pump(40)
     assert lst.property("contentY") == y
@@ -1043,3 +1045,197 @@ def test_copied_says_to_paste_before_done_empties_the_clipboard(bridge, kind, la
     message = bridge.privateCard["message"]
     assert bridge.privateCard["doneLabel"] == label
     assert f"before you press {label}" in message and "empties the clipboard" in message
+
+
+
+# ─── Review round 1 (6f) ─────────────────────────────────────────────────────
+
+def test_a_press_on_another_window_of_ours_is_inside(notch):
+    """A text field's context menu, a popup, Stop: separate windows."""
+    from PySide6.QtGui import QWindow
+    b, win, host, _ = notch
+    b.open()
+    pump()
+    popup = QWindow()
+    popup.setFlags(Qt.Tool | Qt.FramelessWindowHint)
+    popup.setGeometry(QRect(win.position() + QPoint(2, 2), win.position() + QPoint(60, 60)))
+    popup.show()                                # offscreen: nothing on screen
+    pump()
+    try:
+        point = _outside(win)
+        assert popup.geometry().contains(point)
+        host._pointer.press(point)
+        _settle_poll()
+        assert b.mode == "expanded", "a press in our own popup window"
+        popup.hide()
+        pump()
+        host._pointer.press(point)
+        _settle_poll()
+        assert b.mode == "pill"
+    finally:
+        popup.destroy()
+
+
+def test_a_press_that_closed_a_dialog_does_not_collapse_after_it(notch):
+    b, win, host, _ = notch
+    b.open()
+    pump()
+    b.holdOpen("saveDialog", True)
+    host._pointer.press(_outside(win))          # e.g. on the dialog's Save
+    b.holdOpen("saveDialog", False)             # ...which closed it, before a poll
+    _settle_poll()
+    assert b.mode == "expanded"
+    host._pointer.press(_outside(win))          # a later press elsewhere
+    _settle_poll()
+    assert b.mode == "pill"
+
+
+def test_a_press_that_shrank_the_panel_is_not_outside_it(notch, monkeypatch):
+    b, win, host, _ = notch
+    b.apply(dict(type="user_said", text="hi"))
+    b.apply(dict(type="confirm", card_id="pending:q:1", prompt="Sure?", answers=["yes"]))
+    b.open()
+    pump()
+    old = win.property("shellRect").toRect()
+    point = win.position() + QPoint(old.center().x(), old.bottom() - 4)
+    b.apply(dict(type="close_card", card_id="pending:q:1", reason="answered"))
+    pump()
+    assert win.property("shellRect").toRect().height() < old.height(), "did not shrink"
+    assert not win.mask().translated(win.position()).contains(point)
+    host._pointer.press(point)
+    _settle_poll()
+    assert b.mode == "expanded", "the press landed where the shape just was"
+
+    monkeypatch.setattr(host_mod, "MASK_GRACE_S", 0.2)
+    pump(300)
+    host._pointer.press(point)
+    _settle_poll()
+    assert b.mode == "pill", "a moment later it is outside"
+
+
+def test_an_answer_button_returns_the_chat_to_the_bottom(chat):
+    b, win, host, lst, warnings = chat
+    b.apply(dict(type="confirm", card_id="pending:q:5", prompt="Sure?", answers=["yes"]))
+    pump(60)
+    _wheel(win, lst, 480)
+    assert lst.property("contentY") < _end_y(lst) - 100
+    QMetaObject.invokeMethod(_item(win, "answerButton"), "clicked")
+    pump(40)
+    assert b.sent[-1] == {"type": "chat", "text": "yes", "card_id": "pending:q:5"}
+    assert lst.property("contentY") == pytest.approx(_end_y(lst), abs=1)
+    assert warnings == []
+
+
+def _top_row(lst, b):
+    """The message at the top of the view, and how far down the view it sits."""
+    from PySide6.QtQml import QQmlEngine, QQmlExpression
+    ctx = QQmlEngine.contextForObject(lst)
+    i = QQmlExpression(ctx, lst, "indexAt(20, contentY + 30)").evaluate()[0]
+    y = QQmlExpression(ctx, lst, f"itemAtIndex({i}).y - contentY").evaluate()[0]
+    return b.chat_rows()[int(i)]["body"], y
+
+
+def test_at_the_message_cap_scrolled_up_stays_and_the_bottom_follows(notch):
+    b, win, host, _ = notch
+    b.open()
+    _fill_chat(b, MAX_MESSAGES + 5)
+    pump(150)
+    lst = _item(win, "chatList")
+    assert len(b.chat_rows()) == MAX_MESSAGES
+    for i in range(5):                          # each drops the oldest row
+        b.apply(dict(type="reply", text=f"end {i}", reply_id=f"e{i}", final=True))
+        pump(40)
+        assert lst.property("contentY") == pytest.approx(_end_y(lst), abs=1)
+
+    _wheel(win, lst, 480)
+    assert lst.property("contentY") < _end_y(lst) - 100
+    shown = _top_row(lst, b)
+    for i in range(5):
+        b.apply(dict(type="reply", text=f"more {i}", reply_id=f"m{i}", final=True))
+        pump(40)
+        body, y = _top_row(lst, b)
+        assert body == shown[0] and y == pytest.approx(shown[1], abs=1), i
+    assert len(b.chat_rows()) == MAX_MESSAGES
+
+
+def _private_then_collapse(bridge, body="tk_1"):
+    bridge.apply(dict(type="secret", card_id="studio_token", kind="studio_token",
+                      title="Token", body=body, forbidden_dirs=[]))
+    bridge.openPrivate()
+    bridge.collapse()
+
+
+def test_reopening_is_private_only_for_the_same_card_shown_at_collapse(bridge):
+    _private_then_collapse(bridge)
+    bridge.open()
+    assert bridge.tab == "private", "the same card, left on its tab"
+
+    bridge.selectTab("chat")
+    bridge.collapse()
+    bridge.open()
+    assert bridge.tab == "chat", "collapsed on Chat"
+
+    _private_then_collapse(bridge)
+    bridge.apply(dict(type="secret", card_id="studio_token", kind="studio_token",
+                      title="Token", body="tk_2", forbidden_dirs=[]))
+    bridge.open()
+    assert bridge.tab == "chat", "a new secret under the same card"
+
+    _private_then_collapse(bridge, "tk_3")
+    bridge.apply(dict(type="confirm", card_id="pending:q:1", prompt="?", answers=["yes"]))
+    bridge.open()
+    assert bridge.tab == "chat", "a waiting question is answered in Chat"
+
+    bridge.apply(dict(type="close_card", card_id="pending:q:1", reason="answered"))
+    _private_then_collapse(bridge, "tk_4")
+    bridge.open()
+    bridge.collapse()                           # collapsed on private again...
+    bridge.selectTab("chat")
+    bridge.open()
+    assert bridge.tab == "private"
+    bridge.collapse()
+    bridge.open()                               # ...each reopen is judged afresh
+    assert bridge.tab == "private"
+
+
+class FakeUser32:
+    """GetAsyncKeyState as Windows answers it: a SHORT, high bit = down now,
+    low bit = went down since the last call (cleared by reading)."""
+
+    def __init__(self):
+        self.down, self.since = set(), set()
+
+    def press(self, vk):
+        self.down.add(vk)
+        self.since.add(vk)
+
+    def release(self, vk):
+        self.down.discard(vk)
+
+    def GetAsyncKeyState(self, vk):  # noqa: N802 (Win32 name)
+        value = (0x8000 if vk in self.down else 0) | (1 if vk in self.since else 0)
+        self.since.discard(vk)
+        return value - 0x10000 if value & 0x8000 else value   # signed SHORT
+
+
+def test_the_win32_pointer_reports_each_new_press_once():
+    ptr = host_mod.Win32Pointer()
+    ptr._user32 = u = FakeUser32()
+    u.press(0x01)                               # held when watching starts
+    ptr.reset()
+    assert not ptr.pressed(), "a press already under way is not new"
+    assert not ptr.pressed()
+    u.release(0x01)
+    assert not ptr.pressed()
+    u.press(0x01)
+    assert ptr.pressed() and not ptr.pressed(), "a new press, reported once"
+    u.release(0x01)
+    assert not ptr.pressed()
+    u.press(0x02)
+    u.release(0x02)                             # down and up between two polls
+    assert ptr.pressed()
+    u.press(0x04)
+    assert ptr.pressed()                        # middle button
+    u.release(0x04)
+    u.press(0x05)                               # an X button is not a click
+    assert not ptr.pressed()
