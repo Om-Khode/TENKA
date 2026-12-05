@@ -84,14 +84,21 @@ from .self_knowledge import handle_self_knowledge  # noqa: F401  (registers via 
 
 from ..pending import PendingState, pending_registry
 
+# `answers=` marks a genuine yes/confirm question: the notch draws it as a card
+# whose buttons send exactly these words, which the handler already accepts
+# from the keyboard. Every other question is answered by typing.
 pending_file_search = pending_registry.register(PendingState("file_search", timeout=60.0))
-pending_destructive = pending_registry.register(PendingState("destructive", timeout=60.0))
-pending_camera_settings = pending_registry.register(PendingState("camera_settings", timeout=60.0))
+pending_destructive = pending_registry.register(PendingState("destructive", timeout=60.0,
+                                                answers=("confirm", "cancel")))
+pending_camera_settings = pending_registry.register(PendingState("camera_settings", timeout=60.0,
+                                                    answers=("yes", "no")))
 pending_forget_face = pending_registry.register(PendingState("forget_face", timeout=30.0))
 pending_oauth_setup = pending_registry.register(PendingState("oauth_setup", timeout=120.0))
 pending_device_auth = pending_registry.register(PendingState("device_auth", timeout=120.0))
-pending_knowledge_approval = pending_registry.register(PendingState("knowledge_approval", timeout=60.0))
-pending_messaging_send = pending_registry.register(PendingState("messaging_send", timeout=60.0))
+pending_knowledge_approval = pending_registry.register(PendingState("knowledge_approval", timeout=60.0,
+                                                       answers=("yes", "no")))
+pending_messaging_send = pending_registry.register(PendingState("messaging_send", timeout=60.0,
+                                                   answers=("yes", "no")))
 pending_messaging_disambig = pending_registry.register(PendingState("messaging_disambig", timeout=60.0))
 pending_incoming_messages = pending_registry.register(PendingState("incoming_messages", timeout=30.0))
 pending_monitor_disambig = pending_registry.register(PendingState("monitor_disambig", timeout=30.0))
@@ -116,6 +123,7 @@ _search_result_queue: _queue.Queue = _queue.Queue()
 
 # ─── Capability grants for the turn in flight ────────────────────────────
 
+import contextlib as _contextlib
 import contextvars as _contextvars
 import dataclasses as _dataclasses
 
@@ -776,37 +784,48 @@ async def execute(intent: str, params: dict, llm_response: str = "",
     # Look up the handler; fall back to handle_unknown
     handler = tool_registry.get(intent) or handle_unknown
 
-    try:
-        # Check if the handler is async (new handlers)
-        import asyncio
-        if asyncio.iscoroutinefunction(handler):
-            # Pass _from_planner to code_executor if it accepts it
-            import inspect
-            sig = inspect.signature(handler)
-            if '_from_planner' in sig.parameters:
-                result = await handler(params, llm_response, bridge,
-                                       _from_planner=_from_planner)
+    # The notch accepts nothing but Stop while a handler may be driving the
+    # desktop. Which handlers may is read off the capability table, not kept
+    # as a list: an intent that needs EXECUTE -- and every intent nobody
+    # classified, which defaults to EXECUTE -- holds the lock; one that needs
+    # less (small talk, the time, a note) does not. Taken only after both
+    # gates have passed, so a refused intent touches nothing. Every dispatch
+    # passes here -- a direct turn, a planner step, a scheduled search, a
+    # fired monitor, the internal browser/app targets -- and it nests.
+    from ..io.ui_bus import ui_bus as _ui_bus
+    with (_ui_bus.acting() if _required is Capability.EXECUTE
+          else _contextlib.nullcontext()):
+        try:
+            # Check if the handler is async (new handlers)
+            import asyncio
+            if asyncio.iscoroutinefunction(handler):
+                # Pass _from_planner to code_executor if it accepts it
+                import inspect
+                sig = inspect.signature(handler)
+                if '_from_planner' in sig.parameters:
+                    result = await handler(params, llm_response, bridge,
+                                           _from_planner=_from_planner)
+                else:
+                    result = await handler(params, llm_response, bridge)
             else:
-                result = await handler(params, llm_response, bridge)
-        else:
-            result = handler(params, llm_response)
-        logger.info(f"Executed '{intent}': {result}")
+                result = handler(params, llm_response)
+            logger.info(f"Executed '{intent}': {result}")
 
-        # Track successful preference application
-        # If a preference was applied and the handler completed without
-        # the user correcting it, record the successful use.
-        _pref_key = params.get("_pref_applied")
-        if _pref_key:
-            try:
-                from .. import preferences
-                preferences.record_preference_used(_pref_key)
-                logger.debug(f"Preference '{_pref_key}' applied successfully")
-            except Exception:
-                pass
+            # Track successful preference application
+            # If a preference was applied and the handler completed without
+            # the user correcting it, record the successful use.
+            _pref_key = params.get("_pref_applied")
+            if _pref_key:
+                try:
+                    from .. import preferences
+                    preferences.record_preference_used(_pref_key)
+                    logger.debug(f"Preference '{_pref_key}' applied successfully")
+                except Exception:
+                    pass
 
-        return result
-    except Exception as e:
-        logger.error(f"Error executing '{intent}': {e}")
-        return f"Sorry, I encountered an error: {e}"
+            return result
+        except Exception as e:
+            logger.error(f"Error executing '{intent}': {e}")
+            return f"Sorry, I encountered an error: {e}"
 
 

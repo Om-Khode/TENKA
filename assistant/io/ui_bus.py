@@ -1,0 +1,308 @@
+# assistant/io/ui_bus.py
+"""What TENKA says, what she was told, and whether she is acting right now.
+
+A process-local fan-out for the desktop notch. Producers in this process call
+one method per kind of event; each subscriber gets a plain dict whose `type` is
+the method's name (`acting()` publishes `lock`). Nothing here knows the notch
+exists: `overlay_manager` subscribes and forwards over its pipe.
+
+Four rules, each enforced here rather than at the call sites, because a call
+site is something a future caller forgets:
+
+- **Only the person at this machine is shown.** `user_said` publishes only
+  under the local principal. `reply` publishes under the local principal or
+  under none at all -- no turn, which is TENKA's own proactive speech -- and
+  never under a device's. A Studio turn's text is not displayed as if it had
+  been typed here.
+- **A secret is never published, except as a secret.** Text that the detectors
+  in `core/sensitive_input` recognise, or that answers a question asking for a
+  secret, is replaced by its placeholder; the rest goes through
+  `redact_secrets`. `secret()` is the one method that carries a body unmasked,
+  and it exists so the private card is the only way such text reaches a screen.
+- **A subscriber cannot hurt the publisher.** One that raises is logged by
+  exception type only -- never the event, which would put a message body in
+  the log -- and the others still run.
+- **Subscribers never run under the bus lock, and see events in order.** State
+  changes and queueing happen under the lock; delivery happens after it is
+  released, by whichever caller finds the outbox not already being drained.
+  A subscriber may publish, and a second thread may publish mid-delivery:
+  both only queue, and the one drainer delivers everything in order.
+
+`confirm` cards come from `pending.py`, not from any handler, and only for a
+question whose state declares the answers a button may send. Armed by the
+local principal, the card is published with the next reply TENKA gives --
+the sentence that asked it -- so its prompt is the real question rather than
+a label. A question still open after its handler answered is re-asked the
+same way, updating the card in place. A question waits only for a reply of
+the turn that armed it (`turn()`), and is dropped when that turn ends.
+
+Layering: io/ -- imports core/ only.
+"""
+from __future__ import annotations
+
+import collections
+import contextlib
+import contextvars
+import logging
+import threading
+from typing import Callable, Iterator, Literal
+
+from ..core import sensitive_input
+from ..core.principal import LOCAL_PRINCIPAL, current_principal
+from ..core.redact import redact_secrets
+
+logger = logging.getLogger("ui_bus")
+
+_current_turn: contextvars.ContextVar["object | None"] =     contextvars.ContextVar("tenka_ui_turn", default=None)
+"""The turn in flight, as `UiBus.turn()` marks it; `None` outside any turn.
+
+A question waits for the reply *of the turn that armed it*. Turns run
+concurrently -- a scheduled task can fire mid-conversation -- so "the next
+reply" alone would let one turn's sentence become another turn's question,
+and one turn ending would drop another's question before it was asked."""
+
+NoticeKind = Literal["reminder", "done", "attention"]
+NOTICE_KINDS: frozenset[str] = frozenset({"reminder", "done", "attention"})
+
+
+def _scrub(text: str, *, answer: bool) -> str:
+    """`text` as it may be shown. `answer`: this is something the user said."""
+    if answer:
+        if sensitive_input.is_sensitive(text, LOCAL_PRINCIPAL):
+            return sensitive_input.PLACEHOLDER
+    elif sensitive_input.looks_secret(text):
+        return sensitive_input.PLACEHOLDER
+    return redact_secrets(text)
+
+
+class UiBus:
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._subscribers: list[Callable[[dict], None]] = []
+        self._acting = 0
+        # card_id -> the event that opened it, in opening order. What a
+        # restarted notch needs to be shown again.
+        self._open: dict[str, dict] = {}
+        # Confirmations waiting for the reply that asks them:
+        # card_id -> (answers, the turn that armed it).
+        self._awaiting: dict[str, tuple[tuple[str, ...], object | None]] = {}
+        self._outbox: collections.deque[dict] = collections.deque()
+        self._draining = False
+
+    # ─── Subscribers ─────────────────────────────────────────────────────────
+
+    def subscribe(self, callback: Callable[[dict], None]) -> None:
+        with self._lock:
+            self._subscribers.append(callback)
+
+    def unsubscribe(self, callback: Callable[[dict], None]) -> None:
+        with self._lock:
+            with contextlib.suppress(ValueError):
+                self._subscribers.remove(callback)
+
+    def _queue(self, event: dict) -> None:
+        """Call with the lock held. Delivered by the next `_flush`."""
+        self._outbox.append(event)
+
+    def _flush(self) -> None:
+        """Deliver queued events, in order, with the lock released."""
+        with self._lock:
+            if self._draining:
+                return  # the caller already draining will deliver it
+            self._draining = True
+        try:
+            while True:
+                with self._lock:
+                    if not self._outbox:
+                        # Released in the same critical section that saw the
+                        # outbox empty, so a publisher that queues next finds
+                        # nobody draining and drains it itself.
+                        self._draining = False
+                        return
+                    event = self._outbox.popleft()
+                    subscribers = list(self._subscribers)
+                for callback in subscribers:
+                    try:
+                        callback(event)
+                    except Exception as e:
+                        # The type only. The message may quote the event.
+                        logger.warning("[ui_bus] subscriber raised %s on %s",
+                                       type(e).__name__, event.get("type"))
+        except BaseException:
+            with self._lock:
+                self._draining = False
+            raise
+
+    def _publish(self, event: dict) -> None:
+        with self._lock:
+            self._queue(event)
+        self._flush()
+
+    # ─── Conversation ────────────────────────────────────────────────────────
+
+    def user_said(self, text: str) -> None:
+        """Something the person at this machine typed or said."""
+        if current_principal.get() != LOCAL_PRINCIPAL:
+            return
+        if not text or not text.strip():
+            return
+        self._publish({"type": "user_said", "text": _scrub(text, answer=True)})
+
+    def reply(self, text: str, reply_id: str, final: bool = True, *,
+              asks: bool = True) -> None:
+        """Something TENKA said.
+
+        `final=False` carries the next piece of reply `reply_id`; `final=True`
+        carries its whole text, replacing the pieces. A reply that is not
+        streamed is a single final event.
+
+        `asks=False` for a message that cannot be the question a confirmation
+        is waiting for -- a link put beside the reply, not the reply.
+        """
+        if current_principal.get() not in (None, LOCAL_PRINCIPAL):
+            return
+        if not text or not text.strip():
+            return
+        shown = _scrub(text, answer=False)
+        with self._lock:
+            self._queue({"type": "reply", "text": shown,
+                         "reply_id": reply_id, "final": final})
+            if final and asks:
+                turn = _current_turn.get()
+                for card_id, (answers, armed_in) in list(self._awaiting.items()):
+                    if armed_in is not turn:
+                        continue
+                    del self._awaiting[card_id]
+                    self._open_card_locked({
+                        "type": "confirm", "card_id": card_id,
+                        "prompt": shown, "answers": list(answers)})
+        self._flush()
+
+    @contextlib.contextmanager
+    def turn(self) -> Iterator[None]:
+        """Mark a turn. A question it armed and never asked is dropped when it
+        ends, so it cannot attach to a later, unrelated reply."""
+        marker = object()
+        token = _current_turn.set(marker)
+        try:
+            yield
+        finally:
+            _current_turn.reset(token)
+            with self._lock:
+                for card_id, (_, armed_in) in list(self._awaiting.items()):
+                    if armed_in is marker:
+                        del self._awaiting[card_id]
+
+    # ─── Cards ───────────────────────────────────────────────────────────────
+
+    def _open_card_locked(self, event: dict) -> None:
+        self._open[event["card_id"]] = event
+        self._queue(event)
+
+    def _open_card(self, event: dict) -> None:
+        with self._lock:
+            self._open_card_locked(event)
+        self._flush()
+
+    def secret(self, card_id: str, kind: str, title: str, body: str,
+               forbidden_dirs: list[str]) -> None:
+        """A one-time secret for a private card. The only unmasked body."""
+        self._open_card({"type": "secret", "card_id": card_id, "kind": kind,
+                         "title": title, "body": body,
+                         "forbidden_dirs": list(forbidden_dirs)})
+
+    def ask_secret(self, card_id: str, title: str) -> None:
+        """Ask for a secret through a private input instead of the chat."""
+        self._open_card({"type": "ask_secret", "card_id": card_id,
+                         "title": title})
+
+    def confirm(self, card_id: str, prompt: str,
+                answers: "tuple[str, ...] | list[str]" = ()) -> None:
+        """A question the person at this machine can answer from the notch.
+
+        `answers` are the exact texts its buttons send -- what the keyboard
+        would. Publishing an open `card_id` again updates that card.
+        """
+        self._open_card({"type": "confirm", "card_id": card_id,
+                         "prompt": prompt, "answers": list(answers)})
+
+    def arm_confirm(self, card_id: str, answers: "tuple[str, ...]") -> None:
+        """A new question was armed; publish it with the reply that asks it.
+
+        A card already open for the same id is closed first: it showed the
+        old question, and leaving it up until (or unless) the new one is asked
+        would put buttons beside a question that is no longer the one they
+        answer.
+        """
+        with self._lock:
+            if self._open.pop(card_id, None) is not None:
+                self._queue({"type": "close_card", "card_id": card_id,
+                             "reason": "replaced"})
+            self._awaiting[card_id] = (tuple(answers), _current_turn.get())
+        self._flush()
+
+    def reask_confirm(self, card_id: str, answers: "tuple[str, ...]") -> None:
+        """The same question, re-asked after its handler answered: the reply
+        about to be given replaces the open card's prompt in place."""
+        with self._lock:
+            self._awaiting[card_id] = (tuple(answers), _current_turn.get())
+
+    def close_card(self, card_id: str, reason: str) -> None:
+        """Close a card. Ignored for a card that is not open."""
+        with self._lock:
+            self._awaiting.pop(card_id, None)
+            if self._open.pop(card_id, None) is None:
+                return
+            self._queue({"type": "close_card", "card_id": card_id,
+                         "reason": reason})
+        self._flush()
+
+    def is_open(self, card_id: str) -> bool:
+        with self._lock:
+            return card_id in self._open or card_id in self._awaiting
+
+    # ─── Notices ─────────────────────────────────────────────────────────────
+
+    def notice(self, kind: NoticeKind, title: str, body: str) -> None:
+        """A reminder, a finished background task, or a failure for the user."""
+        if kind not in NOTICE_KINDS:
+            raise ValueError(f"notice kind must be one of {sorted(NOTICE_KINDS)}")
+        self._publish({"type": "notice", "kind": kind,
+                       "title": _scrub(title, answer=False),
+                       "body": _scrub(body, answer=False) if body else ""})
+
+    # ─── Acting on the desktop ───────────────────────────────────────────────
+
+    @contextlib.contextmanager
+    def acting(self) -> Iterator[None]:
+        """Held while TENKA may drive the desktop. Nests; counts across tasks."""
+        with self._lock:
+            self._acting += 1
+            if self._acting == 1:
+                self._queue({"type": "lock", "locked": True})
+        try:
+            # Inside the `try`: a delivery that raised would otherwise leave
+            # the count incremented with no `finally` to take it back.
+            self._flush()
+            yield
+        finally:
+            with self._lock:
+                self._acting -= 1
+                if self._acting == 0:
+                    self._queue({"type": "lock", "locked": False})
+            self._flush()
+
+    def is_acting(self) -> bool:
+        with self._lock:
+            return self._acting > 0
+
+    # ─── Replay ──────────────────────────────────────────────────────────────
+
+    def replay(self) -> list[dict]:
+        """What a notch that just (re)started needs: lock state, open cards."""
+        with self._lock:
+            return ([{"type": "lock", "locked": self._acting > 0}]
+                    + [dict(e) for e in self._open.values()])
+
+
+ui_bus = UiBus()

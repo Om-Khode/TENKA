@@ -84,10 +84,30 @@ def init_tts() -> bool:
             "[tts] Kokoro initialization failed: %s",
             describe_import_failure(e, "kokoro", "torch"),
         )
+        _notice_mute()
         return False
     except Exception as e:
         logger.error(f"[tts] Kokoro initialization failed: {e}")
+        _notice_mute()
         return False
+
+
+_mute_noticed = False
+
+
+def _notice_mute() -> None:
+    """Tell the person once that she has no voice; the log says why."""
+    global _mute_noticed
+    if _mute_noticed:
+        return
+    _mute_noticed = True
+    try:
+        from ..ui_bus import ui_bus
+        ui_bus.notice("attention", "Voice unavailable",
+                      "Speech could not start. Replies are shown here; "
+                      "the log has the cause.")
+    except Exception as e:
+        logger.warning("[tts] notice not published: %s", type(e).__name__)
 
 
 def _format_for_tts(text: str) -> str:
@@ -248,6 +268,19 @@ def process_vocal_voice(audio: np.ndarray, sr: int, emotion: str = "neutral") ->
     return audio.astype(np.float32)
 
 
+def _publish_reply(text: str) -> None:
+    """Put one whole reply on the UI bus. Never raises into speech."""
+    try:
+        import re
+        import uuid
+        from ..ui_bus import ui_bus
+        # A leading emotion tag is a voice instruction, not something she said.
+        ui_bus.reply(re.sub(r'^\s*\[[\w]+\]\s*', '', text), uuid.uuid4().hex,
+                     final=True)
+    except Exception as e:
+        logger.warning("[tts] reply not published: %s", type(e).__name__)
+
+
 async def speak(text: str, bridge=None, emotion: str = "neutral") -> bool:
     """
     Convert text to speech and play it through the speakers.
@@ -261,6 +294,11 @@ async def speak(text: str, bridge=None, emotion: str = "neutral") -> bool:
     Returns:
         True if audio was played successfully, False otherwise.
     """
+    # Shown before it is spoken, and whether or not it can be: a reply the
+    # speaker cannot play is still a reply, and the notch is where it is read.
+    # The written text, not the speech-shaped one below.
+    _publish_reply(text)
+
     text = _format_for_tts(text)
     text = _preprocess_for_speech(text)
 

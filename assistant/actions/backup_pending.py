@@ -113,8 +113,8 @@ async def handle_pending_backup_oauth(text: str, bridge=None) -> str | None:
             _act.pending_backup_oauth.payload["step"] = "client_id"
             return "Great — please paste your Google OAuth app's client ID."
         elif is_no:
-            import webbrowser
-            webbrowser.open("https://console.cloud.google.com/apis/credentials")
+            from .pending_handlers import open_setup_page
+            open_setup_page("https://console.cloud.google.com/apis/credentials")
             _act.pending_backup_oauth.payload["step"] = "client_id"
             return (
                 "I've opened the Google Cloud credentials page. Create an OAuth "
@@ -147,8 +147,8 @@ async def handle_pending_backup_oauth(text: str, bridge=None) -> str | None:
             _act.pending_backup_oauth.clear()
             return "Something went wrong building the authorization URL. Please try again."
 
-        import webbrowser
-        webbrowser.open(setup_url)
+        from .pending_handlers import open_setup_page
+        open_setup_page(setup_url)
         _act.pending_backup_oauth.payload["step"] = "auth_code"
         return (
             "I've opened the authorization page. Log in, approve access, then "

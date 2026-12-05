@@ -103,6 +103,9 @@ def _fire_task(task: dict, now: datetime) -> None:
 
     if notify:
         _push_notification(task["name"], summary)
+        # A card as well as the spoken line: "done" for a task that ran, and
+        # "attention" for one that did not -- that one needs the person.
+        _notice(task["name"], summary, "done" if ran else "attention")
 
     next_fire = _compute_next_fire(task["cron_expr"], now)
     # The failure text is hashed too, deliberately: under `on_change` a task
@@ -162,6 +165,7 @@ async def _async_run_handler(task: dict) -> "str | None":
     # test. This file may reach the authority installer and must not reach
     # anything that can construct or resume a Task.
     from assistant.brain.turn import run_turn
+    from assistant.io.ui_bus import ui_bus as _ui_bus
 
     task_type = task["task_type"]
     goal = task["task_goal"]
@@ -181,13 +185,17 @@ async def _async_run_handler(task: dict) -> "str | None":
         # scheduled task never reaches a refusal in practice (LOCAL_GRANTS
         # holds everything), but every install site installs all three, so an
         # unset one is never mistaken for a forgotten one.
-        return await run_turn(
-            grants=LOCAL_GRANTS,
-            principal=LOCAL_PRINCIPAL,
-            raise_context=LOCAL_RAISE_CONTEXT,
-            work=lambda: execute("web_search", {"query": goal}),
-            label="schedule:web_search",
-        )
+        # A turn for the notch as well: a question this task arms waits for
+        # this task's reply, and is dropped when it ends unasked -- it must
+        # not become the question of whatever the person says next.
+        with _ui_bus.turn():
+            return await run_turn(
+                grants=LOCAL_GRANTS,
+                principal=LOCAL_PRINCIPAL,
+                raise_context=LOCAL_RAISE_CONTEXT,
+                work=lambda: execute("web_search", {"query": goal}),
+                label="schedule:web_search",
+            )
     elif task_type == "http_check":
         return await _http_check(goal)
     elif task_type == "procedure":
@@ -206,13 +214,14 @@ async def _async_run_handler(task: dict) -> "str | None":
         # required EXECUTE (`manage_schedule`), so the grant being spent here
         # is the installer's, stated rather than inherited. The principal
         # rides along for the reason the web_search branch above gives.
-        return await run_turn(
-            grants=LOCAL_GRANTS,
-            principal=LOCAL_PRINCIPAL,
-            raise_context=LOCAL_RAISE_CONTEXT,
-            work=lambda: run_procedure(proc, goal),
-            label="schedule:procedure",
-        )
+        with _ui_bus.turn():  # see the web_search branch
+            return await run_turn(
+                grants=LOCAL_GRANTS,
+                principal=LOCAL_PRINCIPAL,
+                raise_context=LOCAL_RAISE_CONTEXT,
+                work=lambda: run_procedure(proc, goal),
+                label="schedule:procedure",
+            )
     else:
         logger.warning(f"[scheduler] Unknown task_type: {task_type}")
         return None
@@ -292,6 +301,16 @@ def _push_notification(name: str, summary: str) -> None:
         msg = msg[:297] + "..."
     proactive._proactive_queue.put(msg)
     logger.info(f"[scheduler] Notified: {msg}")
+
+
+def _notice(name: str, summary: str, kind: str) -> None:
+    try:
+        from assistant.io.ui_bus import ui_bus
+        title = (f"Scheduled task finished: {name}" if kind == "done"
+                 else f"Scheduled task did not run: {name}")
+        ui_bus.notice(kind, title, summary)
+    except Exception as e:
+        logger.warning(f"[scheduler] notice not published: {type(e).__name__}")
 
 
 # ─── Utilities ───────────────────────────────────────────────────

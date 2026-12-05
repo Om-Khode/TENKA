@@ -12,7 +12,7 @@ concurrent PortAudio access.
 import asyncio
 import logging
 import threading
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 
 import numpy as np
 import sounddevice as sd
@@ -36,10 +36,21 @@ _stop_event = threading.Event()
 # ─── Stage 1: Sentence Accumulator ───────────────────────────────────────────
 
 
+def _emit(on_sentence: "Callable[[str], None] | None", sentence: str) -> None:
+    """Hand a sentence to the listener. A listener that raises loses, not speech."""
+    if on_sentence is None:
+        return
+    try:
+        on_sentence(sentence)
+    except Exception as e:
+        logger.warning("[streaming] sentence listener raised %s", type(e).__name__)
+
+
 async def _accumulate_sentences(
     token_stream: AsyncGenerator[str, None],
     sentence_queue: asyncio.Queue,
     buffer: SentenceBuffer,
+    on_sentence: "Callable[[str], None] | None" = None,
 ):
     # Self-description is removed here, before the chunk reaches TTS, which is
     # the only point where it still matters: audio is generated as each chunk
@@ -81,6 +92,7 @@ async def _accumulate_sentences(
                     continue
                 await sentence_queue.put(speakable)
                 queued_any = True
+                _emit(on_sentence, speakable)
                 logger.info(f'[streaming] Sentence ready: "{speakable[:50]}..." ({len(speakable)} chars)')
 
         remainder = buffer.flush()
@@ -88,6 +100,7 @@ async def _accumulate_sentences(
             speakable = _speakable(remainder)
             if speakable is not None:
                 await sentence_queue.put(speakable)
+                _emit(on_sentence, speakable)
                 logger.info(f'[streaming] Final sentence: "{speakable[:50]}..." ({len(speakable)} chars)')
     except asyncio.CancelledError:
         pass
@@ -97,6 +110,7 @@ async def _accumulate_sentences(
         if remainder:
             try:
                 await sentence_queue.put(remainder)
+                _emit(on_sentence, remainder)
             except BaseException:
                 pass
     finally:
@@ -307,8 +321,27 @@ async def speak_streaming(
             collected_text.append(token)
             yield token
 
+    # What she says, as she says it: each sentence as it is queued for speech
+    # (a delta), then the whole of it once (final). Published whether or not
+    # the audio can play, and including a reply cut short by barge-in.
+    import uuid
+    from ..ui_bus import ui_bus
+    reply_id = uuid.uuid4().hex
+    spoken: list[str] = []
+
+    def _on_sentence(sentence: str) -> None:
+        spoken.append(sentence)
+        ui_bus.reply(sentence, reply_id, final=False)
+
+    def _publish_final() -> None:
+        try:
+            ui_bus.reply(" ".join(spoken), reply_id, final=True)
+        except Exception as e:
+            logger.warning("[streaming] reply not published: %s", type(e).__name__)
+
     task1 = asyncio.create_task(
-        _accumulate_sentences(_collecting_stream(), sentence_queue, buffer)
+        _accumulate_sentences(_collecting_stream(), sentence_queue, buffer,
+                              on_sentence=_on_sentence)
     )
     task2 = asyncio.create_task(
         _tts_worker(sentence_queue, audio_queue, voice, speed, emotion)
@@ -329,6 +362,7 @@ async def speak_streaming(
                 t.cancel()
         _active_tasks = []
         full = "".join(collected_text)
+        _publish_final()
         if _status_bus is not None:
             try: _status_bus.set(_StatusPhase.IDLE)
             except Exception: pass
@@ -336,6 +370,7 @@ async def speak_streaming(
 
     _active_tasks = []
     full = "".join(collected_text)
+    _publish_final()
     if _status_bus is not None:
         try: _status_bus.set(_StatusPhase.IDLE)
         except Exception: pass

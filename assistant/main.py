@@ -64,6 +64,7 @@ from .core import sensitive_input
 from .io.backup import phrase_shape as _phrase_shape  # noqa: F401 -- registers the detector
 from .io.esc_monitor import esc_monitor
 from .io.status_broadcaster import status, StatusPhase
+from .io.ui_bus import ui_bus
 from .overlay_manager import overlay_manager
 from .io.audio.streaming import stop_streaming
 
@@ -778,10 +779,11 @@ async def _drain_and_announce_notifications(bridge: UnityBridge):
 
         logger.info(f"[NOTIFY] {announcement}")
 
-        # Speak the announcement
-        await tts.speak(announcement, bridge, emotion="neutral")
-
         # Set pending state so user can say "read it"
+        #
+        # Armed *before* the announcement is spoken: the notch's card for a
+        # question is published with the reply that asks it (`io/ui_bus.py`),
+        # so the reply has to come after the arm, as it does inside a turn.
         #
         # `principal=` is stated, not inherited: this runs on the notification
         # poller's own task with no turn around it, so `current_principal` is
@@ -793,6 +795,9 @@ async def _drain_and_announce_notifications(bridge: UnityBridge):
         msgs.append(batch)
         _actions.pending_incoming_messages.set(
             msgs, principal=_actions.LOCAL_PRINCIPAL)
+
+        # Speak the announcement
+        await tts.speak(announcement, bridge, emotion="neutral")
 
     # Keep only the most recent 5 batches to prevent unbounded growth
     msgs = _actions.pending_incoming_messages.payload
@@ -1499,13 +1504,16 @@ async def process_text_from_queue(source: str, transcription: str, bridge: Unity
     """
     from .brain.turn import run_turn as _run_turn
 
-    return await _run_turn(
-        grants=frozenset() if grants is None else grants,
-        principal=principal,
-        raise_context=raise_context,
-        work=lambda: _turn_pipeline(source, transcription, bridge, stt_ms),
-        label=f"pipeline:{source}",
-    )
+    # A question armed in this turn is asked by this turn's reply or not at
+    # all; it may not borrow another turn's (`UiBus.turn`).
+    with ui_bus.turn():
+        return await _run_turn(
+            grants=frozenset() if grants is None else grants,
+            principal=principal,
+            raise_context=raise_context,
+            work=lambda: _turn_pipeline(source, transcription, bridge, stt_ms),
+            label=f"pipeline:{source}",
+        )
 
 
 async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
@@ -1679,6 +1687,8 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
         # caller has one open, and nowhere else. It ends here either way.
         if _sensitive:
             logger.info(f"Input ({source}): {sensitive_input.PLACEHOLDER}")
+            if source in _LOCAL_SOURCES:
+                ui_bus.user_said(sensitive_input.PLACEHOLDER)
             _publish_turn_status(source, StatusPhase.THINKING)
             await bridge.send_command(
                 "show_subtitle", text=f"You: {sensitive_input.PLACEHOLDER}")
@@ -1721,7 +1731,10 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
             from .brain import plan_runner as _plan_runner
             # A plan waits on an answer, so only a handled one resumes it.
             if answered and _plan_runner.has_suspended_plan():
-                resumed = await _plan_runner.resume(resp)
+                # One lock for the whole resumed plan, so it does not drop
+                # and retake between steps.
+                with ui_bus.acting():
+                    resumed = await _plan_runner.resume(resp)
                 if resumed:
                     _, resumed = llm.parse_emotion_tag(resumed)
                     if source in _LOCAL_SOURCES:
@@ -1742,6 +1755,10 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
             logger.info(f'Transcription (STT): {redact_secrets(transcription)!r}')
         else:
             logger.info(f'Transcription (Chat): {redact_secrets(transcription)!r}')
+        # What was said or typed here, shown in the notch. A remote caller's
+        # message is not shown as though someone at this machine sent it.
+        if source in _LOCAL_SOURCES:
+            ui_bus.user_said(transcription)
 
         # The turn has begun. See _publish_turn_status: this is a no-op for
         # every local source, and for "studio" it is the frame that replaces
@@ -1810,7 +1827,14 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                 response = slash_commands.handle(transcription)
                 outcome = "success"
             if source == "chat":
+                # Printed for the console, published for the notch -- once,
+                # in full. Voice speaks the first line, and speech publishes
+                # what it speaks, so voice is not published here as well. A
+                # response that carries something for the console only (a
+                # live pair code) says so instead of carrying it.
                 print(response)
+                ui_bus.reply(slash_commands.notch_text(response),
+                             f"slash-{_time.monotonic_ns()}")
             elif source in _LOCAL_SOURCES:
                 # Speak a short confirmation only (full help text would be a
                 # wall of speech). Truncate and keep the first line.
@@ -2268,6 +2292,9 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                 # way. The counter is still drained for every owner, and the
                 # WARNING below is the record for all of them.
                 resp = _with_foreign_notice(state, label, _principal, resp)
+                # Still open after its handler answered: the reply below is
+                # the question as it stands now, and updates the notch card.
+                state.reask()
                 parsed_emotion, _ = llm.parse_emotion_tag(resp)
                 if parsed_emotion is None:
                     # Pending responses are hardcoded strings — infer emotion cheaply
@@ -2322,7 +2349,8 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
             from .brain import plan_runner as _plan_runner
             if _plan_runner.has_suspended_plan():
                 logger.info("[PLANNER] Resuming suspended plan after interaction")
-                resume_result = await _plan_runner.resume(pending_response)
+                with ui_bus.acting():
+                    resume_result = await _plan_runner.resume(pending_response)
                 if resume_result:
                     parsed_emotion, clean_result = llm.parse_emotion_tag(resume_result)
                     if source in _LOCAL_SOURCES:
@@ -2599,15 +2627,19 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
             _abort.register_task(_plan_task_id)
             _status.set(_StatusPhase.THINKING, detail=str(_plan_goal)[:40])
             try:
-                response_text = await _plan_runner.run(
-                    _plan_goal,
-                    llm_func=_planner_llm_text,
-                    speak=_plan_speak,
-                    progress=_plan_progress,
-                    bridge=bridge,
-                    params=intent_result.params,
-                    llm_response=transcription,
-                )
+                # One lock for the whole plan. Each step's dispatch would take
+                # it anyway, but would drop it between steps -- and the notch
+                # would briefly accept input in the middle of a plan.
+                with ui_bus.acting():
+                    response_text = await _plan_runner.run(
+                        _plan_goal,
+                        llm_func=_planner_llm_text,
+                        speak=_plan_speak,
+                        progress=_plan_progress,
+                        bridge=bridge,
+                        params=intent_result.params,
+                        llm_response=transcription,
+                    )
                 if response_text is None:
                     # Not a multi-step goal after all. Fall back to the
                     # ordinary route rather than inventing an answer.
@@ -4039,6 +4071,7 @@ async def async_main():
                     # Don't interrupt active recording
                     if not recording.is_active():
                         logger.info(f"[FILE] Delivering background search result")
+                        ui_bus.notice("done", "File search finished", search_result)
                         from .personalities import get_active_loader as _get_loader
                         if _get_loader().get_emotion_mode() == "neutral":
                             emotion = "neutral"
