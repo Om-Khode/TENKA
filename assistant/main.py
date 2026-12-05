@@ -62,6 +62,7 @@ from .core.capabilities import Capability
 from .core.redact import redact_secrets
 from .core import sensitive_input
 from .io.backup import phrase_shape as _phrase_shape  # noqa: F401 -- registers the detector
+from .io.api import token_shape as _token_shape  # noqa: F401 -- registers the detector
 from .io.esc_monitor import esc_monitor
 from .io.status_broadcaster import status, StatusPhase
 from .io.ui_bus import ui_bus

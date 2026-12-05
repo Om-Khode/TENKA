@@ -87,6 +87,15 @@ async def handle_pending_device_auth(text: str, bridge=None) -> str | None:
         phone_raw = _re.sub(r'[\s\-]', '', _phone_match.group(1)).lstrip('+')
         _digits_only = _re.sub(r'[^\d]', '', _phone_match.group(1))
         if phone_raw.isdigit() and 7 <= len(phone_raw) <= 15 and len(_digits_only) >= 7:
+            from ..pending import asked_here
+            if not asked_here(_act.pending_device_auth):
+                # The code would only be shown at this machine, so a device
+                # cannot use it; no code is asked for.
+                return (
+                    f"Linking {service.title()} with a phone number has to be "
+                    f"finished at the computer TENKA runs on. Ask from there, "
+                    f"or say 'cancel'."
+                )
             try:
                 code = messaging_bridge.pair_phone(service, phone_raw)
             except Exception as _pe:

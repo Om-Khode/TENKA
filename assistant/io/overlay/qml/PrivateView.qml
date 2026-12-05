@@ -14,6 +14,14 @@ Column {
     readonly property var qr: card.qr || []
     x: 14; width: parent.width - 28; spacing: 12; topPadding: 14; bottomPadding: 14
 
+    // Nothing typed or picked for one card is kept for the next, and no
+    // dialog stays open once TENKA starts acting.
+    readonly property string cardId: card.card_id || ""
+    readonly property bool locked: notch.locked
+    function forget() { hidden.clear(); saveDialog.close(); openDialog.close() }
+    onCardIdChanged: forget()
+    onLockedChanged: if (locked) forget()
+
     Column {
         width: parent.width; spacing: 3
         NText { width: parent.width; text: view.card.title || ""; px: 14; font.weight: Font.DemiBold }
@@ -162,6 +170,7 @@ Column {
 
     FileDialog {
         id: saveDialog
+        objectName: "saveDialog"
         title: "Save recovery key"
         fileMode: FileDialog.SaveFile
         defaultSuffix: "txt"
@@ -171,6 +180,7 @@ Column {
     }
     FileDialog {
         id: openDialog
+        objectName: "openDialog"
         title: "Load recovery file"
         fileMode: FileDialog.OpenFile
         nameFilters: ["Text files (*.txt)", "All files (*)"]

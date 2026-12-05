@@ -39,6 +39,13 @@ def looks_secret(text: str) -> bool:
     return any(detector(text) for detector in list(_detectors))
 
 
+def masked(text: str) -> str:
+    """`text`, or the placeholder if a detector recognises it. For text that
+    did not come from a person at all -- what TENKA read off the clipboard --
+    where no question was asked and only its shape can tell."""
+    return PLACEHOLDER if text and looks_secret(text) else text
+
+
 def is_sensitive(text: str, principal: "str | None") -> bool:
     return armed_for(principal) or looks_secret(text)
 

@@ -276,6 +276,18 @@ class PendingState(Generic[T]):
         return time.time() - self._ts
 
 
+# ─── Whose question is it ────────────────────────────────────────────────
+
+def asked_here(state: "PendingState") -> bool:
+    """Is `state` an open question to the person at this machine?
+
+    What decides whether something meant only for this screen -- a private
+    card, a pairing code -- may be produced for it at all. A device's
+    question is answered from the device, and its secret is not this
+    machine's to show."""
+    return state.active and state.owned_by(LOCAL_PRINCIPAL)
+
+
 # ─── Arming without clobbering another principal's open question ─────────
 
 def try_arm(state: "PendingState", payload, *,

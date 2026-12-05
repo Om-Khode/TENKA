@@ -18,11 +18,14 @@ Rules this class holds, rather than the QML that calls it:
   `privateCard`, which only the private tab draws; the activity card and
   the chat get a bodiless "open to see it" card in its place. The private
   tab exists only while a private card is open.
-- **Done means kept.** For a card whose secret is shown once
-  (`_KEEP_FIRST`), Done unlocks only after a save or a copy succeeded; a
-  failed or cancelled save changes nothing. Saving resolves links and
-  refuses the card's `forbidden_dirs` (TENKA's own folders). A copy is
-  marked to stay out of clipboard history and cloud clipboard.
+- **Done means kept.** For the recovery key (`_KEEP_FIRST`), Done unlocks
+  only after a save or a copy succeeded; a failed or cancelled save changes
+  nothing. Other cards can always be closed. A Done that nothing answers
+  can be pressed again after `DONE_RETRY_MS`. Saving refuses the card's
+  `forbidden_dirs` (TENKA's own folders) by name and by file identity, and
+  anything but a regular file. A copy is marked to stay out of clipboard
+  history and cloud clipboard, and is cleared from the clipboard when the
+  card is done or closes, if the clipboard still holds it.
 - **A loaded file is bounded** (`secret_file.py`) and its phrase goes out
   as `secret_input`, never into a message or a card this side keeps.
 - **No setting names.** Settings rows and notch preferences arrive as data
@@ -34,6 +37,7 @@ Rules this class holds, rather than the QML that calls it:
 """
 from __future__ import annotations
 
+import os
 import time
 from collections import OrderedDict
 from typing import Callable
@@ -51,6 +55,7 @@ FLASH_MS = 1200            # Done / Stopped are shown this long
 VOICE_HOLD_MS = 4000       # a spoken exchange stays on screen after it ends
 NOTICE_HOLD_MS = 8000      # a reminder or "done" card stays this long
 SET_DEBOUNCE_MS = 150      # a dragged slider sends at most this often
+DONE_RETRY_MS = 10000      # a Done nobody answered can be pressed again
 
 # Status phase -> (what the notch shows, its label). Unknown phases are work.
 PHASES: dict[str, tuple[str, str]] = {
@@ -77,7 +82,7 @@ _STICKY_CARDS = frozenset({"confirm", "attention", "private"})
 # Secret kinds -> the tab's label. Unknown kinds are drawn plainly.
 _PRIVATE_LABELS = {"recovery_phrase": "Key", "studio_token": "Token",
                    "pairing": "Pairing"}
-_KEEP_FIRST = frozenset({"recovery_phrase", "studio_token"})  # Done after save/copy
+_KEEP_FIRST = frozenset({"recovery_phrase"})  # Done only after a save or copy
 _SAVABLE = frozenset({"recovery_phrase"})
 _COPYABLE = frozenset({"recovery_phrase", "studio_token"})
 PRIVATE_HINT = "Shown only here in the notch. Open it to see it."
@@ -99,6 +104,16 @@ def private_mime(text: str) -> QMimeData:
     for name, value in _CLIPBOARD_PRIVATE.items():
         mime.setData(_WIN_MIME % name, QByteArray(value))
     return mime
+
+
+def clear_clipboard_if_holding(text: str) -> bool:
+    """Empty the clipboard if it still holds exactly `text`; True if it did."""
+    from PySide6.QtGui import QGuiApplication
+    clipboard = QGuiApplication.clipboard()
+    if clipboard is None or not text or clipboard.text() != text:
+        return False
+    clipboard.clear()
+    return True
 
 
 def write_private_clipboard(text: str) -> bool:
@@ -233,6 +248,8 @@ class NotchBridge(QObject):
         self._pending_sets: dict[str, object] = {}
         # Seam: writes `text` to the clipboard marked private; True if done.
         self.write_clipboard: "Callable[[str], bool]" = write_private_clipboard
+        # Seam: empties the clipboard if it still holds `text`.
+        self.clear_clipboard: "Callable[[str], bool]" = clear_clipboard_if_holding
 
         self._flash_timer = self._single(FLASH_MS, self._end_flash)
         self._collapse_timer = self._single(VOICE_HOLD_MS, self._timed_collapse)
@@ -559,7 +576,7 @@ class NotchBridge(QObject):
     def _on_close_card(self, e: dict) -> None:
         card_id = str(e.get("card_id", ""))
         self._cards.pop(card_id, None)
-        self._private.pop(card_id, None)
+        self._forget_copy(self._private.pop(card_id, None))
         if not self._private and self._tab == "private":
             self._tab = "chat"
 
@@ -746,6 +763,25 @@ class NotchBridge(QObject):
             return None
         return card
 
+    def _forget_copy(self, card: "dict | None") -> None:
+        """A secret this card copied does not outlive it on the clipboard --
+        unless the person has copied something else since."""
+        if card is None or not card.get("copied"):
+            return
+        try:
+            self.clear_clipboard(card.get("body", ""))
+        except Exception:
+            pass
+
+    def _unstick(self, card_id: str, body: str) -> None:
+        """Done went out and nothing closed the card: let it be pressed
+        again rather than leave the card stuck."""
+        card = self._private.get(card_id)
+        if card is not None and card["sent"] and card.get("body") == body:
+            card["sent"] = False
+            card["message"] = "No answer yet. Press it again, or answer in the chat."
+            self.changed.emit()
+
     def _say(self, card: dict, message: str) -> None:
         card["message"] = message
         self.changed.emit()
@@ -776,6 +812,9 @@ class NotchBridge(QObject):
             refused = True
         if refused:
             self._say(card, "That folder belongs to TENKA. Save it somewhere else.")
+            return
+        if os.path.lexists(path) and not secret_file.is_regular_file(path):
+            self._say(card, "That isn't a file TENKA can write. Pick another name.")
             return
         try:
             with open(path, "w", encoding="utf-8") as f:
@@ -811,6 +850,9 @@ class NotchBridge(QObject):
             return
         if self._emit({"type": "card_done", "card_id": card_id}):
             card["sent"] = True
+            self._forget_copy(card)
+            body = card.get("body", "")
+            QTimer.singleShot(DONE_RETRY_MS, lambda: self._unstick(card_id, body))
             self.changed.emit()
 
     @Slot(str, str)

@@ -554,9 +554,12 @@ def _extract_user_input(text: str, trigger: str) -> str:
 
 
 def _get_clipboard() -> str:
+    """The clipboard for `{clipboard}` -- masked if it holds something
+    recognisably secret, so a procedure cannot type or log it."""
     try:
         import pyperclip
-        return pyperclip.paste() or ""
+        from .core.sensitive_input import masked
+        return masked(pyperclip.paste() or "")
     except Exception as e:
         logger.debug(f"[PROC] Clipboard paste failed: {e}")
         return ""

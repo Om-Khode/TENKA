@@ -117,10 +117,9 @@ def tenka_folders() -> list[str]:
 
 
 def _asked_here(state) -> bool:
-    """Is `state` a question to the person at this machine? Only then does it
-    get a private card: a device's question is answered from the device."""
-    from ..core.principal import LOCAL_PRINCIPAL
-    return state.active and state.owned_by(LOCAL_PRINCIPAL)
+    """Only a question to the person at this machine gets a private card."""
+    from ..pending import asked_here
+    return asked_here(state)
 
 
 def _ask_phrase_privately(state, title: str) -> None:

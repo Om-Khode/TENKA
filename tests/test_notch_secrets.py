@@ -735,3 +735,200 @@ def test_every_private_card_draws_without_qml_warnings(notch, tmp_path):
     b.apply({"type": "lock", "locked": True})
     pump(30)
     assert warnings == [], warnings
+
+
+# ─── Review round 1 ──────────────────────────────────────────────────────────
+
+@pytest.mark.asyncio
+async def test_a_device_cannot_get_a_phone_pairing_code(events, monkeypatch):
+    """A code would only appear at this machine: a device asking gets an
+    honest refusal, and no code is ever requested."""
+    from assistant.actions.pending_handlers import handle_pending_device_auth
+    from assistant.io import messaging_bridge
+
+    called = []
+    monkeypatch.setattr(messaging_bridge, "is_client_outdated", lambda s: False)
+    monkeypatch.setattr(messaging_bridge, "is_connected", lambda s: False)
+    monkeypatch.setattr(messaging_bridge, "pair_phone",
+                        lambda s, p: called.append(p) or "K7Q2-M9XZ")
+    _act.pending_device_auth.set({"service": "whatsapp", "original_goal": ""},
+                                 principal="device:probe")
+    token = current_principal.set("device:probe")
+    try:
+        reply = await handle_pending_device_auth("+91 98765 43210")
+    finally:
+        current_principal.reset(token)
+    assert called == []
+    assert "K7Q2-M9XZ" not in reply and "at the computer" in reply
+    assert _secrets(events) == []
+
+
+def test_clipboard_text_that_is_a_secret_is_masked():
+    from assistant.core import sensitive_input
+    from assistant.io.api import token_shape  # noqa: F401 -- registers
+    from assistant.io.backup import phrase_shape  # noqa: F401 -- registers
+    import secrets as _secrets_mod
+
+    token = _secrets_mod.token_urlsafe(32)
+    while token.lower() == token or token.upper() == token:
+        token = _secrets_mod.token_urlsafe(32)
+    assert sensitive_input.masked(token) == sensitive_input.PLACEHOLDER
+    assert sensitive_input.masked(f"  {token}\n") == sensitive_input.PLACEHOLDER
+    assert sensitive_input.masked(PHRASE) == sensitive_input.PLACEHOLDER
+    for ordinary in ("meeting at 5pm", "https://example.com/a?b=c", "", "x" * 43):
+        assert sensitive_input.masked(ordinary) == ordinary
+
+
+def test_a_procedures_clipboard_variable_is_masked(monkeypatch):
+    """`{clipboard}` reads through a stub here -- the real clipboard is never
+    touched -- and a token on it comes back as the placeholder."""
+    import types
+    from assistant import procedure_executor
+    from assistant.core import sensitive_input
+    from assistant.io.api import token_shape  # noqa: F401
+
+    token = "Ab" + "c1" * 20 + "z"
+    monkeypatch.setitem(sys.modules, "pyperclip",
+                        types.SimpleNamespace(paste=lambda: token))
+    assert procedure_executor._get_clipboard() == sensitive_input.PLACEHOLDER
+    monkeypatch.setitem(sys.modules, "pyperclip",
+                        types.SimpleNamespace(paste=lambda: "plain words"))
+    assert procedure_executor._get_clipboard() == "plain words"
+
+
+def test_the_agents_clipboard_read_masks_before_logging_and_returning():
+    """Checked in the source, not run: the agent module belongs to desktop
+    automation. `masked(...)` must wrap the paste, so the log line and the
+    return value both see only the masked text."""
+    import ast
+    src = (_ROOT / "assistant" / "automation" / "vision" / "agent.py").read_text(
+        encoding="utf-8")
+    fn = next(n for n in ast.walk(ast.parse(src))
+              if isinstance(n, ast.FunctionDef) and n.name == "clipboard_read")
+    body = ast.unparse(fn)
+    assert "content = masked(pyperclip.paste()" in body
+    assert body.index("masked(") < body.index("logger.info") < body.index("return content")
+    main_src = (_ROOT / "assistant" / "main.py").read_text(encoding="utf-8")
+    assert "from .io.api import token_shape" in main_src
+
+
+def test_a_second_name_for_a_tenka_folder_is_refused_by_identity(tmp_path):
+    forbidden = tmp_path / "TENKA"
+    forbidden.mkdir()
+    long_name = "\\\\?\\" + str(forbidden)
+    assert secret_file.inside_any(forbidden / "new" / "key.txt", [long_name])
+    assert not secret_file.inside_any(tmp_path / "key.txt", [long_name])
+
+
+def test_a_folder_or_device_is_not_read_as_a_recovery_file(tmp_path):
+    with pytest.raises(secret_file.FileRefused, match="isn't a file"):
+        secret_file.read_recovery_file(tmp_path)
+
+
+def test_saving_onto_something_that_is_not_a_file_is_refused(bridge, forbidden,
+                                                             tmp_path):
+    cid = key_card(bridge, forbidden)
+    folder = tmp_path / "looks_like_a_file.txt"
+    folder.mkdir()
+    bridge.saveTo(cid, str(folder))
+    assert "isn't a file" in bridge.privateCard["message"]
+    assert not bridge.privateCard["canDone"]
+
+
+class FakeClear:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, text):
+        self.calls.append(text)
+        return True
+
+
+def test_a_copied_secret_is_cleared_when_done_or_closed(bridge, forbidden):
+    bridge.clear_clipboard = clear = FakeClear()
+    cid = key_card(bridge, forbidden)
+    bridge.apply({"type": "close_card", "card_id": cid, "reason": "expired"})
+    assert clear.calls == [], "nothing was copied, so nothing to clear"
+
+    cid = key_card(bridge, forbidden, "pending:backup_confirm_phrase:2")
+    bridge.copySecret(cid)
+    bridge.finish(cid)
+    assert clear.calls == [PHRASE]
+    bridge.apply({"type": "close_card", "card_id": cid, "reason": "closed"})
+    assert clear.calls == [PHRASE, PHRASE]
+
+
+def test_the_default_clear_leaves_someone_elses_clipboard_alone(monkeypatch):
+    """The real clipboard is replaced by a fake object."""
+    class _Clip:
+        def __init__(self, text):
+            self._text, self.cleared = text, False
+
+        def text(self):
+            return self._text
+
+        def clear(self):
+            self.cleared = True
+
+    clip = _Clip("something the person copied since")
+    import PySide6.QtGui as qtgui
+    monkeypatch.setattr(qtgui.QGuiApplication, "clipboard", staticmethod(lambda: clip))
+    assert not bridge_mod.clear_clipboard_if_holding(PHRASE) and not clip.cleared
+    clip._text = PHRASE
+    assert bridge_mod.clear_clipboard_if_holding(PHRASE) and clip.cleared
+
+
+def test_a_token_card_can_always_be_closed(bridge):
+    bridge.write_clipboard = FakeClipboard(ok=False)
+    bridge.apply({"type": "secret", "card_id": "studio_token", "kind": "studio_token",
+                  "title": "Studio device token", "body": MARKER, "forbidden_dirs": []})
+    bridge.copySecret("studio_token")                 # copy failed
+    assert bridge.privateCard["canDone"] and bridge.privateCard["doneLabel"] == "Close"
+    bridge.finish("studio_token")
+    assert bridge.sent == [{"type": "card_done", "card_id": "studio_token"}]
+
+
+def test_an_unanswered_done_can_be_pressed_again(bridge, forbidden, monkeypatch):
+    monkeypatch.setattr(bridge_mod, "DONE_RETRY_MS", 30)
+    cid = key_card(bridge, forbidden)
+    bridge.write_clipboard = FakeClipboard()
+    bridge.clear_clipboard = FakeClear()
+    bridge.copySecret(cid)
+    bridge.finish(cid)
+    assert not bridge.privateCard["canDone"]
+    pump(120)
+    assert bridge.privateCard["canDone"]
+    bridge.finish(cid)
+    assert [e["type"] for e in bridge.sent] == ["card_done", "card_done"]
+
+
+def test_the_qr_has_the_standard_quiet_zone():
+    rows = secret_file.qr_rows("http://127.0.0.1:1/pair#ABC")
+    q = secret_file.QR_QUIET_ZONE
+    assert q == 4
+    assert all(set(r) == {"0"} for r in rows[:q] + rows[-q:])
+    assert all(set(r[:q] + r[-q:]) == {"0"} for r in rows)
+
+
+def test_the_hidden_input_and_dialogs_are_dropped_on_change_and_lock(notch):
+    from PySide6.QtCore import QMetaObject, QObject
+    b, win, warnings = notch
+    b.apply({"type": "ask_secret", "card_id": "a:1", "title": "Unlock backup"})
+    b.openPrivate()
+    pump(40)
+    entry = win.findChild(QObject, "secretEntry")
+    entry.setProperty("text", "typed but not sent")
+    b.apply({"type": "close_card", "card_id": "a:1", "reason": "expired"})
+    b.apply({"type": "ask_secret", "card_id": "a:2", "title": "Unlock backup"})
+    b.openPrivate()
+    pump(40)
+    assert entry.property("text") == ""
+
+    dialog = win.findChild(QObject, "openDialog")
+    QMetaObject.invokeMethod(dialog, "open")          # offscreen: nothing on screen
+    pump(40)
+    assert dialog.property("visible")
+    b.apply({"type": "lock", "locked": True})
+    pump(40)
+    assert not dialog.property("visible")
+    assert warnings == [], warnings
