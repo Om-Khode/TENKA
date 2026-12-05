@@ -148,15 +148,18 @@ class QmlWarnings(list):
 MAX_QML_WARNINGS = 20
 
 
-def load(bridge: NotchBridge, *, echo: bool = False
+def load(bridge: NotchBridge, *, echo: bool = False, qml: "Path | None" = None
          ) -> "tuple[QQmlApplicationEngine, object, QmlWarnings]":
-    """Load Notch.qml against `bridge`. Returns (engine, window or None,
-    warnings). `echo` prints each kept warning's location to stderr."""
+    """Load Notch.qml (or `qml`, for tests) against `bridge`. Returns
+    (engine, window or None, warnings). `echo` prints each kept warning's
+    location to stderr."""
     engine = QQmlApplicationEngine()
+    # Otherwise the engine prints every warning, description and all, itself.
+    engine.setOutputWarningsToStandardError(False)
     warnings = QmlWarnings(echo)
     engine.warnings.connect(warnings.take)
     engine.rootContext().setContextProperty("notch", bridge)
-    engine.load(QUrl.fromLocalFile(str(QML_DIR / "Notch.qml")))
+    engine.load(QUrl.fromLocalFile(str(qml or QML_DIR / "Notch.qml")))
     roots = engine.rootObjects()
     return engine, (roots[0] if roots else None), warnings
 
@@ -168,14 +171,29 @@ class Win32Foreground:
     can substitute a fake. Inert off Windows."""
 
     def __init__(self) -> None:
-        self._user32 = getattr(getattr(ctypes, "windll", None), "user32", None)
+        self._user32 = None
         if QGuiApplication.platformName() != "windows":
-            self._user32 = None
+            return
+        try:
+            from ctypes import wintypes
+            # A private WinDLL, so these prototypes do not change anyone
+            # else's view of `ctypes.windll.user32`.
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+        except (AttributeError, OSError, ImportError):
+            return
+        HWND, BOOL = wintypes.HWND, wintypes.BOOL
+        for name, args, res in (("GetForegroundWindow", [], HWND),
+                                ("GetShellWindow", [], HWND),
+                                ("IsWindow", [HWND], BOOL),
+                                ("SetForegroundWindow", [HWND], BOOL)):
+            fn = getattr(user32, name)
+            fn.argtypes, fn.restype = args, res
+        self._user32 = user32
 
     def get_foreground(self) -> "int | None":
         if not self._user32:
             return None
-        return int(self._user32.GetForegroundWindow() or 0) or None
+        return self._user32.GetForegroundWindow() or None   # HWND: int or None
 
     def is_window(self, hwnd: int) -> bool:
         return bool(self._user32 and self._user32.IsWindow(hwnd))

@@ -712,3 +712,29 @@ def test_qml_warnings_are_bounded_and_print_only_where(capsys):
     assert len(log) == host_mod.MAX_QML_WARNINGS and log.total == 50
     err = capsys.readouterr().err
     assert MARKER not in err and "Notch.qml:0" in err
+
+
+def test_a_real_engine_warning_reaches_stderr_only_as_a_location(app, tmp_path, capfd):
+    """Through a real QQmlEngine: the engine must not print the warning
+    itself (its description can quote a bound value); only file:line is."""
+    bad = tmp_path / "Bad.qml"
+    bad.write_text("import QtQuick\nItem {\n    property int n: secretIdentifierXYZ + 1\n}\n",
+                   encoding="utf-8")
+    from PySide6.QtCore import qInstallMessageHandler
+    b = NotchBridge()
+    # Qt sends the engine's own output through its message handler (stderr
+    # with a console, the debugger channel without one), so catch it there.
+    qt_messages = []
+    previous = qInstallMessageHandler(lambda kind, ctx, msg: qt_messages.append(msg))
+    try:
+        capfd.readouterr()
+        engine, root, warnings = load(b, echo=True, qml=bad)
+        pump()
+    finally:
+        qInstallMessageHandler(previous)
+    err = capfd.readouterr().err + "\n".join(qt_messages)
+    assert root is not None
+    assert warnings.total >= 1 and "secretIdentifierXYZ" in warnings[0], "no warning raised"
+    assert "secretIdentifierXYZ" not in err, "the engine printed a warning's description"
+    assert "Bad.qml:3" in err
+    del engine
