@@ -165,6 +165,27 @@ async def execute_code_task(goal: str, llm_func, tts_func=None,
                             _from_planner: bool = False,
                             preference_hints: str = "",
                             context: str = "") -> str:
+    """Run a code task while the notch is locked.
+
+    Generated code can type, click and open windows. `actions.execute()`
+    locks `code_executor` itself, but the pending handlers retry a failed
+    task by calling this directly, so the lock is taken here as well, for
+    every caller. It nests, so a call from inside `execute()` costs nothing.
+    """
+    from ..io.ui_bus import ui_bus
+    with ui_bus.acting():
+        return await _execute_code_task(
+            goal, llm_func, tts_func, _escalated=_escalated,
+            _hint_packages=_hint_packages, _from_planner=_from_planner,
+            preference_hints=preference_hints, context=context)
+
+
+async def _execute_code_task(goal: str, llm_func, tts_func=None,
+                             _escalated: bool = False,
+                             _hint_packages: list[str] | None = None,
+                             _from_planner: bool = False,
+                             preference_hints: str = "",
+                             context: str = "") -> str:
     """Main entry point: natural-language goal → code → result.
 
     Args:

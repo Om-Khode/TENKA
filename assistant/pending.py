@@ -78,8 +78,14 @@ class PendingState(Generic[T]):
     """Single multi-turn interaction state."""
 
     def __init__(self, name: str, timeout: float,
-                 sensitive_input: bool = False):
+                 sensitive_input: bool = False,
+                 answers: "tuple[str, ...] | None" = None):
         self.name = name
+        # What the notch's buttons may send to answer this question -- the
+        # same text the keyboard would. `None`: no card. Only a genuine
+        # yes/confirm question declares any; a question whose answer is a
+        # name, a path or a pasted value is answered by typing.
+        self.answers = tuple(answers) if answers is not None else None
         # The answer is a secret: while armed it is never logged or stored.
         self.sensitive_input = sensitive_input
         if sensitive_input:
@@ -125,21 +131,32 @@ class PendingState(Generic[T]):
 
     # ─── The notch's confirmation card ───────────────────────────────────
     # Announced here, where every arm and every end passes, rather than at
-    # the ~18 arming sites. Only a question the person at this machine owns
-    # gets a card: a device's question is the device's to answer, and a
-    # secret's answer is never typed into a card -- it gets `ask_secret`.
+    # the ~18 arming sites. Only a question that declares `answers` and that
+    # the person at this machine owns gets a card: a device's question is the
+    # device's to answer, and a secret's answer is never typed into a card --
+    # it gets `ask_secret`.
 
     @property
     def card_id(self) -> str:
         return f"pending:{self.name}"
 
+    def _has_card(self) -> bool:
+        return self.answers is not None and not self.sensitive_input
+
     def _announce(self) -> None:
-        if self.sensitive_input:
+        if not self._has_card():
             return
         if self._principal == LOCAL_PRINCIPAL:
-            _ui_bus.arm_confirm(self.card_id)
+            _ui_bus.arm_confirm(self.card_id, self.answers)
         else:
             _ui_bus.close_card(self.card_id, "replaced")
+
+    def reask(self) -> None:
+        """Its handler answered and the question is still open: the reply
+        about to be given is its new prompt. Called by the dispatch loop."""
+        if (self._has_card() and self.active
+                and self.owned_by(LOCAL_PRINCIPAL)):
+            _ui_bus.reask_confirm(self.card_id)
 
     def touch(self) -> None:
         """Reset the timeout without changing the payload (for re-prompts).

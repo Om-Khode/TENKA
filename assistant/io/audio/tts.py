@@ -271,9 +271,12 @@ def process_vocal_voice(audio: np.ndarray, sr: int, emotion: str = "neutral") ->
 def _publish_reply(text: str) -> None:
     """Put one whole reply on the UI bus. Never raises into speech."""
     try:
+        import re
         import uuid
         from ..ui_bus import ui_bus
-        ui_bus.reply(text, uuid.uuid4().hex, final=True)
+        # A leading emotion tag is a voice instruction, not something she said.
+        ui_bus.reply(re.sub(r'^\s*\[[\w]+\]\s*', '', text), uuid.uuid4().hex,
+                     final=True)
     except Exception as e:
         logger.warning("[tts] reply not published: %s", type(e).__name__)
 

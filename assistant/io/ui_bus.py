@@ -22,18 +22,25 @@ site is something a future caller forgets:
 - **A subscriber cannot hurt the publisher.** One that raises is logged by
   exception type only -- never the event, which would put a message body in
   the log -- and the others still run.
-- **Nothing here blocks.** Subscribers are called inline and must return
-  promptly; the pipe writer is the one that queues.
+- **Subscribers never run under the bus lock, and see events in order.** State
+  changes and queueing happen under the lock; delivery happens after it is
+  released, by whichever caller finds the outbox not already being drained.
+  A subscriber may publish, and a second thread may publish mid-delivery:
+  both only queue, and the one drainer delivers everything in order.
 
-`confirm` cards come from `pending.py`, not from any handler: a non-secret
-question armed by the local principal is announced with `arm_confirm`, and the
-card is published with the next reply TENKA gives -- which is the sentence
-that asked it -- so its prompt is the real question rather than a label.
+`confirm` cards come from `pending.py`, not from any handler, and only for a
+question whose state declares the answers a button may send. Armed by the
+local principal, the card is published with the next reply TENKA gives --
+the sentence that asked it -- so its prompt is the real question rather than
+a label. A question still open after its handler answered is re-asked the
+same way, updating the card in place. Anything still waiting when the turn
+ends is dropped (`end_turn`), so it cannot attach to a later, unrelated reply.
 
 Layering: io/ -- imports core/ only.
 """
 from __future__ import annotations
 
+import collections
 import contextlib
 import logging
 import threading
@@ -61,15 +68,16 @@ def _scrub(text: str, *, answer: bool) -> str:
 
 class UiBus:
     def __init__(self) -> None:
-        # Re-entrant: a subscriber may publish in response to an event.
         self._lock = threading.RLock()
         self._subscribers: list[Callable[[dict], None]] = []
         self._acting = 0
         # card_id -> the event that opened it, in opening order. What a
         # restarted notch needs to be shown again.
         self._open: dict[str, dict] = {}
-        # Confirmations armed but not yet asked: published with the next reply.
-        self._awaiting: list[str] = []
+        # Confirmations waiting for the reply that asks them: card_id -> answers.
+        self._awaiting: dict[str, tuple[str, ...]] = {}
+        self._outbox: collections.deque[dict] = collections.deque()
+        self._draining = False
 
     # ─── Subscribers ─────────────────────────────────────────────────────────
 
@@ -82,16 +90,43 @@ class UiBus:
             with contextlib.suppress(ValueError):
                 self._subscribers.remove(callback)
 
+    def _queue(self, event: dict) -> None:
+        """Call with the lock held. Delivered by the next `_flush`."""
+        self._outbox.append(event)
+
+    def _flush(self) -> None:
+        """Deliver queued events, in order, with the lock released."""
+        with self._lock:
+            if self._draining:
+                return  # the caller already draining will deliver it
+            self._draining = True
+        try:
+            while True:
+                with self._lock:
+                    if not self._outbox:
+                        # Released in the same critical section that saw the
+                        # outbox empty, so a publisher that queues next finds
+                        # nobody draining and drains it itself.
+                        self._draining = False
+                        return
+                    event = self._outbox.popleft()
+                    subscribers = list(self._subscribers)
+                for callback in subscribers:
+                    try:
+                        callback(event)
+                    except Exception as e:
+                        # The type only. The message may quote the event.
+                        logger.warning("[ui_bus] subscriber raised %s on %s",
+                                       type(e).__name__, event.get("type"))
+        except BaseException:
+            with self._lock:
+                self._draining = False
+            raise
+
     def _publish(self, event: dict) -> None:
         with self._lock:
-            subscribers = list(self._subscribers)
-            for callback in subscribers:
-                try:
-                    callback(event)
-                except Exception as e:
-                    # The type only. The message may quote the event.
-                    logger.warning("[ui_bus] subscriber raised %s on %s",
-                                   type(e).__name__, event.get("type"))
+            self._queue(event)
+        self._flush()
 
     # ─── Conversation ────────────────────────────────────────────────────────
 
@@ -112,7 +147,7 @@ class UiBus:
         streamed is a single final event.
 
         `asks=False` for a message that cannot be the question a confirmation
-        just armed is waiting for -- a link put beside the reply, not the reply.
+        is waiting for -- a link put beside the reply, not the reply.
         """
         if current_principal.get() not in (None, LOCAL_PRINCIPAL):
             return
@@ -120,19 +155,31 @@ class UiBus:
             return
         shown = _scrub(text, answer=False)
         with self._lock:
-            self._publish({"type": "reply", "text": shown,
-                           "reply_id": reply_id, "final": final})
+            self._queue({"type": "reply", "text": shown,
+                         "reply_id": reply_id, "final": final})
             if final and asks:
-                awaiting, self._awaiting = self._awaiting, []
-                for card_id in awaiting:
-                    self.confirm(card_id, shown)
+                awaiting, self._awaiting = self._awaiting, {}
+                for card_id, answers in awaiting.items():
+                    self._open_card_locked({
+                        "type": "confirm", "card_id": card_id,
+                        "prompt": shown, "answers": list(answers)})
+        self._flush()
+
+    def end_turn(self) -> None:
+        """A turn ended: nothing still waiting may attach to a later reply."""
+        with self._lock:
+            self._awaiting.clear()
 
     # ─── Cards ───────────────────────────────────────────────────────────────
 
+    def _open_card_locked(self, event: dict) -> None:
+        self._open[event["card_id"]] = event
+        self._queue(event)
+
     def _open_card(self, event: dict) -> None:
         with self._lock:
-            self._open[event["card_id"]] = event
-            self._publish(event)
+            self._open_card_locked(event)
+        self._flush()
 
     def secret(self, card_id: str, kind: str, title: str, body: str,
                forbidden_dirs: list[str]) -> None:
@@ -146,12 +193,17 @@ class UiBus:
         self._open_card({"type": "ask_secret", "card_id": card_id,
                          "title": title})
 
-    def confirm(self, card_id: str, prompt: str) -> None:
-        """A question the person at this machine can answer from the notch."""
-        self._open_card({"type": "confirm", "card_id": card_id,
-                         "prompt": prompt})
+    def confirm(self, card_id: str, prompt: str,
+                answers: "tuple[str, ...] | list[str]" = ()) -> None:
+        """A question the person at this machine can answer from the notch.
 
-    def arm_confirm(self, card_id: str) -> None:
+        `answers` are the exact texts its buttons send -- what the keyboard
+        would. Publishing an open `card_id` again updates that card.
+        """
+        self._open_card({"type": "confirm", "card_id": card_id,
+                         "prompt": prompt, "answers": list(answers)})
+
+    def arm_confirm(self, card_id: str, answers: "tuple[str, ...]") -> None:
         """A question was armed; publish it with the reply that asks it.
 
         A no-op while that card is already open or waiting, so re-arming the
@@ -161,17 +213,26 @@ class UiBus:
         with self._lock:
             if card_id in self._open or card_id in self._awaiting:
                 return
-            self._awaiting.append(card_id)
+            self._awaiting[card_id] = tuple(answers)
+
+    def reask_confirm(self, card_id: str) -> None:
+        """An open question was answered and is still open: the next reply
+        is its new prompt, and updates the card in place."""
+        with self._lock:
+            event = self._open.get(card_id)
+            if event is None or event.get("type") != "confirm":
+                return
+            self._awaiting[card_id] = tuple(event.get("answers", ()))
 
     def close_card(self, card_id: str, reason: str) -> None:
         """Close a card. Ignored for a card that is not open."""
         with self._lock:
-            if card_id in self._awaiting:
-                self._awaiting.remove(card_id)
+            self._awaiting.pop(card_id, None)
             if self._open.pop(card_id, None) is None:
                 return
-            self._publish({"type": "close_card", "card_id": card_id,
-                           "reason": reason})
+            self._queue({"type": "close_card", "card_id": card_id,
+                         "reason": reason})
+        self._flush()
 
     def is_open(self, card_id: str) -> bool:
         with self._lock:
@@ -195,14 +256,16 @@ class UiBus:
         with self._lock:
             self._acting += 1
             if self._acting == 1:
-                self._publish({"type": "lock", "locked": True})
+                self._queue({"type": "lock", "locked": True})
+        self._flush()
         try:
             yield
         finally:
             with self._lock:
                 self._acting -= 1
                 if self._acting == 0:
-                    self._publish({"type": "lock", "locked": False})
+                    self._queue({"type": "lock", "locked": False})
+            self._flush()
 
     def is_acting(self) -> bool:
         with self._lock:

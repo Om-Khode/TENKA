@@ -136,6 +136,14 @@ async def test_speak_streaming_publishes_deltas_then_one_final(events, mute):
 
 
 @pytest.mark.asyncio
+async def test_a_leading_emotion_tag_is_not_shown(events, mute):
+    """Pending replies reach `speak` with their tag; the tag is not words."""
+    from assistant.io.audio import tts
+    await tts.speak("[happy] All set!")
+    assert [r["text"] for r in _of(events, "reply")] == ["All set!"]
+
+
+@pytest.mark.asyncio
 async def test_speech_during_a_device_turn_is_not_published(events, mute, principal):
     from assistant.io.audio import tts
     principal("device:phone")
@@ -212,6 +220,37 @@ async def test_slash_output_is_published_once_in_full(turn, events, monkeypatch,
     assert len(replies) == 1, f"published {len(replies)} times"
     assert replies[0]["text"] == "line one\nline two\nline three"
     assert "line two" in capsys.readouterr().out, "the console still prints it"
+
+
+@pytest.mark.asyncio
+async def test_console_only_slash_output_shows_only_its_pointer(
+        turn, events, monkeypatch, capsys):
+    """A live pair code prints on the console and never reaches the notch."""
+    monkeypatch.setattr("assistant.main.detect_intent", _never_detect)
+    from assistant import slash_commands
+    monkeypatch.setattr(slash_commands, "handle", lambda t: slash_commands.ConsoleOnly(
+        "Pair code minted.\nCode: ZX81-SECRET\n", notch="Shown in the console."))
+
+    await turn("/studio pair phone", _local_grants(), source="chat")
+
+    assert [r["text"] for r in _of(events, "reply")] == ["Shown in the console."]
+    assert "ZX81-SECRET" in capsys.readouterr().out, "control: the console has it"
+
+
+def test_the_real_pair_command_is_console_only(monkeypatch):
+    """The command itself declares it, so the test above is about real output."""
+    from assistant import slash_commands
+    import types as _t
+    store = _t.SimpleNamespace(mint=lambda label, grants: _t.SimpleNamespace(
+        code="ZX81-SECRET", expires_at=time.monotonic() + 60))
+    monkeypatch.setattr(slash_commands, "_resolve_running_main",
+                        lambda: _t.SimpleNamespace(_studio_pair_store=store))
+    monkeypatch.setattr(slash_commands, "_pairing_endpoint",
+                        lambda m: ("http://127.0.0.1:1", False))
+    monkeypatch.setattr(slash_commands, "_pair_code_ascii_qr", lambda p: "QR")
+    out = slash_commands._studio_pair("phone")
+    assert "ZX81-SECRET" in out
+    assert "ZX81-SECRET" not in slash_commands.notch_text(out)
 
 
 # ─── Secrets ─────────────────────────────────────────────────────────────────
@@ -312,16 +351,37 @@ def stub_dispatch(monkeypatch):
     return seen
 
 
-@pytest.mark.asyncio
-async def test_execute_holds_acting_around_dispatch(events, stub_dispatch):
+async def _execute_locally(intent):
     import assistant.actions as act
     token = act.current_grants.set(act.LOCAL_GRANTS)
     try:
-        assert await act.execute("get_time", {}) == "ok"
+        return await act.execute(intent, {})
     finally:
         act.current_grants.reset(token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("intent", [
+    "code_executor", "computer_task", "find_and_click", "manifest_dispatch",
+    # The internal routing targets: in no table, so they take the default.
+    "browser_action", "app_action",
+    # And an intent nobody has classified yet: fail closed means it locks.
+    "an_intent_added_tomorrow",
+])
+async def test_an_intent_that_can_drive_the_desktop_locks(events, stub_dispatch,
+                                                           intent):
+    assert await _execute_locally(intent) == "ok"
     assert stub_dispatch == [True]
-    assert not ui_bus.is_acting()
+    assert _of(events, "lock") == [{"type": "lock", "locked": True},
+                                   {"type": "lock", "locked": False}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("intent", ["get_time", "small_talk", "create_note"])
+async def test_an_intent_that_cannot_does_not_lock(events, stub_dispatch, intent):
+    assert await _execute_locally(intent) == "ok"
+    assert stub_dispatch == [False], "control: the handler did run"
+    assert _of(events, "lock") == []
 
 
 @pytest.mark.asyncio
@@ -336,21 +396,121 @@ async def test_a_refused_intent_takes_no_lock(events, stub_dispatch):
     assert _of(events, "lock") == []
 
 
-@pytest.mark.asyncio
-async def test_every_queued_turn_holds_acting(events, monkeypatch):
+def _detect_as(monkeypatch, intent, **params):
     from assistant import main as main_mod
+    from assistant.intent import IntentResult
+
+    async def _detect(*a, **k):
+        return IntentResult(intent=intent, response="", params=params)
+    monkeypatch.setattr(main_mod, "detect_intent", _detect)
+    monkeypatch.setattr(main_mod.regex_router, "pre_route", lambda t: None)
+
+
+@pytest.mark.asyncio
+async def test_a_small_talk_turn_takes_no_lock(turn, events, monkeypatch):
+    """Answering is not acting: the notch stays usable while she talks."""
+    from assistant import main as main_mod
+    from assistant.io.audio import streaming
+    monkeypatch.setattr(main_mod.memory, "get_recent", lambda *a, **k: [])
+
+    async def _stream(*a, **k):
+        for chunk in ("[neutral] ", "Hey ", "there."):
+            yield chunk
+    monkeypatch.setattr(main_mod.llm, "stream_for_small_talk", _stream)
+    said = []
+
+    async def _speak_streaming(tokens, bridge=None, emotion="neutral"):
+        parts = [t async for t in tokens]
+        said.append("".join(parts))
+        return True, said[-1]
+    monkeypatch.setattr(streaming, "speak_streaming", _speak_streaming)
+    _detect_as(monkeypatch, "small_talk")
+
+    await turn("how are you", _local_grants(), source="chat")
+
+    assert said, "control: the small-talk path really ran"
+    assert _of(events, "lock") == []
+
+
+@pytest.mark.asyncio
+async def test_a_two_step_plan_locks_once(turn, events, monkeypatch, stub_dispatch):
+    """One lock for the whole plan: it must not drop between steps, where the
+    notch would briefly take input in the middle of a plan."""
+    import assistant.actions as act
+    from assistant.brain import plan_runner
+    monkeypatch.setattr("assistant.main._task_store.begin", lambda *a, **k: None)
+
+    async def _run(goal, **k):
+        await act.execute("find_and_click", {})
+        await act.execute("app_action", {})
+        return "both done"
+    monkeypatch.setattr(plan_runner, "run", _run)
+    _detect_as(monkeypatch, "planner", goal="open it then click it")
+
+    await turn("open it then click it", _local_grants(), source="chat")
+
+    assert stub_dispatch == [True, True], "control: both steps dispatched"
+    assert _of(events, "lock") == [{"type": "lock", "locked": True},
+                                   {"type": "lock", "locked": False}]
+
+
+@pytest.mark.asyncio
+async def test_a_resumed_two_step_plan_locks_once(turn, events, monkeypatch,
+                                                  stub_dispatch):
+    """The pending chain resumes a suspended plan; same one-lock rule."""
+    import assistant.actions as act
+    from assistant import main as main_mod
+    from assistant.brain import plan_runner
+
+    async def _handler(text, *a):
+        act.pending_messaging_send.clear()
+        return "Sent."
+    rows = [(_handler,) + tuple(r[1:])
+            if r[5] is act.pending_messaging_send else r
+            for r in main_mod._PENDING_HANDLERS]
+    monkeypatch.setattr(main_mod, "_PENDING_HANDLERS", rows)
+
+    async def _resume(answer):
+        await act.execute("find_and_click", {})
+        await act.execute("app_action", {})
+        return "resumed"
+    monkeypatch.setattr(plan_runner, "has_suspended_plan", lambda: True)
+    monkeypatch.setattr(plan_runner, "resume", _resume)
+    _detect_as(monkeypatch, "small_talk")
+    act.pending_messaging_send.set({"to": "Alex"}, principal=LOCAL_PRINCIPAL)
+    try:
+        await turn("yes", _local_grants(), source="chat")
+    finally:
+        act.pending_messaging_send.clear()
+
+    assert stub_dispatch == [True, True], "control: the plan resumed"
+    assert _of(events, "lock") == [{"type": "lock", "locked": True},
+                                   {"type": "lock", "locked": False}]
+
+
+@pytest.mark.asyncio
+async def test_the_code_executor_retry_path_is_locked(events, monkeypatch):
+    """A pending handler retries a task by calling the orchestrator directly,
+    outside `execute()` -- the lock has to be taken there too."""
+    import assistant.actions as act
+    from assistant.code_executor import orchestrator
+    from assistant.actions.pending_handlers import handle_pending_device_auth
+    from assistant.io import messaging_bridge
     seen = []
 
-    async def _pipeline(*a, **k):
+    async def _task(goal, llm_func, tts_func=None, **k):
         seen.append(ui_bus.is_acting())
-        raise RuntimeError("the turn failed")
-    monkeypatch.setattr(main_mod, "_turn_pipeline", _pipeline)
-
-    with pytest.raises(RuntimeError):
-        await main_mod.process_text_from_queue(
-            "studio", "x", None, grants=frozenset(), principal="device:p")
+        return "sent"
+    monkeypatch.setattr(orchestrator, "_execute_code_task", _task)
+    monkeypatch.setattr(messaging_bridge, "is_client_outdated", lambda s: False)
+    monkeypatch.setattr(messaging_bridge, "is_connected", lambda s: True)
+    act.pending_device_auth.set({"service": "chatapp", "original_goal": "send hi"})
+    try:
+        out = await handle_pending_device_auth("done")
+    finally:
+        act.pending_device_auth.clear()
+    assert "sent" in out, "control: the retry really ran"
     assert seen == [True]
-    assert not ui_bus.is_acting(), "a failed turn must release the lock"
 
 
 @pytest.mark.asyncio
@@ -382,7 +542,8 @@ async def test_scheduled_turns_hold_acting(events, monkeypatch, stub_dispatch):
 
     await scheduler._async_run_handler({"task_type": "web_search", "task_goal": "q"})
     await scheduler._async_run_handler({"task_type": "procedure", "task_goal": "p"})
-    assert stub_dispatch == [True], "the scheduled search dispatched unlocked"
+    # A search reads the web and drives nothing, so it does not lock.
+    assert stub_dispatch == [False], "control: the scheduled search dispatched"
     assert seen == [True], "the scheduled procedure ran unlocked"
 
 
@@ -398,7 +559,7 @@ async def test_a_fired_monitor_holds_acting(events, stub_dispatch):
 
 def test_a_voice_armed_question_raises_a_confirm_card(events, principal):
     principal(LOCAL_PRINCIPAL)
-    q = PendingState("t_voice_q", timeout=30.0)
+    q = PendingState("t_voice_q", answers=("yes", "no"), timeout=30.0)
     q.set({"op": "delete"})
     assert _of(events, "confirm") == [], "no card before the question is asked"
     ui_bus.reply("Delete the file?", "r1")
@@ -406,7 +567,8 @@ def test_a_voice_armed_question_raises_a_confirm_card(events, principal):
 
     assert _of(events, "confirm") == [{"type": "confirm",
                                        "card_id": "pending:t_voice_q",
-                                       "prompt": "Delete the file?"}]
+                                       "prompt": "Delete the file?",
+                                       "answers": ["yes", "no"]}]
     assert _of(events, "close_card") == [{"type": "close_card",
                                           "card_id": "pending:t_voice_q",
                                           "reason": "closed"}]
@@ -414,7 +576,7 @@ def test_a_voice_armed_question_raises_a_confirm_card(events, principal):
 
 def test_a_device_armed_question_raises_no_card(events, principal):
     principal("device:phone")
-    q = PendingState("t_device_q", timeout=30.0)
+    q = PendingState("t_device_q", answers=("yes", "no"), timeout=30.0)
     q.set({"op": "delete"})
     principal(None)  # a reply that *is* published, so silence means something
     ui_bus.reply("Something else entirely.", "r1")
@@ -423,9 +585,115 @@ def test_a_device_armed_question_raises_no_card(events, principal):
     assert _of(events, "confirm") == []
 
 
+def test_a_question_without_answers_raises_no_card(events, principal):
+    """Card behaviour is data: a question declaring no answers is typed."""
+    principal(LOCAL_PRINCIPAL)
+    q = PendingState("t_typed_q", timeout=30.0)
+    q.set({"k": 1})
+    ui_bus.reply("Which folder?", "r1")
+    q.clear()
+    assert _of(events, "reply"), "control: the reply was published"
+    assert _of(events, "confirm") == []
+
+
+def test_only_genuine_yes_no_questions_declare_answers():
+    """Every registered question with a card is one its handler answers with
+    exactly these words -- pinned so a new card is a decision, not a default."""
+    from assistant.pending import pending_registry
+    import assistant.actions  # noqa: F401 -- registers the states
+    with_cards = {n: pending_registry.get(n).answers
+                  for n in pending_registry.names()
+                  if pending_registry.get(n).answers is not None}
+    assert with_cards == {
+        "destructive": ("confirm", "cancel"),
+        "camera_settings": ("yes", "no"),
+        "knowledge_approval": ("yes", "no"),
+        "messaging_send": ("yes", "no"),
+    }
+
+
+def test_an_answered_question_still_open_updates_its_card(events, principal):
+    principal(LOCAL_PRINCIPAL)
+    q = PendingState("t_reask_q", answers=("confirm", "cancel"), timeout=30.0)
+    q.set({"step": 1})
+    ui_bus.reply("Move it to Downloads?", "r1")
+    q.reask()  # what the dispatch loop does after the handler answered
+    ui_bus.reply("Move it to Desktop instead?", "r2")
+    q.clear()
+    confirms = _of(events, "confirm")
+    assert [c["prompt"] for c in confirms] == [
+        "Move it to Downloads?", "Move it to Desktop instead?"]
+    assert {c["card_id"] for c in confirms} == {"pending:t_reask_q"}
+
+
+@pytest.mark.asyncio
+async def test_the_dispatch_loop_reasks_an_answered_open_question(
+        turn, events, monkeypatch):
+    """Through the real pending chain: a handler that answers and leaves its
+    question armed gets the card updated with its new reply."""
+    import assistant.actions as act
+    from assistant import main as main_mod
+    from assistant.io.audio import tts
+
+    async def _handler(text, *a):
+        act.pending_messaging_send.touch()
+        return "Send it to Sam instead?"
+    rows = [(_handler,) + tuple(r[1:])
+            if r[5] is act.pending_messaging_send else r
+            for r in main_mod._PENDING_HANDLERS]
+    assert rows != list(main_mod._PENDING_HANDLERS), "walked nothing"
+    monkeypatch.setattr(main_mod, "_PENDING_HANDLERS", rows)
+    monkeypatch.setattr(main_mod.tts, "speak", _real_speak_publishes)
+    _detect_as(monkeypatch, "small_talk")
+    act.pending_messaging_send.set({"to": "Alex"}, principal=LOCAL_PRINCIPAL)
+    ui_bus.reply("Send it to Alex?", "r0")
+    try:
+        await turn("no, sam", _local_grants(), source="chat")
+    finally:
+        act.pending_messaging_send.clear()
+    assert [c["prompt"] for c in _of(events, "confirm")] == [
+        "Send it to Alex?", "Send it to Sam instead?"]
+
+
+async def _real_speak_publishes(text, *a, **k):
+    """The one thing about `tts.speak` these tests need: it publishes."""
+    from assistant.io.audio.tts import _publish_reply
+    _publish_reply(text)
+
+
+def test_a_waiting_question_is_dropped_at_turn_end(events, principal):
+    principal(LOCAL_PRINCIPAL)
+    q = PendingState("t_turn_end_q", answers=("yes", "no"), timeout=30.0)
+    q.set({"k": 1})
+    ui_bus.end_turn()  # the turn ended without asking it
+    ui_bus.reply("Something unrelated, later.", "r1")
+    q.clear()
+    assert _of(events, "confirm") == []
+
+
+@pytest.mark.asyncio
+async def test_every_queued_turn_drops_its_unasked_questions(events, monkeypatch):
+    """A turn that armed a question and ended without asking it must not
+    let TENKA's next sentence -- a reminder, a nudge -- become its prompt."""
+    from assistant import main as main_mod
+    q = PendingState("t_unasked_q", answers=("yes", "no"), timeout=30.0)
+
+    async def _pipeline(*a, **k):
+        q.set({"k": 1})  # armed under the turn's local principal; never asked
+    monkeypatch.setattr(main_mod, "_turn_pipeline", _pipeline)
+
+    await main_mod.process_text_from_queue(
+        "chat", "x", None, grants=frozenset(), principal=LOCAL_PRINCIPAL)
+    ui_bus.reply("Reminder: stretch.", "r1")
+    q.clear()
+    assert _of(events, "reply"), "control: the later reply was published"
+    assert _of(events, "confirm") == []
+
+
 def test_a_secret_question_raises_no_confirm_card(events, principal):
     principal(LOCAL_PRINCIPAL)
-    q = PendingState("t_secret_q", timeout=30.0, sensitive_input=True)
+    q = PendingState("t_secret_q", answers=("yes", "no"), timeout=30.0,
+                     sensitive_input=True)
     q.set({"k": 1})
     ui_bus.reply("Say your phrase.", "r1")
     q.clear()
@@ -434,7 +702,7 @@ def test_a_secret_question_raises_no_confirm_card(events, principal):
 
 def test_an_expired_question_closes_its_card(events, principal):
     principal(LOCAL_PRINCIPAL)
-    q = PendingState("t_expiring_q", timeout=0.01)
+    q = PendingState("t_expiring_q", answers=("yes", "no"), timeout=0.01)
     q.set({"k": 1})
     ui_bus.reply("Shall I?", "r1")
     time.sleep(0.03)
@@ -446,7 +714,7 @@ def test_an_expired_question_closes_its_card(events, principal):
 
 def test_rearming_an_open_question_does_not_capture_a_later_reply(events, principal):
     principal(LOCAL_PRINCIPAL)
-    q = PendingState("t_rearm_q", timeout=30.0)
+    q = PendingState("t_rearm_q", answers=("yes", "no"), timeout=30.0)
     q.set([1])
     ui_bus.reply("Read it?", "r1")
     q.set([1, 2])  # the trim-the-payload shape
@@ -457,7 +725,7 @@ def test_rearming_an_open_question_does_not_capture_a_later_reply(events, princi
 
 def test_a_device_overwriting_a_local_question_closes_its_card(events, principal):
     principal(LOCAL_PRINCIPAL)
-    q = PendingState("t_overwrite_q", timeout=30.0)
+    q = PendingState("t_overwrite_q", answers=("yes", "no"), timeout=30.0)
     q.set({"k": 1})
     ui_bus.reply("Shall I?", "r1")
     q.set({"k": 2}, principal="device:phone")
@@ -468,9 +736,13 @@ def test_a_device_overwriting_a_local_question_closes_its_card(events, principal
 @pytest.mark.asyncio
 async def test_an_announced_message_raises_its_card_with_the_announcement(
         events, mute, monkeypatch):
-    """The real source outside a turn: the notification flusher."""
+    """The one arming site outside a turn: the notification flusher. "Read
+    it" is not a yes/no question, so the real state declares no answers; it
+    is given some here, to prove that a card-bearing question armed there is
+    asked by the announcement and not by whatever TENKA says next."""
     from assistant import config, main as main_mod, recording
     import assistant.actions as act
+    monkeypatch.setattr(act.pending_incoming_messages, "answers", ("read it",))
     monkeypatch.setattr(config, "MESSAGING_NOTIFY_DEBOUNCE", 1.0, raising=False)
     monkeypatch.setattr(recording, "is_active", lambda: False)
     # A batch whose debounce window has already passed.
@@ -490,6 +762,49 @@ async def test_an_announced_message_raises_its_card_with_the_announcement(
     assert len(confirms) == 1, f"events: {events}"
     assert "Sam" in confirms[0]["prompt"]
     assert confirms[0]["card_id"] == "pending:incoming_messages"
+
+
+def test_subscribers_never_run_under_the_bus_lock(events, principal):
+    import threading
+    could_take = []
+
+    def _probe(event):
+        got = []
+        t = threading.Thread(target=lambda: got.append(
+            ui_bus._lock.acquire(timeout=1)) or (got[0] and ui_bus._lock.release()))
+        t.start()
+        t.join()
+        could_take.append(got[0])
+    ui_bus.subscribe(_probe)
+    try:
+        principal(None)
+        ui_bus.reply("hello", "r1")
+        with ui_bus.acting():
+            pass
+    finally:
+        ui_bus.unsubscribe(_probe)
+    assert could_take == [True, True, True]
+
+
+def test_a_subscriber_that_publishes_keeps_the_order(events, principal):
+    principal(None)
+
+    def _echo(event):
+        if event["type"] == "reply" and event["text"] == "first":
+            ui_bus.notice("done", "echo", "")
+    # The echoing subscriber runs *before* this recorder, so a nested
+    # delivery would hand the recorder "echo" ahead of "first".
+    seen: list = []
+    ui_bus.subscribe(_echo)
+    ui_bus.subscribe(seen.append)
+    try:
+        ui_bus.reply("first", "r1")
+        ui_bus.reply("second", "r2")
+    finally:
+        ui_bus.unsubscribe(_echo)
+        ui_bus.unsubscribe(seen.append)
+    assert [e.get("text", e.get("title")) for e in seen] == [
+        "first", "echo", "second"]
 
 
 def test_replay_returns_the_lock_and_every_open_card(events, principal):
@@ -518,12 +833,13 @@ def test_a_setup_page_puts_its_link_in_the_chat_without_becoming_a_prompt(
     opened = []
     monkeypatch.setattr(webbrowser, "open", lambda url: opened.append(url))
     principal(LOCAL_PRINCIPAL)
-    q = PendingState("t_link_q", timeout=30.0)
+    q = PendingState("t_link_q", answers=("yes", "no"), timeout=30.0)
     q.set({"k": 1})
     open_setup_page("https://example.invalid/setup")
     ui_bus.reply("Paste the code here.", "r2")
     q.clear()
     assert opened == ["https://example.invalid/setup"]
+    assert len(_of(events, "confirm")) == 1
     assert "https://example.invalid/setup" in _of(events, "reply")[0]["text"]
     assert [c["prompt"] for c in _of(events, "confirm")] == ["Paste the code here."]
 
