@@ -43,6 +43,7 @@ MANIFESTS_DIR = SANDBOX_DIR / "manifests"
 # No SQLite is touched at import time — DB reads are lazy (post init_db()).
 
 from .core.runtime_config import setting as _runtime_setting
+from .core.runtime_config import QuickSpec as _QuickSpec
 from .core.runtime_config import REGISTRY as RUNTIME_SETTINGS_REGISTRY
 
 
@@ -630,10 +631,15 @@ FOLLOW_UP_LISTEN_SECONDS = FOLLOWUP_TIMER  # keep legacy name in sync
 TTS_SPEED = _runtime_setting(
     "tts_speed", TTS_SPEED, cast=float,
     description="TTS speech rate multiplier (0.5–2.0). Lower = slower & clearer, higher = faster.",
+    quick=_QuickSpec("Voice speed", "How fast she talks. 1.0 is normal.", "Voice",
+                     "slider", minimum=0.5, maximum=2.0, step=0.05, order=30),
 )
 VOCAL_VOICE_ENABLED = _runtime_setting(
     "vocal_voice_enabled", VOCAL_VOICE_ENABLED, cast=bool,
     description="Vocal voice post-processing (pitch shift, EQ, tremolo). Off = plain Kokoro voice.",
+    quick=_QuickSpec("Voice effect",
+                     "Pitch, EQ and tremolo effects on her voice. Off uses plain voices.",
+                     "Voice", "toggle", order=20),
 )
 VOCAL_CASUAL_LANGUAGE = _runtime_setting(
     "vocal_casual_language", VOCAL_CASUAL_LANGUAGE, cast=bool,
@@ -644,6 +650,8 @@ ACTIVE_PERSONALITY = _runtime_setting(
     "personality", "warm_honest", cast=str,
     description="Active personality base (warm_honest, tsundere, minimal). "
                 "Changes take effect immediately — no restart needed.",
+    quick=_QuickSpec("Personality", "How she talks to you.", "Personality",
+                     "choice", order=40),
 )
 
 # ─── Wake Word ────
@@ -661,6 +669,9 @@ WAKE_WORD_ENABLED = _runtime_setting(
     "wake_word_enabled", WAKE_WORD_ENABLED, cast=bool,
     description="Master switch for wake word detection. Off = push-to-talk only.",
     needs_restart=True,  # gates listener startup
+    quick=_QuickSpec("Wake word",
+                     "Listen for the wake phrase. Off means push-to-talk only.",
+                     "Voice", "toggle", order=10),
 )
 
 # ─── Speaker Verification ────
@@ -678,7 +689,11 @@ SPEAKER_VERIFY_THRESHOLD = _runtime_setting(
 CAMERA_ENABLED = _runtime_setting(
     "camera_enabled", CAMERA_ENABLED, cast=bool,
     description="Camera + face recognition. Off saves CPU and improves privacy.",
-    needs_restart=True,  # gates camera subsystem init
+    # No restart: every camera path reads the flag when it is called.
+    quick=_QuickSpec("Camera",
+                     "Face recognition, and looking when you ask. A picture can be "
+                     "sent to a cloud model.",
+                     "Privacy", "toggle", order=50),
 )
 FACE_RECOGNITION_TOLERANCE = _runtime_setting(
     "face_recognition_tolerance", FACE_RECOGNITION_TOLERANCE, cast=float,
@@ -690,6 +705,10 @@ PROACTIVE_ENABLED = _runtime_setting(
     "proactive_enabled", PROACTIVE_ENABLED, cast=bool,
     description="Master switch for unprompted nudges / reflection.",
     needs_restart=True,  # gates analyzer thread start
+    quick=_QuickSpec("Proactive nudges",
+                     "Unprompted suggestions. Recent conversations and saved facts "
+                     "can be sent to a cloud model to find them.",
+                     "Privacy", "toggle", order=70),
 )
 PROACTIVE_MODE = _runtime_setting(
     "proactive_mode", PROACTIVE_MODE, cast=str,
@@ -711,6 +730,11 @@ ACTIVITY_ENABLED = _runtime_setting(
     description="Silently work out what you are doing, for /activity. Off by default.",
     needs_restart=True,  # gates the watcher's startup
     local_only=True,
+    quick=_QuickSpec("Activity awareness",
+                     "Reads text in the field you are using to work out what you are "
+                     "doing. For apps set to cloud, that text goes to a cloud model. "
+                     "Turning it off stops reading at once.",
+                     "Privacy", "toggle", order=60),
 )
 ACTIVITY_DEFAULT_POLICY = _runtime_setting(
     "activity_default_policy", "local", cast=str,
@@ -946,6 +970,22 @@ STUDIO_UI_PATH: str = _runtime_setting(
     needs_restart=True,
 )
 
+# ─── Notch ────────────────────────────────────────────────────────────
+NOTCH_POSITION: str = _runtime_setting(
+    "notch_position", "top_center", cast=str,
+    description="Where the notch sits: top_left, top_center, top_right, or the "
+                "coordinates it was dragged to.",
+    quick=_QuickSpec("Position", "Where the notch sits. You can also drag it.", "Notch",
+                     "choice", choices=("top_left", "top_center", "top_right"), order=80),
+)
+
+NOTCH_AUTOHIDE: bool = _runtime_setting(
+    "notch_autohide", False, cast=bool,
+    description="Hide the notch while there is nothing to show.",
+    quick=_QuickSpec("Auto-hide", "Hide the notch while there is nothing to show.",
+                     "Notch", "toggle", order=90),
+)
+
 # ─── Event monitor settings ───────────────────────────────────────────
 EVENT_MONITOR_ENABLED: bool = True
 EVENT_MONITOR_MAX_ACTIVE: int = 20
@@ -982,7 +1022,7 @@ def reload_runtime_settings() -> None:
     global VERIFY_VISION_FALLBACK, VERIFY_STRICT_TEXT_MATCH
     global VERIFY_MIN_CONFIDENCE, VERIFY_MAX_RETRIES
     global STUDIO_API_ENABLED, STUDIO_API_PORT, STUDIO_API_ORIGINS, STUDIO_UI_PATH
-    global BROWSER_DOM_CACHE_TTL
+    global BROWSER_DOM_CACHE_TTL, NOTCH_POSITION, NOTCH_AUTOHIDE
     global BROWSER_DOM_MODE_ENABLED, BROWSER_DOM_TREE_TOKEN_BUDGET
     global BROWSER_PREFER_EXTENSION, BROWSER_EXTENSION_RPC_TIMEOUT
     global DETERMINISTIC_MATCHING_ENABLED, DIALOG_ENGAGEMENT_GATE_ENABLED
@@ -1013,6 +1053,8 @@ def reload_runtime_settings() -> None:
     global ACTIVITY_CLOUD_MODEL, ACTIVITY_LOCAL_MODEL, ACTIVITY_MIN_CHARS, ACTIVITY_PAUSE_SECS
     global ACTIVITY_MIN_GAP_SECS, ACTIVITY_EXPIRY_SECS, ACTIVITY_EXCERPT_CHARS, ACTIVITY_MIN_CONFIDENCE
     ACTIVITY_ENABLED = new_values.get("activity_enabled", ACTIVITY_ENABLED)
+    NOTCH_POSITION = new_values.get("notch_position", NOTCH_POSITION)
+    NOTCH_AUTOHIDE = new_values.get("notch_autohide", NOTCH_AUTOHIDE)
     ACTIVITY_DEFAULT_POLICY = new_values.get("activity_default_policy", ACTIVITY_DEFAULT_POLICY)
     ACTIVITY_APP_POLICIES = new_values.get("activity_app_policies", ACTIVITY_APP_POLICIES)
     ACTIVITY_CLOUD_PROVIDER = new_values.get("activity_cloud_provider", ACTIVITY_CLOUD_PROVIDER)

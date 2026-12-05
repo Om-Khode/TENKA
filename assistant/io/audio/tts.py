@@ -35,6 +35,26 @@ _current_voice: str = ""
 _pipeline = None
 
 
+def voice_and_speed(emotion: str) -> tuple[str, float]:
+    """The Kokoro voice and speed for one emotion, scaled by `tts_speed`."""
+    # Clamped: /set does not range-check, and Kokoro cannot synthesise at 0.
+    rate = min(2.0, max(0.5, config.TTS_SPEED))
+    if config.VOCAL_VOICE_ENABLED:
+        # Single voicepack, all emotion expression via post-processing
+        profile = config.EMOTION_VOICE_PROFILES.get(
+            emotion, config.EMOTION_VOICE_PROFILES["neutral"]
+        )
+        # Shifting up N semitones by resampling shortens audio by 2^(N/12),
+        # so synthesise that much slower to compensate.
+        pitch_factor = 2 ** (profile["pitch"] / 12.0)
+        return config.VOCAL_VOICE_BASE, profile["speed"] * rate / pitch_factor
+    # Legacy: emotion-based voicepack swapping
+    voice, speed = config.LEGACY_EMOTION_VOICE_MAP.get(
+        emotion, (config.TTS_VOICE, 1.0)
+    )
+    return voice, speed * rate
+
+
 def init_tts() -> bool:
     """
     Eagerly initialize the Kokoro TTS pipeline at startup.
@@ -347,25 +367,7 @@ async def speak(text: str, bridge=None, emotion: str = "neutral") -> bool:
         # ─── Voice + speed selection ──────────────────────────────────────
         global _current_voice
 
-        if config.VOCAL_VOICE_ENABLED:
-            # Single voicepack, all emotion expression via post-processing
-            voice = config.VOCAL_VOICE_BASE
-
-            profile = config.EMOTION_VOICE_PROFILES.get(
-                emotion, config.EMOTION_VOICE_PROFILES["neutral"]
-            )
-
-            # Kokoro speed = emotion_speed / pitch_factor
-            # - emotion_speed: emotional pacing (happy=1.15x faster, sad=0.85x slower)
-            # - pitch_factor: compensates for duration shortening from resample pitch shift
-            #   (shifting up by N semitones shortens audio by factor 2^(N/12))
-            pitch_factor = 2 ** (profile["pitch"] / 12.0)
-            speed = profile["speed"] / pitch_factor
-        else:
-            # Legacy: emotion-based voicepack swapping
-            voice, speed = config.LEGACY_EMOTION_VOICE_MAP.get(
-                emotion, (config.TTS_VOICE, config.TTS_SPEED)
-            )
+        voice, speed = voice_and_speed(emotion)
 
         if _current_voice != voice:
             logger.info(f"[tts] Voice: {voice}, vocal_mode: {config.VOCAL_VOICE_ENABLED}")

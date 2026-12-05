@@ -333,32 +333,6 @@ def _cast_env_value(cast: type, raw: str) -> Any:
         return None
 
 
-def _matches_cast(cast: type, value: Any) -> bool:
-    """Whether `value` is a legitimate value for a setting whose registry
-    entry declares `cast`. Guards the write path the read path
-    (_cast_env_value / runtime_config.setting()) both already have to
-    tolerate: a value that fails its cast was being stored as-is, then
-    silently served back as `default` by runtime_config the next time
-    anything actually read it -- Studio would show the submitted value while
-    the assistant used something else entirely.
-
-    `bool` is checked by identity, not by attempting the cast: Python's
-    `bool("anything non-empty")` never raises, so a bare try/except would
-    accept literally any non-empty string for a toggle setting. `bool` is
-    also a subclass of `int`, so True/False must be excluded before an
-    int/float/str setting's own try/except gets a chance to accept them.
-    """
-    if cast is bool:
-        return isinstance(value, bool)
-    if isinstance(value, bool):
-        return False
-    try:
-        cast(value)
-    except (TypeError, ValueError):
-        return False
-    return True
-
-
 # ─── Settings ────────────────────────────────────────────────────────────
 class LiveSettingsRuntime:
     async def all(self) -> list[SettingRow]:
@@ -435,7 +409,7 @@ class LiveSettingsRuntime:
             # it -- Studio would show `value: "banana"` while the assistant
             # used something else entirely.
             cast = meta.get("cast", str)
-            if not _matches_cast(cast, value):
+            if not runtime_config.matches_cast(cast, value):
                 rejected[key] = "value does not match the setting's type"
                 continue
             try:

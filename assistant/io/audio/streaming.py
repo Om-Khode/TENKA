@@ -25,6 +25,7 @@ from .tts import (
     _pipeline,
     init_tts,
     process_vocal_voice,
+    voice_and_speed,
 )
 
 logger = logging.getLogger("streaming")
@@ -299,17 +300,7 @@ async def speak_streaming(
     except Exception:
         _status_bus = None
 
-    if config.VOCAL_VOICE_ENABLED:
-        voice = config.VOCAL_VOICE_BASE
-        profile = config.EMOTION_VOICE_PROFILES.get(
-            emotion, config.EMOTION_VOICE_PROFILES["neutral"]
-        )
-        pitch_factor = 2 ** (profile["pitch"] / 12.0)
-        speed = profile["speed"] / pitch_factor
-    else:
-        voice, speed = config.LEGACY_EMOTION_VOICE_MAP.get(
-            emotion, (config.TTS_VOICE, config.TTS_SPEED)
-        )
+    voice, speed = voice_and_speed(emotion)
 
     sentence_queue: asyncio.Queue = asyncio.Queue(maxsize=3)
     audio_queue: asyncio.Queue = asyncio.Queue(maxsize=3)
