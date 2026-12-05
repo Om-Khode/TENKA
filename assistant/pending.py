@@ -437,6 +437,25 @@ class PendingRegistry:
     def names(self) -> list[str]:
         return list(self._states.keys())
 
+    def close_expired_cards(self) -> int:
+        """Close the notch card of every question past its timeout.
+
+        Expiry is otherwise lazy -- a state ends when something reads it -- so
+        without this a card would offer buttons for a question that has
+        already lapsed. Safe from any thread: it reads `age` and never clears
+        the state itself (the next read does, and its `close_card` is then a
+        no-op). Returns how many cards it closed.
+        """
+        closed = 0
+        for state in list(self._states.values()):
+            if not state._has_card():
+                continue
+            if _ui_bus.close_card_if(
+                    state.card_id, "expired",
+                    lambda s=state: s.age > s.timeout):
+                closed += 1
+        return closed
+
 
 # Module-level singleton — the shared registry every PendingState joins.
 pending_registry = PendingRegistry()

@@ -1,19 +1,30 @@
 # tests/test_status_broadcaster.py
-import io
-import json
+import threading
 import time
 import pytest
 from assistant.io.status_broadcaster import StatusBroadcaster, StatusPhase
 
 
-def test_set_writes_json_to_attached_writer():
-    sink = io.StringIO()
+class Sink(list):
+    """The IPC sink: `overlay_manager.send` in production."""
+    def __call__(self, event):
+        self.append(event)
+
+    def getvalue(self):
+        """One line per event, as the old pipe writer produced."""
+        return "".join(f"{e}\n" for e in self)
+
+
+def test_set_hands_the_event_to_the_attached_sink():
+    sink = Sink()
     b = StatusBroadcaster()
     b.attach_ipc(sink)
     b.set(StatusPhase.CLICKING, detail="Send", cursor_follows=True)
-    line = sink.getvalue().strip()
-    payload = json.loads(line)
-    assert payload["v"] == 2  # protocol v2 (adds step + tier)
+    assert len(sink) == 1
+    payload = sink[0]
+    # The status event's own shape version, which Studio's frame carries.
+    # The overlay pipe stamps its protocol version (3) when it encodes.
+    assert payload["v"] == 2
     assert payload["type"] == "status"
     assert payload["phase"] == "CLICKING"
     assert payload["detail"] == "Send"
@@ -24,11 +35,11 @@ def test_set_writes_json_to_attached_writer():
 
 
 def test_set_emits_step_and_tier_when_provided():
-    sink = io.StringIO()
+    sink = Sink()
     b = StatusBroadcaster()
     b.attach_ipc(sink)
     b.set(StatusPhase.READING, detail="OCR", step=(2, 3), tier="vision")
-    payload = json.loads(sink.getvalue().strip())
+    payload = sink[0]
     assert payload["step"] == [2, 3]
     assert payload["tier"] == "vision"
 
@@ -52,7 +63,7 @@ def test_set_rejects_malformed_step():
 
 
 def test_dedupe_same_phase_detail_skipped():
-    sink = io.StringIO()
+    sink = Sink()
     b = StatusBroadcaster()
     b.attach_ipc(sink)
     b.set(StatusPhase.THINKING, detail="x")
@@ -61,7 +72,7 @@ def test_dedupe_same_phase_detail_skipped():
 
 
 def test_rate_limit_drops_writes_under_50ms():
-    sink = io.StringIO()
+    sink = Sink()
     b = StatusBroadcaster()
     b.attach_ipc(sink)
     b.set(StatusPhase.CLICKING, detail="a")
@@ -71,7 +82,7 @@ def test_rate_limit_drops_writes_under_50ms():
 
 
 def test_idle_always_fires_regardless_of_rate_limit():
-    sink = io.StringIO()
+    sink = Sink()
     b = StatusBroadcaster()
     b.attach_ipc(sink)
     b.set(StatusPhase.CLICKING, detail="x")
@@ -88,27 +99,49 @@ def test_in_proc_subscribers_fire():
     assert received[0]["phase"] == "THINKING"
 
 
-def test_broken_pipe_triggers_dead_callback():
-    class BrokenSink:
-        def write(self, _): raise BrokenPipeError()
-        def flush(self): pass
-    dead_calls = []
+def test_a_sink_that_raises_breaks_neither_set_nor_subscribers():
+    def broken(_event):
+        raise BrokenPipeError()
+    received = []
     b = StatusBroadcaster()
-    b.set_on_overlay_dead(lambda: dead_calls.append(1))
-    b.attach_ipc(BrokenSink())
+    b.subscribe(received.append)
+    b.attach_ipc(broken)
     b.set(StatusPhase.THINKING)
-    assert dead_calls == [1]
+    b.set(StatusPhase.IDLE)
+    assert [e["phase"] for e in received] == ["THINKING", "IDLE"]
+
+
+def test_set_does_not_wait_on_the_pipe():
+    """The broadcaster writes nothing itself: it hands the event to the sink
+    and returns. A pipe that never drains is the sink's to absorb (the
+    overlay manager queues); here a sink that returns at once is all `set`
+    may depend on, and no pipe or file is touched."""
+    import assistant.io.status_broadcaster as sb
+    assert not hasattr(sb, "select"), "the select() probe cannot work on Windows pipes"
+    assert not hasattr(StatusBroadcaster, "_write_ipc")
+    done = threading.Event()
+    sink = Sink()
+    b = StatusBroadcaster()
+    b.attach_ipc(sink)
+
+    def run():
+        for i in range(200):
+            b.set(StatusPhase.IDLE if i % 2 else StatusPhase.THINKING,
+                  detail=str(i))
+        done.set()
+    threading.Thread(target=run, daemon=True).start()
+    assert done.wait(2.0)
 
 
 def test_detach_ipc_stops_writes_but_keeps_subscribers():
-    sink = io.StringIO()
+    sink = Sink()
     received = []
     b = StatusBroadcaster()
     b.attach_ipc(sink)
     b.subscribe(lambda e: received.append(e))
     b.detach_ipc()
     b.set(StatusPhase.IDLE)
-    assert sink.getvalue() == ""
+    assert len(sink) == 0
     assert len(received) == 1
 
 
