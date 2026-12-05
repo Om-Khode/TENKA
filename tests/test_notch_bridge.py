@@ -1,0 +1,740 @@
+# tests/test_notch_bridge.py
+"""The Qt notch: its bridge, its QML and its window rules.
+
+Run with:  py -3.11 -m pytest tests/test_notch_bridge.py -v
+
+Everything runs on Qt's offscreen platform with the software renderer: no
+window reaches the desktop, nothing takes focus, nothing is clicked. The one
+child process started here runs offscreen too.
+"""
+import os
+
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+os.environ["QT_QUICK_BACKEND"] = "software"
+os.environ.setdefault("QT_QPA_FONTDIR", "C:/Windows/Fonts")
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("PySide6")
+
+import shiboken6
+from PySide6.QtCore import QEventLoop, QObject, QRect, Qt, QTimer, QUrl
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQml import QQmlComponent
+
+from assistant.io.overlay import bridge as bridge_mod
+from assistant.io.overlay import host as host_mod
+from assistant.io.overlay.bridge import MAX_MESSAGES, NotchBridge
+from assistant.io.overlay.host import NotchHost, load, resolve_position
+from assistant.io.overlay.ipc import encode, parse_event
+
+MARKER = "MARKER-7f3a-hunter2"
+
+
+@pytest.fixture(scope="module")
+def app():
+    return QGuiApplication.instance() or QGuiApplication([])
+
+
+def pump(ms=30):
+    loop = QEventLoop()
+    QTimer.singleShot(ms, loop.quit)
+    loop.exec()
+
+
+@pytest.fixture
+def bridge(app):
+    b = NotchBridge()
+    b.sent = []
+    b.outbound.connect(b.sent.append)
+    return b
+
+
+class FakeForeground:
+    """Stands in for the Win32 foreground calls: no real window is touched."""
+
+    def __init__(self):
+        self.current = None
+        self.alive = set()
+        self.calls = []
+
+    def get_foreground(self):
+        return self.current
+
+    def is_window(self, hwnd):
+        return hwnd in self.alive
+
+    def set_foreground(self, hwnd):
+        self.calls.append(("set", hwnd))
+        self.current = hwnd
+        return True
+
+    def deactivate(self, own):
+        self.calls.append(("deactivate", own))
+        self.current = None
+
+
+@pytest.fixture
+def notch(app):
+    """A loaded notch: (bridge, window, host, warnings). Offscreen."""
+    b = NotchBridge()
+    b.sent = []
+    b.outbound.connect(b.sent.append)
+    engine, win, warnings = load(b)
+    assert win is not None, warnings
+    host = NotchHost(host_mod.QGuiApplication.instance(), b, win,
+                     foreground=FakeForeground())
+    b.reducedMotion = True          # no animations: geometry settles at once
+    host.start()
+    pump()
+    yield b, win, host, warnings
+    win.close()
+    host.stop_win.close()
+    del host, engine
+    pump()
+
+
+def ev(b, **e):
+    b.apply(e)
+
+
+def qml_state(b) -> str:
+    """Everything the bridge hands QML, as one string."""
+    return json.dumps({
+        "rows": b.chat_rows(), "cards": b.cards, "card": b.card,
+        "confirm": b.confirmCard, "reply": b.replyText,
+        "transcript": b.transcript, "status": b.statusText, "detail": b.detail,
+    }, default=str)
+
+
+# ─── Incoming events ─────────────────────────────────────────────────────────
+
+def test_status_sets_phase_label_and_progress(bridge):
+    ev(bridge, type="status", phase="CLICKING", detail="Send", step=[2, 5])
+    assert bridge.phase == "working"
+    assert bridge.statusText == "Clicking · Send · 40%"
+    assert bridge.progress == 40
+    ev(bridge, type="status", phase="LISTENING", detail="", step=None)
+    assert (bridge.phase, bridge.progress) == ("listening", -1)
+    ev(bridge, type="status", phase="SOMETHING_NEW")
+    assert bridge.phase == "working", "an unknown phase is shown as work"
+
+
+def test_idle_after_work_flashes_done_and_stopped_suppresses_it(bridge):
+    ev(bridge, type="status", phase="CLICKING")
+    ev(bridge, type="status", phase="IDLE")
+    assert bridge.phase == "done"
+    bridge._end_flash()
+    assert bridge.phase == "ready"
+
+    ev(bridge, type="status", phase="TYPING")
+    ev(bridge, type="status", phase="STOPPED")
+    ev(bridge, type="status", phase="IDLE")
+    assert bridge.phase == "stopped", "an IDLE after Stop must not become Done"
+    bridge._end_flash()
+    assert bridge.phase == "ready"
+
+    ev(bridge, type="status", phase="SPEAKING")
+    ev(bridge, type="status", phase="IDLE")
+    assert bridge.phase == "ready", "speech is not a task: no Done flash"
+
+
+def test_user_said_adds_my_row_and_opens_the_activity_card(bridge):
+    ev(bridge, type="user_said", text="hello there")
+    assert bridge.chat_rows()[-1]["who"] == "me"
+    assert bridge.chat_rows()[-1]["body"] == "hello there"
+    assert bridge.mode == "activity" and bridge.transcript == "hello there"
+
+
+def test_reply_pieces_build_one_message_and_the_final_replaces_them(bridge):
+    ev(bridge, type="reply", text="First sentence.", reply_id="r1", final=False)
+    ev(bridge, type="reply", text="Second one.", reply_id="r1", final=False)
+    rows = [r for r in bridge.chat_rows() if r["who"] == "tenka"]
+    assert [r["body"] for r in rows] == ["First sentence. Second one."]
+    assert bridge.replyText == "First sentence. Second one."
+    ev(bridge, type="reply", text="First sentence. Second one, final.",
+       reply_id="r1", final=True)
+    rows = [r for r in bridge.chat_rows() if r["who"] == "tenka"]
+    assert [r["body"] for r in rows] == ["First sentence. Second one, final."]
+    ev(bridge, type="reply", text="Another.", reply_id="r2", final=True)
+    assert len([r for r in bridge.chat_rows() if r["who"] == "tenka"]) == 2
+
+
+def test_lock_collapses_and_gives_up_the_keyboard(bridge):
+    wanted = []
+    bridge.focusWanted.connect(wanted.append)
+    bridge.open()
+    bridge.wantFocus(True)
+    assert bridge.mode == "expanded" and wanted == [True]
+    ev(bridge, type="lock", locked=True)
+    assert bridge.locked and bridge.mode == "pill"
+    assert wanted == [True, False]
+    bridge.open()
+    assert bridge.mode == "pill", "a locked notch does not open"
+    ev(bridge, type="user_said", text="x")
+    assert bridge.mode == "pill"
+    ev(bridge, type="lock", locked=False)
+    assert not bridge.locked
+
+
+def test_secrets_never_reach_chat_or_cards(bridge):
+    ev(bridge, type="secret", card_id="secret:1", kind="recovery_phrase",
+       title="Your recovery key", body=MARKER, forbidden_dirs=["C:/x"])
+    ev(bridge, type="ask_secret", card_id="ask:1", title="Recovery phrase")
+    assert bridge.privateCount == 2
+    assert MARKER not in qml_state(bridge)
+    assert bridge.chat_rows() == [] and bridge.cards == []
+    assert bridge.private_cards()["secret:1"]["body"] == MARKER  # Task 7's seam
+    ev(bridge, type="close_card", card_id="secret:1", reason="done")
+    ev(bridge, type="close_card", card_id="ask:1", reason="done")
+    assert bridge.privateCount == 0
+
+
+def test_confirm_card_shows_only_its_declared_answers(bridge):
+    ev(bridge, type="confirm", card_id="pending:destructive:1",
+       prompt="Delete it?", answers=["confirm", "cancel"])
+    card = bridge.card
+    assert card["kind"] == "confirm" and card["title"] == "Delete it?"
+    assert [a["text"] for a in card["answers"]] == ["confirm", "cancel"]
+    assert bridge.phase == "attention"
+    ev(bridge, type="confirm", card_id="pending:x:1", prompt="?", answers=[])
+    assert "pending:x:1" not in [c["card_id"] for c in bridge.cards], \
+        "a question with no answers gets no buttons"
+    ev(bridge, type="close_card", card_id="pending:destructive:1", reason="answered")
+    assert bridge.card == {} and bridge.phase == "ready"
+
+
+def test_notice_becomes_a_card_and_a_chat_row(bridge):
+    ev(bridge, type="notice", kind="attention", title="Voice unavailable",
+       body="Speech could not start.")
+    assert bridge.card["title"] == "Voice unavailable"
+    assert bridge.phase == "attention" and bridge.mode == "activity"
+    assert bridge.chat_rows()[-1]["who"] == "notice"
+    bridge.dismiss(bridge.card["card_id"])
+    assert bridge.card == {} and bridge.mode == "pill"
+
+
+@pytest.mark.parametrize("notice_first", [True, False])
+def test_a_notice_and_a_reply_with_the_same_text_show_once(bridge, notice_first):
+    notice = dict(type="notice", kind="reminder", title="Reminder", body="Call  Mira.")
+    reply = dict(type="reply", text="call mira.", reply_id="r9", final=True)
+    for e in ((notice, reply) if notice_first else (reply, notice)):
+        bridge.apply(e)
+    rows = bridge.chat_rows()
+    assert len(rows) == 1, rows
+    assert rows[0]["who"] == "notice" and rows[0]["title"] == "Reminder"
+    assert len(bridge.cards) == 1
+
+
+def test_different_texts_are_both_shown(bridge):
+    ev(bridge, type="notice", kind="reminder", title="Reminder", body="Call Mira.")
+    ev(bridge, type="reply", text="Something else.", reply_id="r", final=True)
+    assert len(bridge.chat_rows()) == 2
+
+
+def test_settings_prefs_mic_and_save_results_are_kept_as_data(bridge):
+    rows = [{"key": "made_up_key", "label": "Made up", "control": "toggle",
+             "value": True}]
+    ev(bridge, type="settings", rows=rows)
+    assert bridge.settings == rows
+    ev(bridge, type="save_result", key="made_up_key", saved=False,
+       reason="no", needs_restart=False)
+    assert bridge.lastSave["saved"] is False
+    ev(bridge, type="prefs", position={"x": 5, "y": 6}, autohide=True)
+    assert bridge.position == {"x": 5, "y": 6} and bridge.autohide
+    ev(bridge, type="mic_state", on=True)
+    assert bridge.micOn
+
+
+def test_unknown_and_cmd_events_change_nothing(bridge):
+    before = qml_state(bridge)
+    ev(bridge, type="cmd", cmd="ping")
+    ev(bridge, type="no_such_type")
+    assert qml_state(bridge) == before
+
+
+def test_message_history_is_capped(bridge):
+    for i in range(MAX_MESSAGES + 50):
+        ev(bridge, type="user_said", text=f"m{i}")
+    rows = bridge.chat_rows()
+    assert len(rows) == MAX_MESSAGES
+    assert rows[-1]["body"] == f"m{MAX_MESSAGES + 49}" and rows[0]["body"] == "m50"
+
+
+def test_autohide_hides_only_an_idle_empty_pill(bridge):
+    assert bridge.shown
+    ev(bridge, type="prefs", position="top_center", autohide=True)
+    assert not bridge.shown
+    ev(bridge, type="status", phase="THINKING")
+    assert bridge.shown
+    ev(bridge, type="status", phase="IDLE")
+    bridge._end_flash()
+    assert not bridge.shown
+    ev(bridge, type="lock", locked=True)
+    assert bridge.shown, "Stop must stay reachable while locked"
+
+
+# ─── Outgoing ────────────────────────────────────────────────────────────────
+
+def test_typed_text_goes_out_as_plain_chat(bridge):
+    bridge.sendChat("  hello  ")
+    bridge.sendChat("   ")
+    assert bridge.sent == [{"type": "chat", "text": "hello"}]
+
+
+def test_a_card_button_sends_its_exact_answer_and_card_id_once(bridge):
+    ev(bridge, type="confirm", card_id="pending:destructive:3",
+       prompt="Delete?", answers=["confirm", "cancel"])
+    bridge.answer("pending:destructive:3", "yes")          # not declared
+    bridge.answer("pending:other:1", "confirm")            # not this card
+    assert bridge.sent == []
+    bridge.answer("pending:destructive:3", "confirm")
+    bridge.answer("pending:destructive:3", "cancel")       # already answered
+    assert bridge.sent == [{"type": "chat", "text": "confirm",
+                            "card_id": "pending:destructive:3"}]
+    # Re-asked in place: the buttons work again.
+    ev(bridge, type="confirm", card_id="pending:destructive:3",
+       prompt="Which one?", answers=["confirm", "cancel"])
+    bridge.answer("pending:destructive:3", "cancel")
+    assert bridge.sent[-1]["text"] == "cancel"
+
+
+def test_locked_blocks_everything_but_stop(bridge, app):
+    ev(bridge, type="confirm", card_id="pending:q:1", prompt="?", answers=["yes"])
+    ev(bridge, type="lock", locked=True)
+    bridge.sendChat("hi")
+    bridge.toggleMic()                       # would open the mic
+    bridge.answer("pending:q:1", "yes")
+    bridge.setValue("some_key", 1)
+    bridge.dragged(10, 10)
+    pump(bridge_mod.SET_DEBOUNCE_MS + 100)
+    assert bridge.sent == []
+    bridge.stop()
+    assert bridge.sent == [{"type": "stop"}]
+    # Closing a microphone is always allowed.
+    ev(bridge, type="mic_state", on=True)
+    bridge.toggleMic()
+    assert bridge.sent[-1] == {"type": "mic", "on": False}
+
+
+def test_unlocked_the_same_actions_go_out(bridge, app):
+    ev(bridge, type="confirm", card_id="pending:q:1", prompt="?", answers=["yes"])
+    bridge.sendChat("hi")
+    bridge.toggleMic()
+    bridge.answer("pending:q:1", "yes")
+    bridge.setValue("some_key", 1)
+    bridge.dragged(10, 20)
+    pump(bridge_mod.SET_DEBOUNCE_MS + 100)
+    assert [e["type"] for e in bridge.sent] == ["chat", "mic", "chat",
+                                                "set_position", "set"]
+
+
+def test_mic_button_follows_mic_state_not_the_press(bridge):
+    bridge.toggleMic()
+    bridge.toggleMic()
+    assert bridge.sent == [{"type": "mic", "on": True}] * 2
+    assert not bridge.micOn
+    ev(bridge, type="mic_state", on=True)
+    bridge.toggleMic()
+    assert bridge.sent[-1] == {"type": "mic", "on": False}
+
+
+def test_a_dragged_slider_is_debounced_to_its_latest_value(bridge, app):
+    for v in range(20):
+        bridge.setValue("speed", v / 10)
+    assert bridge.sent == []
+    pump(bridge_mod.SET_DEBOUNCE_MS + 100)
+    assert bridge.sent == [{"type": "set", "key": "speed", "value": 1.9}]
+
+
+# ─── QML ─────────────────────────────────────────────────────────────────────
+
+QML_FILES = sorted((Path(host_mod.QML_DIR)).glob("*.qml"))
+
+
+def test_every_qml_file_compiles_without_errors(notch):
+    b, win, host, warnings = notch
+    assert QML_FILES, "walked nothing"
+    engine = host_mod.QQmlApplicationEngine()
+    engine.rootContext().setContextProperty("notch", b)
+    for path in QML_FILES:
+        component = QQmlComponent(engine, QUrl.fromLocalFile(str(path)))
+        assert component.status() == QQmlComponent.Ready, \
+            (path.name, [e.toString() for e in component.errors()])
+    assert warnings == []
+
+
+def _drive_every_state(b):
+    steps = [
+        dict(type="status", phase="LISTENING"),
+        dict(type="user_said", text="remind me"),
+        dict(type="status", phase="THINKING", detail="checking"),
+        dict(type="reply", text="Sure.", reply_id="a", final=False),
+        dict(type="status", phase="SPEAKING"),
+        dict(type="reply", text="Sure thing.", reply_id="a", final=True),
+        dict(type="notice", kind="done", title="Done", body="It finished."),
+        dict(type="confirm", card_id="pending:q:1", prompt="Sure?", answers=["yes", "no"]),
+        dict(type="status", phase="CLICKING", detail="Send", step=[1, 3]),
+        dict(type="lock", locked=True),
+        dict(type="lock", locked=False),
+        dict(type="mic_state", on=True),
+        dict(type="close_card", card_id="pending:q:1", reason="answered"),
+        dict(type="status", phase="IDLE"),
+    ]
+    for e in steps:
+        b.apply(e)
+        pump(5)
+    b.open()
+    pump(5)
+    b.apply(dict(type="status", phase="THINKING"))
+    b.apply(dict(type="confirm", card_id="pending:q:2", prompt="Again?", answers=["yes"]))
+    pump(5)
+    b.collapse()
+    pump(5)
+
+
+def test_driving_every_state_raises_no_qml_warning(notch):
+    b, win, host, warnings = notch
+    _drive_every_state(b)
+    assert warnings == []
+
+
+def test_the_mask_is_the_visible_shape(notch):
+    b, win, host, _ = notch
+    for action in (lambda: None, b.open,
+                   lambda: b.apply(dict(type="user_said", text="x")), b.collapse):
+        action()
+        pump()
+        shell = win.property("shellRect").toRect()
+        assert shell.width() > 0
+        assert win.mask().boundingRect() == shell.adjusted(-1, -1, 1, 1)
+        assert win.mask().rectCount() == 1
+
+
+def test_while_locked_only_the_stop_button_takes_clicks(notch):
+    b, win, host, _ = notch
+    stop_win = host.stop_win
+    assert not (win.flags() & Qt.WindowTransparentForInput)
+    assert not stop_win.isVisible()
+    b.apply(dict(type="status", phase="CLICKING"))
+    b.apply(dict(type="lock", locked=True))
+    pump()
+    assert b.mode == "pill"
+    assert win.flags() & Qt.WindowTransparentForInput, \
+        "the notch must let automation clicks through while locked"
+    assert stop_win.isVisible()
+    assert not (stop_win.flags() & Qt.WindowTransparentForInput)
+    stop = win.property("stopRect").toRect()
+    assert stop.size().width() == 58 and stop.size().height() == 24
+    assert stop_win.geometry() == QRect(win.position() + stop.topLeft(), stop.size())
+    shell = win.property("shellRect").toRect()
+    assert shell.contains(stop), "Stop sits inside the collapsed pill"
+    b.apply(dict(type="lock", locked=False))
+    pump()
+    assert not (win.flags() & Qt.WindowTransparentForInput)
+    assert not stop_win.isVisible()
+
+
+def test_the_window_takes_focus_only_for_a_text_field(notch):
+    b, win, host, _ = notch
+    assert win.flags() & Qt.WindowDoesNotAcceptFocus
+    assert host.stop_win.flags() & Qt.WindowDoesNotAcceptFocus
+    b.wantFocus(True)                     # collapsed: no text field to type in
+    assert win.flags() & Qt.WindowDoesNotAcceptFocus
+    b.open()
+    b.wantFocus(True)
+    assert not (win.flags() & Qt.WindowDoesNotAcceptFocus)
+    b.collapse()
+    assert win.flags() & Qt.WindowDoesNotAcceptFocus
+    b.open()
+    b.wantFocus(True)
+    b.apply(dict(type="lock", locked=True))
+    assert win.flags() & Qt.WindowDoesNotAcceptFocus
+
+
+def _find_in_scene(win, name):
+    """Objects named `name` under any item of the scene. Delegates have a
+    visual parent but often no QObject parent, so `findChildren` on the
+    window alone misses them."""
+    found, stack, seen = [], [win.contentItem()], []
+    while stack:
+        item = stack.pop()
+        seen.append(item)
+        found += [o for o in item.findChildren(QObject, name)
+                  if shiboken6.isValid(o) and o not in found]
+        stack.extend(item.childItems())
+    return [(o.property("running"), o) for o in found]
+
+
+def test_reduced_motion_stops_the_thinking_dots(notch):
+    b, win, host, _ = notch
+    b.open()
+    b.apply(dict(type="status", phase="THINKING"))
+    pump()
+    anims = _find_in_scene(win, "dotAnim")
+    assert len(anims) == 3, "walked nothing"
+    assert not any(running for running, _ in anims)
+    b.reducedMotion = False
+    pump()
+    anims = _find_in_scene(win, "dotAnim")
+    assert len(anims) == 3 and all(running for running, _ in anims)
+
+
+# ─── Position ────────────────────────────────────────────────────────────────
+
+PRIMARY = QRect(0, 0, 1920, 1040)
+SCREENS = [QRect(0, 0, 1920, 1080)]
+
+
+def test_presets_sit_at_the_top_of_the_primary_screen():
+    assert resolve_position("top_left", SCREENS, PRIMARY, 560) == (0, 0, "left")
+    assert resolve_position("top_center", SCREENS, PRIMARY, 560) == (680, 0, "center")
+    assert resolve_position("top_right", SCREENS, PRIMARY, 560) == (1360, 0, "right")
+    assert resolve_position("nonsense", SCREENS, PRIMARY, 560) == (680, 0, "center")
+
+
+def test_a_dragged_position_on_a_screen_is_kept():
+    assert resolve_position({"x": 100, "y": 300}, SCREENS, PRIMARY, 560) == (100, 300, "center")
+    second = SCREENS + [QRect(-1280, 0, 1280, 1024)]
+    assert resolve_position({"x": -900, "y": 0}, second, PRIMARY, 560) == (-900, 0, "center")
+
+
+def test_a_saved_position_outside_every_screen_falls_back_to_top_centre():
+    for pref in ({"x": -900, "y": 0}, {"x": 5000, "y": 10}, {"x": 100, "y": 2000}):
+        assert resolve_position(pref, SCREENS, PRIMARY, 560) == (680, 0, "center")
+
+
+def test_the_host_applies_prefs_and_off_screen_returns_to_top_centre(notch):
+    b, win, host, _ = notch
+    avail = QGuiApplication.primaryScreen().availableGeometry()
+    centre_x = avail.left() + (avail.width() - win.width()) // 2
+    b.apply(dict(type="prefs", position={"x": 99999 // 4, "y": 20000}, autohide=False))
+    pump()
+    assert (win.x(), win.y()) == (centre_x, avail.top())
+    b.apply(dict(type="prefs", position="top_left", autohide=False))
+    pump()
+    assert win.x() == avail.left() and b.place == "left"
+
+
+def test_a_drag_saves_the_position_and_the_echo_changes_nothing(notch):
+    b, win, host, _ = notch
+    b.dragged(40, 30)
+    pump()
+    assert b.sent[-1] == {"type": "set_position", "value": {"x": 40, "y": 30}}
+    assert (win.x(), win.y()) == (40, 30) and b.place == "center"
+    b.apply(dict(type="prefs", position={"x": 40, "y": 30}, autohide=False))
+    pump()
+    assert (win.x(), win.y()) == (40, 30)
+
+
+# ─── The child process ───────────────────────────────────────────────────────
+
+def test_the_qt_child_says_ready_draws_offscreen_and_quits(tmp_path):
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software",
+               DEBUG_LOG="false")
+    proc = subprocess.Popen([sys.executable, "-m", "assistant.io.overlay"],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, env=env)
+    try:
+        first = proc.stdout.readline()
+        assert parse_event(first).event == {"v": 3, "type": "ready"}
+        for e in ({"type": "status", "phase": "THINKING"},
+                  {"type": "reply", "text": MARKER, "reply_id": "r", "final": True},
+                  {"type": "secret", "card_id": "c", "kind": "k", "title": MARKER,
+                   "body": MARKER, "forbidden_dirs": []},
+                  {"type": "cmd", "cmd": "quit"}):
+            proc.stdin.write(encode(e))
+        proc.stdin.flush()
+        out, err = proc.communicate(timeout=30)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    assert proc.returncode == 0, err
+    assert "status pill" not in err, "the Qt notch fell back"
+    assert MARKER not in out and MARKER not in err
+    for line in out.splitlines():
+        assert parse_event(line).ok, "stdout carries protocol lines only"
+
+
+def test_without_qt_the_child_falls_back_and_says_so(monkeypatch, capsys):
+    import assistant.io.overlay.__main__ as child
+    monkeypatch.setitem(sys.modules, "assistant.io.overlay.host", None)
+    monkeypatch.setattr(child, "_run_tk", lambda: 7)
+    assert child._run_gui() == 7
+    assert "using the status pill" in capsys.readouterr().err
+
+
+def test_a_window_that_will_not_load_falls_back(monkeypatch, capsys):
+    import assistant.io.overlay.__main__ as child
+
+    def broken(say):
+        raise host_mod.NotchUnavailable("the notch window did not load (1 QML errors)")
+    monkeypatch.setattr(host_mod, "run_notch", broken)
+    monkeypatch.setattr(child, "_run_tk", lambda: 7)
+    assert child._run_gui() == 7
+    assert "did not load" in capsys.readouterr().err
+
+
+# ─── Review round 1 ──────────────────────────────────────────────────────────
+
+MARKUP = "<b>bold</b><img src='http://127.0.0.1:9/x.png'><a href='x'>link</a>"
+
+
+def _texts_in_scene(win):
+    """(textFormat, text) of every item with a `textFormat` property."""
+    found, stack, seen = [], [win.contentItem()], []
+    while stack:
+        item = stack.pop()
+        seen.append(item)
+        meta = item.metaObject()
+        if meta.indexOfProperty("textFormat") >= 0:
+            # The enum has no Python converter; ask QML in the item's scope.
+            from PySide6.QtQml import QQmlEngine, QQmlExpression
+            expr = QQmlExpression(QQmlEngine.contextForObject(item), item,
+                                  "textFormat === Text.PlainText ? 0 : textFormat")
+            fmt = expr.evaluate()[0]
+            assert not expr.hasError(), expr.error().toString()
+            found.append((fmt, item.property("text") or ""))
+        stack.extend(item.childItems())
+    return found
+
+
+def test_message_text_is_never_parsed_as_markup(notch):
+    b, win, host, _ = notch
+    b.apply(dict(type="status", phase="CLICKING", detail=MARKUP))
+    b.apply(dict(type="user_said", text=MARKUP))
+    b.apply(dict(type="reply", text=MARKUP, reply_id="r", final=True))
+    b.apply(dict(type="notice", kind="attention", title=MARKUP, body=MARKUP + " again"))
+    pump()
+    shown = [(fmt, text) for fmt, text in _texts_in_scene(win) if "<b>" in text]
+    b.open()
+    b.apply(dict(type="confirm", card_id="pending:q:1", prompt=MARKUP + "?", answers=["yes"]))
+    pump()
+    shown += [(fmt, text) for fmt, text in _texts_in_scene(win) if "<b>" in text]
+    assert len(shown) >= 4, "walked nothing"
+    assert all(fmt == 0 for fmt, _ in shown), \
+        "markup in a message must render literally (Text.PlainText)"
+
+
+def test_letting_go_of_the_keyboard_gives_the_foreground_back(notch):
+    b, win, host, _ = notch
+    fg = host._fg
+    own = int(win.winId())
+    for release in (b.collapse, lambda: b.apply(dict(type="lock", locked=True))):
+        b.apply(dict(type="lock", locked=False))
+        fg.calls.clear()
+        fg.current, fg.alive = 111, {111}
+        b.open()
+        b.wantFocus(True)
+        fg.current = own                        # the notch got the foreground
+        release()
+        assert fg.calls == [("set", 111)]
+
+
+def test_the_foreground_is_left_alone_if_the_person_moved_on(notch):
+    b, win, host, _ = notch
+    fg = host._fg
+    fg.current, fg.alive = 111, {111, 222}
+    b.open()
+    b.wantFocus(True)
+    fg.current = 222                            # they clicked somewhere else
+    b.collapse()
+    assert fg.calls == []
+
+
+def test_without_a_window_to_return_to_the_notch_lets_go(notch):
+    b, win, host, _ = notch
+    fg = host._fg
+    own = int(win.winId())
+    fg.current, fg.alive = 111, set()           # 111 closes meanwhile
+    b.open()
+    b.wantFocus(True)
+    fg.current = own
+    b.collapse()
+    assert fg.calls == [("deactivate", own)]
+
+
+def test_anything_failing_before_stdin_is_read_falls_back(monkeypatch):
+    said = []
+
+    def boom(*a, **k):
+        raise RuntimeError("no GPU")
+    monkeypatch.setattr(host_mod, "load", boom)
+    with pytest.raises(host_mod.NotchUnavailable):
+        host_mod.run_notch(said.append)
+    assert said == [], "nothing may be said before the window is up"
+
+
+def test_the_mask_is_reapplied_after_a_flag_change(notch):
+    b, win, host, _ = notch
+    # Already showing Stop, so locking does not change the shell's shape:
+    # only the flag change can re-apply the mask.
+    b.apply(dict(type="status", phase="CLICKING"))
+    pump()
+    shell = win.property("shellRect")
+    calls = []
+    host.apply_mask = lambda: calls.append(1)
+    b.apply(dict(type="lock", locked=True))
+    pump()
+    assert win.property("shellRect") == shell
+    assert win.flags() & Qt.WindowTransparentForInput
+    assert calls, "a style change must be followed by the mask again"
+
+
+def test_a_drag_that_never_moves_ends_and_saves_nothing(notch):
+    from PySide6.QtCore import QMetaObject
+    b, win, host, _ = notch
+    QMetaObject.invokeMethod(win, "beginDrag")
+    assert win.property("dragging")
+    pump(3400)
+    assert not win.property("dragging")
+    win.setPosition(win.x() + 40, win.y())      # a later programmatic move
+    pump(400)
+    assert not any(e["type"] == "set_position" for e in b.sent)
+
+
+def test_qml_warnings_are_bounded_and_print_only_where(capsys):
+    from PySide6.QtQml import QQmlError
+    log = host_mod.QmlWarnings(echo=True)
+    errors = []
+    for i in range(50):
+        e = QQmlError()
+        e.setUrl(QUrl.fromLocalFile("C:/x/Notch.qml"))
+        e.setLine(i)
+        e.setDescription(f"Unable to assign {MARKER}")
+        errors.append(e)
+    log.take(errors)
+    assert len(log) == host_mod.MAX_QML_WARNINGS and log.total == 50
+    err = capsys.readouterr().err
+    assert MARKER not in err and "Notch.qml:0" in err
+
+
+def test_a_real_engine_warning_reaches_stderr_only_as_a_location(app, tmp_path, capfd):
+    """Through a real QQmlEngine: the engine must not print the warning
+    itself (its description can quote a bound value); only file:line is."""
+    bad = tmp_path / "Bad.qml"
+    bad.write_text("import QtQuick\nItem {\n    property int n: secretIdentifierXYZ + 1\n}\n",
+                   encoding="utf-8")
+    from PySide6.QtCore import qInstallMessageHandler
+    b = NotchBridge()
+    # Qt sends the engine's own output through its message handler (stderr
+    # with a console, the debugger channel without one), so catch it there.
+    qt_messages = []
+    previous = qInstallMessageHandler(lambda kind, ctx, msg: qt_messages.append(msg))
+    try:
+        capfd.readouterr()
+        engine, root, warnings = load(b, echo=True, qml=bad)
+        pump()
+    finally:
+        qInstallMessageHandler(previous)
+    err = capfd.readouterr().err + "\n".join(qt_messages)
+    assert root is not None
+    assert warnings.total >= 1 and "secretIdentifierXYZ" in warnings[0], "no warning raised"
+    assert "secretIdentifierXYZ" not in err, "the engine printed a warning's description"
+    assert "Bad.qml:3" in err
+    del engine

@@ -1,0 +1,127 @@
+// The chat tab: history, an open question's answers, and the input.
+import QtQuick
+import QtQuick.Controls.Basic
+
+Column {
+    id: chatView
+
+    ListView {
+        id: list
+        objectName: "chatList"
+        width: parent.width
+        height: Math.min(contentHeight + 22, 320)
+        boundsBehavior: Flickable.StopAtBounds
+        topMargin: 14; bottomMargin: 8; spacing: 12; clip: true
+        model: notch.messages
+        ScrollBar.vertical: ScrollBar {
+            id: bar
+            policy: list.contentHeight + 22 > list.height ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+            padding: 3
+            contentItem: Rectangle { implicitWidth: 3; radius: 1.5; color: bar.pressed || bar.hovered ? Theme.soft : Theme.thumb }
+        }
+        footer: Item {
+            width: list.width
+            height: notch.phase === "thinking" ? 32 : 0
+            visible: height > 0
+            ThinkingDots { x: 16; y: 18; active: notch.phase === "thinking" }
+        }
+        onFooterItemChanged: Qt.callLater(positionViewAtEnd)
+        onContentHeightChanged: Qt.callLater(positionViewAtEnd)
+        onCountChanged: Qt.callLater(positionViewAtEnd)
+        delegate: Item {
+            id: row
+            required property string who
+            required property string body
+            required property string title
+            readonly property bool mine: who === "me"
+            width: list.width; height: who === "notice" ? note.height : bubble.height
+            Rectangle {
+                id: bubble
+                visible: row.who !== "notice"
+                anchors.right: row.mine ? parent.right : undefined
+                anchors.left: row.mine ? undefined : parent.left
+                anchors.leftMargin: 16; anchors.rightMargin: 16
+                width: msg.width + (row.mine ? 24 : 0); height: msg.height + (row.mine ? 16 : 0)
+                radius: 12; color: row.mine ? Theme.bubble : "transparent"
+                NText {
+                    id: msg
+                    anchors.centerIn: parent
+                    text: row.body; px: 13.5
+                    lineHeightMode: Text.FixedHeight; lineHeight: 20
+                    width: Math.min(implicitWidth, (list.width - 32) * (row.mine ? 0.8 : 0.92))
+                }
+            }
+            Rectangle {
+                id: note
+                visible: row.who === "notice"
+                x: 16; width: list.width - 32; height: noteText.height + 20
+                radius: 12; color: Theme.surface
+                Column {
+                    id: noteText
+                    x: 12; y: 10; width: parent.width - 24; spacing: 2
+                    NText { width: parent.width; text: row.title; px: 13; font.weight: Font.DemiBold }
+                    NText { width: parent.width; visible: !!row.body; text: row.body; color: Theme.soft; px: 12.5 }
+                }
+            }
+        }
+    }
+
+    // An open question: its answers, without repeating the question above.
+    Item {
+        objectName: "answerStrip"
+        visible: !!notch.confirmCard.card_id
+        width: parent.width; height: visible ? 40 : 0
+        NText {
+            x: 16; anchors.verticalCenter: parent.verticalCenter
+            text: "Waiting for your answer"; color: Theme.dim; px: 12; wrapMode: Text.NoWrap
+        }
+        Row {
+            anchors.right: parent.right; anchors.rightMargin: 12; anchors.verticalCenter: parent.verticalCenter
+            spacing: 8
+            Repeater {
+                model: notch.confirmCard.answers || []
+                NButton {
+                    required property var modelData
+                    height: 30; implicitHeight: 30
+                    text: modelData.label
+                    enabled: !notch.confirmCard.sent
+                    ink: enabled ? Theme.fg : Theme.dim
+                    onClicked: notch.answer(notch.confirmCard.card_id, modelData.text)
+                }
+            }
+        }
+    }
+
+    Item {
+        width: parent.width; height: 58
+        Rectangle {
+            x: 12; y: 6; width: parent.width - 24; height: 40; radius: 12
+            color: Theme.surface; border.color: Theme.line
+            TextField {
+                id: entry
+                objectName: "chatEntry"
+                x: 6; width: parent.width - 48; height: parent.height
+                background: null; color: Theme.fg
+                font.family: Theme.face; font.pointSize: 13.5 * Theme.pt
+                font.hintingPreference: Font.PreferNoHinting
+                placeholderText: notch.phase === "listening" ? "Listening…" : "Message TENKA"
+                placeholderTextColor: Theme.dim
+                enabled: !notch.locked
+                // The window takes the keyboard only from here (bridge.wantFocus).
+                onPressed: { notch.wantFocus(true); forceActiveFocus() }
+                onActiveFocusChanged: if (!activeFocus) notch.wantFocus(false)
+                onAccepted: { notch.sendChat(text); clear() }
+                Keys.onEscapePressed: notch.collapse()
+            }
+            Rectangle {
+                objectName: "micButton"
+                anchors.right: parent.right; anchors.rightMargin: 4; anchors.verticalCenter: parent.verticalCenter
+                width: 32; height: 32; radius: 9
+                // Drawn from mic_state, what the recorder really did, not the press.
+                color: notch.micOn ? Theme.cyan : Theme.raised
+                Rectangle { anchors.centerIn: parent; width: 6; height: 11; radius: 3; color: notch.micOn ? Theme.bg : Theme.soft }
+                TapHandler { enabled: !notch.locked; onTapped: notch.toggleMic() }
+            }
+        }
+    }
+}
