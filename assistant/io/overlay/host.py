@@ -81,13 +81,16 @@ def resolve_position(pref: object, screens: "list[QRect]", primary: QRect,
     primary screen. A dragged `{x, y}` is the window position with the shell
     centred; if the middle of the collapsed pill would then be on no screen
     (a monitor was unplugged, the resolution changed), top centre is used.
+    A window dragged above its screen's top edge is put back on it, so the
+    shell -- the auto-hide handle at the very top included -- stays on screen.
     """
     if isinstance(pref, dict) and set(pref) == {"x", "y"}:
         x, y = pref["x"], pref["y"]
         if type(x) is int and type(y) is int:
             anchor = QPoint(x + width // 2, y + SHELL_TOP + PILL_H // 2)
-            if any(s.contains(anchor) for s in screens):
-                return x, y, "center"
+            for s in screens:
+                if s.contains(anchor):
+                    return x, max(y, s.top()), "center"
     place = _PLACES.get(pref, "center") if isinstance(pref, str) else "center"
     if place == "left":
         x = primary.left()
@@ -420,8 +423,14 @@ class NotchHost(QObject):
         self.win.setPosition(x, y)
 
     def _on_drag(self, x: int, y: int) -> None:
-        # The bridge sends the position; the echo in `prefs` then changes nothing.
+        # The bridge sends the position; the echo in `prefs` then changes
+        # nothing. Placed as a saved one would be (on a screen).
         self._applied_pref = {"x": x, "y": y}
+        primary = self.app.primaryScreen()
+        if primary is not None:
+            x, y, _ = resolve_position(self._applied_pref,
+                                       [s.geometry() for s in self.app.screens()],
+                                       primary.availableGeometry(), self.win.width())
         self.bridge.place = "center"
         self.win.setPosition(x, y)
 

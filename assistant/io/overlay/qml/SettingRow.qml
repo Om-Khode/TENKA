@@ -77,7 +77,7 @@ Item {
                 stepSize: Number(setting.spec.step) || 0
                 snapMode: Slider.SnapAlways
                 // The bridge's value, except while a finger is on it.
-                Binding on value { when: !s.pressed; value: Number(setting.value) }
+                Binding on value { when: !s.pressed; value: Number(setting.value); restoreMode: Binding.RestoreNone }
                 onMoved: notch.setValue(setting.key, Number(value.toFixed(4)))
                 background: Rectangle {
                     y: s.height / 2 - 2; width: s.width; height: 4; radius: 2; color: Theme.track

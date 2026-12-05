@@ -713,7 +713,9 @@ PROACTIVE_ENABLED = _runtime_setting(
                      "Unprompted suggestions. Recent conversations and saved facts "
                      "can be sent to a cloud model. Off stops suggestions only; "
                      "reminders and background reflection carry on.",
-                     "Privacy", "toggle", order=70),
+                     "Privacy", "toggle", order=70,
+                     # `proactive.analyze_once` reads the flag on every pass.
+                     live_values=(False,)),
     remote_live=(False,),  # off only: on sends history to a cloud model
 )
 PROACTIVE_MODE = _runtime_setting(
@@ -740,7 +742,9 @@ ACTIVITY_ENABLED = _runtime_setting(
                      "Reads text in the field you are using to work out what you are "
                      "doing. For apps set to cloud, that text goes to a cloud model. "
                      "Turning it off stops reading at once.",
-                     "Privacy", "toggle", order=60),
+                     "Privacy", "toggle", order=60,
+                     # The watcher reads the flag before every reading.
+                     live_values=(False,)),
     remote_live=(False,),  # off only; local_only refuses Studio either way
 )
 ACTIVITY_DEFAULT_POLICY = _runtime_setting(

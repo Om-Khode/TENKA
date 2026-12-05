@@ -52,7 +52,7 @@ def test_a_newly_registered_quick_setting_appears_with_no_other_change(monkeypat
         "key": "brand_new_thing", "label": "New", "hint": "A new one.",
         "group": "Other", "control": "slider", "value": 3,
         "minimum": 1, "maximum": 5, "step": 1, "choices": [],
-        "needs_restart": True, "order": 999,
+        "needs_restart": True, "live_values": [], "order": 999,
     }
     assert QuickSettings().save("brand_new_thing", 4) == {
         "saved": True, "reason": "", "needs_restart": True}
@@ -138,6 +138,20 @@ def test_restart_flags_on_rows():
     flags = {r["key"]: r["needs_restart"] for r in QuickSettings().rows()}
     assert {k for k, v in flags.items() if v} == {
         "wake_word_enabled", "activity_enabled", "proactive_enabled"}
+
+
+@pytest.mark.parametrize("key,value,waits", [
+    ("activity_enabled", False, False),     # the watcher reads it every time
+    ("activity_enabled", True, True),       # the watcher starts at startup
+    ("proactive_enabled", False, False),    # see test_a_running_nudge_analyzer_honours_off
+    ("proactive_enabled", True, True),
+    ("wake_word_enabled", False, True),     # read only at startup, either way
+])
+def test_a_restart_is_reported_only_for_the_direction_that_needs_one(key, value, waits):
+    assert QuickSettings().save(key, value)["needs_restart"] is waits
+    row = _row(QuickSettings(), key)
+    assert row["needs_restart"] is True
+    assert (value in row["live_values"]) is (not waits)
 
 
 def test_a_raising_applier_refuses_the_save():

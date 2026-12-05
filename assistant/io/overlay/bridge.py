@@ -33,9 +33,12 @@ Rules this class holds, rather than the QML that calls it:
   tab is drawn from the rows alone (`settingGroups`): a new quick setting
   appears with no change here or in QML.
 - **A control shows the real value.** A changed control shows the new value
-  only until TENKA answers: a refused save, or no answer within
-  `SAVE_WAIT_MS` (a set dropped as too many gets none), puts back the value
-  TENKA last reported, and the row says it was not saved.
+  only until TENKA answers. A refused save puts back the value TENKA last
+  reported and says it was not saved. No answer within `SAVE_WAIT_MS` (a
+  set dropped as too many gets none) puts it back too, saying only that no
+  answer has come; a late answer still counts. Each `set` carries a `seq`
+  that its `save_result` echoes, so an answer to an older change never
+  undoes a newer one. Opening the tab asks for fresh rows (`want_settings`).
 - **Auto-hide leaves a way back.** An idle, empty notch with auto-hide on
   shrinks to a thin handle at the top of the screen; pointing at it shows
   the pill (`peek`) until the pointer has been away for `PEEK_HOLD_MS`.
@@ -68,7 +71,7 @@ DONE_RETRY_MS = 10000      # a Done nobody answered can be pressed again
 SAVE_WAIT_MS = 4000        # a changed control waits this long for an answer
 PEEK_HOLD_MS = 800         # an auto-hidden pill stays this long after the pointer leaves
 RESTART_NOTE = "Applies after TENKA restarts."
-NO_ANSWER_NOTE = "Not saved: TENKA did not answer. Try again."
+NO_ANSWER_NOTE = "No answer from TENKA yet. Showing the last value it reported."
 
 # Status phase -> (what the notch shows, its label). Unknown phases are work.
 PHASES: dict[str, tuple[str, str]] = {
@@ -155,6 +158,17 @@ def choice_label(value: object) -> str:
     """A choice as a person reads it: "top_left" -> "Top left"."""
     text = str(value).replace("_", " ").strip()
     return text[:1].upper() + text[1:]
+
+
+def restart_note(row: dict) -> str:
+    """What a row says about restarting, the right way round: a toggle whose
+    one live value is off says turning it on waits for a restart."""
+    if not row.get("needs_restart"):
+        return ""
+    live = row.get("live_values") or []
+    if row.get("control") == "toggle" and len(live) == 1 and isinstance(live[0], bool):
+        return f"Turning it {'on' if live[0] is False else 'off'} applies after TENKA restarts."
+    return "Some changes apply after TENKA restarts." if live else RESTART_NOTE
 
 
 def settings_groups(rows: list) -> list:
@@ -303,6 +317,8 @@ class NotchBridge(QObject):
         self._shown_values: dict[str, object] = {}
         self._await_rows: set[str] = set()      # saved; the rows will follow
         self._value_seq: dict[str, int] = {}    # a newer change or answer wins
+        self._set_seq = 0                       # numbers every `set` sent
+        self._sent_seq: dict[str, int] = {}     # key -> its newest sent `seq`
         self._notes: dict[str, tuple[str, str]] = {}   # key -> (text, kind)
         self._groups: list = []
         self._revision = 0
@@ -692,6 +708,10 @@ class NotchBridge(QObject):
                            "reason": str(e.get("reason", "")),
                            "needs_restart": bool(e.get("needs_restart"))}
         key = self._last_save["key"]
+        seq = e.get("seq")
+        if key in self._pending_sets or (
+                type(seq) is int and seq != self._sent_seq.get(key, seq)):
+            return                  # answers an older change; a newer one is coming
         self._value_seq[key] = self._value_seq.get(key, 0) + 1   # no timeout now
         if self._last_save["saved"]:
             if key in self._shown_values:
@@ -705,11 +725,11 @@ class NotchBridge(QObject):
             self._revert(key, f"Not saved: {reason}.")
         self._values_moved()
 
-    def _revert(self, key: str, note: str) -> None:
+    def _revert(self, key: str, note: str, kind: str = "error") -> None:
         """Show the value TENKA last reported for `key`, and say why."""
         self._shown_values.pop(key, None)
         self._await_rows.discard(key)
-        self._notes[key] = (note, "error")
+        self._notes[key] = (note, kind)
 
     def _values_moved(self) -> None:
         self._revision += 1
@@ -732,13 +752,13 @@ class NotchBridge(QObject):
     @Slot(str, result="QVariantMap")
     def settingNote(self, key: str) -> dict:  # noqa: N802 (QML name)
         """The line under `key`'s row: {text, kind}; kind is "error" for a
-        change that was not saved, "restart" for one that waits for it."""
+        change that was not saved, "waiting" for one with no answer yet,
+        "restart" for one that waits for a restart."""
         if key in self._notes:
             text, kind = self._notes[key]
-        elif self._row(key).get("needs_restart"):
-            text, kind = RESTART_NOTE, "restart"
         else:
-            text, kind = "", ""
+            text = restart_note(self._row(key))
+            kind = "restart" if text else ""
         return {"text": text, "kind": kind}
 
     def _on_open_settings_result(self, e: dict) -> None:
@@ -838,6 +858,9 @@ class NotchBridge(QObject):
         if name in self.tabs:
             self._tab = name
             self.changed.emit()
+            if name == "settings":
+                # Changed by /set, Studio or voice since: ask for the truth.
+                self._emit({"type": "want_settings"})
 
     @Slot(str, bool)
     def holdOpen(self, name: str, on: bool) -> None:  # noqa: N802 (QML name)
@@ -913,13 +936,16 @@ class NotchBridge(QObject):
 
     def _no_answer(self, key: str, seq: int) -> None:
         if self._value_seq.get(key) == seq and key in self._shown_values:
-            self._revert(key, NO_ANSWER_NOTE)
+            self._revert(key, NO_ANSWER_NOTE, "waiting")
             self._values_moved()
 
     def _flush_sets(self) -> None:
         pending, self._pending_sets = self._pending_sets, {}
         for key, value in pending.items():
-            self._emit({"type": "set", "key": key, "value": value})
+            self._set_seq += 1
+            if self._emit({"type": "set", "key": key, "value": value,
+                           "seq": self._set_seq}):
+                self._sent_seq[key] = self._set_seq
 
     @Slot()
     def openSettings(self) -> None:  # noqa: N802 (QML name)

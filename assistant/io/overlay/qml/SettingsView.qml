@@ -9,6 +9,16 @@ Item {
     readonly property real maxHeight: 520
     height: Math.min(body.implicitHeight, maxHeight)
 
+    // A reply to "All settings" lands below the rows: bring it into view,
+    // and keep it there while it is laid out, until the person scrolls.
+    readonly property string note: notch.studioNote
+    property bool toNote: false
+    onNoteChanged: { toNote = !!note; if (toNote) Qt.callLater(showEnd) }
+    function showEnd() {
+        if (toNote)
+            flick.contentY = Math.max(0, body.implicitHeight - flick.height)
+    }
+
     Flickable {
         id: flick
         objectName: "settingsList"
@@ -16,6 +26,7 @@ Item {
         contentWidth: width; contentHeight: body.implicitHeight
         boundsBehavior: Flickable.StopAtBounds
         clip: true
+        onMovementStarted: view.toNote = false
         ScrollBar.vertical: ScrollBar {
             id: bar
             policy: body.implicitHeight > view.maxHeight ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
@@ -25,6 +36,7 @@ Item {
 
         Column {
             id: body
+            onImplicitHeightChanged: if (view.toNote) Qt.callLater(view.showEnd)
             x: 14; width: view.width - 28; spacing: 14; topPadding: 14; bottomPadding: 12
 
             NText {

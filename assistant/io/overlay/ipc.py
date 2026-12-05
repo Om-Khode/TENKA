@@ -13,7 +13,7 @@ conversation, card and mic events are `io/ui_bus.py`'s; this table only
 checks them.
 
 From the overlay (`FROM_OVERLAY`): `chat`, `mic`, `stop`, `set`, `card_done`,
-`secret_input`, `open_settings`, `set_position`, `ready`.
+`secret_input`, `open_settings`, `want_settings`, `set_position`, `ready`.
 
 **An error never quotes the line.** Lines carry replies and secrets, and an
 error is something its reader logs. Every message below is built from this
@@ -64,6 +64,7 @@ FROM_OVERLAY: dict[str, dict[str, object]] = {
     "card_done": {"card_id": str},
     "secret_input": {"card_id": str, "text": str},
     "open_settings": {},
+    "want_settings": {},
     "set_position": {"value": _ANY},
     "ready": {},
 }

@@ -63,6 +63,9 @@ class QuickSettings:
                 "step": spec.step,
                 "choices": self._choices(key, spec) if spec.control == "choice" else [],
                 "needs_restart": bool(meta.get("needs_restart")),
+                # Values that apply without a restart, so a UI can say which
+                # way round the restart is needed.
+                "live_values": list(spec.live_values),
                 "order": spec.order,
             })
         return sorted(rows, key=lambda row: (row["order"], row["key"]))
@@ -110,10 +113,16 @@ class QuickSettings:
             return {"saved": True, "reason": "stored, but not applied until restart",
                     "needs_restart": True}
         return {"saved": True, "reason": "",
-                "needs_restart": bool(meta.get("needs_restart"))}
+                "needs_restart": _needs_restart(meta, spec, value)}
 
 
 _CHANGED_NOT_STORED = "changed now, but could not be stored"
+
+
+def _needs_restart(meta: dict, spec: QuickSpec, value: Any) -> bool:
+    """Does this value wait for a restart? Not if it is one of the spec's
+    `live_values`."""
+    return bool(meta.get("needs_restart")) and value not in spec.live_values
 
 
 def _log_failure(step: str, key: str, exc: Exception) -> None:

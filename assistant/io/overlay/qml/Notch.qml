@@ -21,7 +21,9 @@ Window {
     // edge; pointing at it shows the pill (notch.peek). With auto-hide on the
     // shape sits on the edge, so the pointer moves from handle to pill
     // without leaving it.
-    readonly property bool tucked: !notch.shown
+    readonly property bool tucked: !notch.shown && !dragging
+    // A drag moves the window under the pointer; hover may not follow it.
+    onDraggingChanged: if (!dragging) notch.peek(hover.hovered)
 
     Rectangle {
         id: shell
@@ -36,6 +38,8 @@ Window {
         clip: true
 
         HoverHandler {
+            id: hover
+            objectName: "notchHover"
             enabled: notch.autohide
             onHoveredChanged: notch.peek(hovered)
         }

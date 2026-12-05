@@ -43,10 +43,14 @@ blocks that thread: an abort request or a hand-off to the asyncio loop.
 - **Settings are saved for the person at this machine.** `QuickSettings`
   writes `local_only` keys and checks no authority itself; this is the only
   caller that may hand it what the notch sends. After a save, and on `ready`,
-  the notch is sent the rows and its own `prefs`.
-- **All settings opens Studio, or says how.** `open_settings` opens the
-  loopback address of a Studio daemon that is serving, in the default
-  browser (`open_url`, off the loop). Otherwise nothing is opened and the
+  the notch is sent the rows and its own `prefs`; so it is on
+  `want_settings` (the tab opened) and, from `watch()`, whenever either
+  changed some other way (`/set`, Studio, voice). A `save_result` echoes
+  the `seq` its `set` carried, so the notch can tell answers apart.
+- **All settings opens Studio, or says how.** `open_settings` opens, in the
+  default browser (`open_url`, off the loop), the loopback address the
+  Studio daemon really bound -- only while its task is serving and it has
+  pages to serve (`studio_status`). Otherwise nothing is opened and the
   notch is told the steps: turn it on, restart, connect. **No credential
   ever rides along**: the address is the bare loopback root, and the text
   points at the private card and `/studio pair` rather than carrying a
@@ -65,6 +69,7 @@ import math
 import re
 import threading
 import time
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from . import config
@@ -100,7 +105,9 @@ RATE_LIMITS: dict[str, tuple[float, int]] = {
     "card_done": (1.0, 3),
     "secret_input": (1.0, 3),
     "open_settings": (0.5, 2),
+    "want_settings": (1.0, 3),
 }
+WATCH_SECS = 3.0          # how often rows and prefs are compared for outside changes
 _BUCKET_OF = {"set_position": "set"}
 
 
@@ -195,6 +202,14 @@ def _name(kind: object) -> str:
 
 # ─── Studio hand-off ────────────────────────────────────────────────────────
 
+@dataclass(frozen=True)
+class StudioStatus:
+    """A Studio daemon that is serving now: where (the port it bound), and
+    whether it has a Studio build to show."""
+    url: str
+    pages: bool
+
+
 def studio_url(port: int) -> str:
     """Where the Studio daemon serves its pages: loopback, nothing else."""
     return f"http://127.0.0.1:{int(port)}/"
@@ -215,6 +230,11 @@ def studio_steps(enabled: bool, url: str) -> str:
             "was paired before, TENKA shows a device token for that once, on "
             "a private card here. Otherwise, or if you no longer have it, "
             f"type /studio pair and enter the code at {url}pair.")
+
+
+def studio_no_pages(url: str) -> str:
+    return (f"Studio's server is running at {url}, but it has no Studio pages "
+            "to show. TENKA's log says how to add them.")
 
 
 def studio_opened(opened: bool, url: str) -> str:
@@ -249,7 +269,7 @@ class NotchControl:
                  send: "Callable[[dict], None] | None" = None,
                  recording_session: "Callable[[], int | None] | None" = None,
                  discard_recording: "Callable[[int], None] | None" = None,
-                 studio_running: "Callable[[], bool] | None" = None,
+                 studio_status: "Callable[[], StudioStatus | None] | None" = None,
                  open_url: "Callable[[str], bool] | None" = None,
                  run_blocking: "Callable[[Callable[[], None]], None] | None" = None,
                  ) -> None:
@@ -260,9 +280,10 @@ class NotchControl:
         self._send = send or _default_send
         self._recording_session = recording_session or (lambda: None)
         self._discard_recording = discard_recording or (lambda session: None)
-        # Is the Studio daemon serving now? Unknown is "no": the steps are
-        # shown and nothing is opened.
-        self._studio_running = studio_running or (lambda: False)
+        # The Studio daemon serving now, or None. Unknown is "no": the steps
+        # are shown and nothing is opened.
+        self._studio_status = studio_status or (lambda: None)
+        self._last_pushed: "tuple | None" = None   # (rows, prefs) last sent
         self._open_url = open_url or _open_in_browser
         self._run_blocking = run_blocking or _in_thread
         # The recording the notch's mic button started, if still ours.
@@ -338,7 +359,8 @@ class NotchControl:
         if kind == "stop":
             self._stop()
             return
-        if kind == "ready":
+        if kind in ("ready", "want_settings"):
+            # Not input: it asks for the rows. Answered while acting too.
             self._on_loop(self._push_settings)
             return
         if kind == "mic" and message.get("on") is False and ui_bus.is_acting():
@@ -356,9 +378,11 @@ class NotchControl:
                 self._mic(on)
         elif kind == "set":
             key, value = message.get("key"), message.get("value")
+            seq = message.get("seq")
+            seq = seq if type(seq) is int and 0 <= seq < 2**53 else None
             if (isinstance(key, str) and 0 < len(key) <= MAX_KEY_CHARS
                     and _scalar_ok(value)):
-                self._on_loop(self._save, key, value)
+                self._on_loop(self._save, key, value, seq)
             else:
                 logger.warning("[notch] malformed set dropped")
         elif kind == "set_position":
@@ -548,16 +572,19 @@ class NotchControl:
             logger.warning("[notch] %s raised %s", getattr(fn, "__name__", "?"),
                            type(e).__name__)
 
-    def _save(self, key: str, value: Any) -> None:
+    def _save(self, key: str, value: Any, seq: "int | None" = None) -> None:
         if ui_bus.is_acting():
             # Checked again here: the lock may have come on since `handle`.
             logger.info("[notch] set dropped: TENKA is acting")
             return
         result = self._settings.save(key, value)
-        self._send({"type": "save_result", "key": key,
-                    "saved": bool(result.get("saved")),
-                    "reason": str(result.get("reason", "")),
-                    "needs_restart": bool(result.get("needs_restart"))})
+        answer = {"type": "save_result", "key": key,
+                  "saved": bool(result.get("saved")),
+                  "reason": str(result.get("reason", "")),
+                  "needs_restart": bool(result.get("needs_restart"))}
+        if seq is not None:
+            answer["seq"] = seq
+        self._send(answer)
         self._push_settings()
 
     def _open_settings(self) -> None:
@@ -566,14 +593,20 @@ class NotchControl:
         if ui_bus.is_acting():
             logger.info("[notch] open_settings dropped: TENKA is acting")
             return
-        url = studio_url(config.STUDIO_API_PORT)
         try:
-            running = bool(self._studio_running())
-        except Exception:
-            running = False
-        if not running:
+            status = self._studio_status()
+        except Exception as e:
+            logger.warning("[notch] reading Studio's state raised %s", type(e).__name__)
+            status = None
+        if status is None:
             self._send({"type": "open_settings_result", "opened": False,
-                        "text": studio_steps(bool(config.STUDIO_API_ENABLED), url)})
+                        "text": studio_steps(bool(config.STUDIO_API_ENABLED),
+                                             studio_url(config.STUDIO_API_PORT))})
+            return
+        url = status.url
+        if not status.pages:
+            self._send({"type": "open_settings_result", "opened": False,
+                        "text": studio_no_pages(url)})
             return
 
         def open_it() -> None:
@@ -589,8 +622,24 @@ class NotchControl:
         self._run_blocking(open_it)
 
     def _push_settings(self) -> None:
-        self._send({"type": "settings", "rows": self._settings.rows()})
-        self._send(current_prefs())
+        rows, prefs = self._settings.rows(), current_prefs()
+        self._last_pushed = (rows, prefs)
+        self._send({"type": "settings", "rows": rows})
+        self._send(prefs)
+
+    # ─── Changes made elsewhere ──────────────────────────────────────────────
+
+    def watch(self) -> None:
+        """Every `WATCH_SECS`, on the loop: send the rows and prefs again if
+        they changed since last sent (a `/set`, a Studio save, voice). Call
+        once, on the loop, after the notch is started."""
+        try:
+            if self._last_pushed is not None:
+                if (self._settings.rows(), current_prefs()) != self._last_pushed:
+                    self._push_settings()
+        except Exception as e:
+            logger.warning("[notch] settings watch raised %s", type(e).__name__)
+        self._loop.call_later(WATCH_SECS, self.watch)
 
 
 def _log_failure(fut: "asyncio.Future") -> None:

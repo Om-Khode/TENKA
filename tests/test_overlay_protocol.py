@@ -54,6 +54,7 @@ EXAMPLES = {
     "card_done": {"type": "card_done", "card_id": "c1"},
     "secret_input": {"type": "secret_input", "card_id": "c2", "text": "words"},
     "open_settings": {"type": "open_settings"},
+    "want_settings": {"type": "want_settings"},
     "set_position": {"type": "set_position", "value": {"x": 10, "y": 0}},
     "ready": {"type": "ready"},
 }

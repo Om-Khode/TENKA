@@ -380,7 +380,7 @@ def test_a_dragged_slider_is_debounced_to_its_latest_value(bridge, app):
         bridge.setValue("speed", v / 10)
     assert bridge.sent == []
     pump(bridge_mod.SET_DEBOUNCE_MS + 100)
-    assert bridge.sent == [{"type": "set", "key": "speed", "value": 1.9}]
+    assert bridge.sent == [{"type": "set", "key": "speed", "value": 1.9, "seq": 1}]
 
 
 # ─── QML ─────────────────────────────────────────────────────────────────────
