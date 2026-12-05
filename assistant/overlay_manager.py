@@ -25,6 +25,8 @@ Its stderr is inherited, so the child's own logs land beside ours.
   (3 in 60s), after which the manager goes silent and TENKA keeps running
   without it. A restart for not reading has its own budget of the same size,
   so a slow notch cannot spend the crash budget, nor restart forever.
+- **`set_on_gone`** is told each time a child is gone (died, stopped or
+  replaced), so what it started -- a recording -- can be undone.
 - **No message body is logged**, here or in the child: an error names a type
   or a field, never a value.
 
@@ -119,6 +121,7 @@ class OverlayManager:
         self._reader_t: threading.Thread | None = None
 
         self._handler: Callable[[dict], None] | None = None
+        self._on_gone: Callable[[], None] | None = None
         self._wired = False
         self._atexit_registered = False
         self._sweep_stop = threading.Event()
@@ -130,6 +133,21 @@ class OverlayManager:
         """Called, on the reader thread, with each valid message the child
         sends (including `ready`, after the replay has been queued)."""
         self._handler = handler
+
+    def set_on_gone(self, callback: "Callable[[], None] | None") -> None:
+        """Called whenever a child is gone -- it died, was stopped, or is
+        being replaced -- so whatever it had started can be undone. May run
+        on any thread; must not block."""
+        self._on_gone = callback
+
+    def _notify_gone(self) -> None:
+        callback = self._on_gone
+        if callback is None:
+            return
+        try:
+            callback()
+        except Exception as e:
+            logger.warning("[overlay_mgr] on_gone raised %s", type(e).__name__)
 
     def send(self, event: dict) -> None:
         """Queue `event` for the child. Never blocks, never raises."""
@@ -365,6 +383,8 @@ class OverlayManager:
         except (OSError, ValueError):
             pass  # pipe closed under us
         with self._cond:
+            # A child that died on its own is replaced, or the manager goes
+            # silent; both pass through `_stop_child`, which reports it gone.
             self._report_dead_locked(gen)
 
     def _on_ready(self, gen: int) -> None:
@@ -437,6 +457,9 @@ class OverlayManager:
             self._ready = False
             self._queue.clear()
             self._cond.notify_all()
+        # Every way a child ends passes here: stop, respawn after a crash or
+        # a stall, and going silent.
+        self._notify_gone()
         current = threading.current_thread()
         threads = ((self._writer_t, proc.stdin), (self._reader_t, proc.stdout))
         self._writer_t = self._reader_t = None

@@ -46,6 +46,15 @@ def _get_faster_whisper_model():
     return _fw_model
 
 
+def _publish_mic(on: bool) -> None:
+    """Tell the notch whether the microphone is recording. Never raises."""
+    try:
+        from ..ui_bus import ui_bus
+        ui_bus.mic_state(on)
+    except Exception as e:
+        logger.warning("[MIC] publishing mic state raised %s", type(e).__name__)
+
+
 class Recorder:
     """
     Simple microphone recorder using sounddevice.
@@ -56,6 +65,9 @@ class Recorder:
         self._frames: list[np.ndarray] = []
         self._stream: sd.InputStream | None = None
         self.is_recording = False
+        # Bumped on every start, so a caller can tell the recording it
+        # started from one somebody else started after it.
+        self.session = 0
 
     def start(self):
         """Start recording from the default microphone."""
@@ -78,7 +90,9 @@ class Recorder:
             callback=callback,
         )
         self._stream.start()
+        self.session += 1
         self.is_recording = True
+        _publish_mic(True)
         logger.info("[MIC] Recording started")
         # surface "Listening" in the status pill while mic is open.
         try:
@@ -100,6 +114,7 @@ class Recorder:
         self._stream.close()
         self._stream = None
         self.is_recording = False
+        _publish_mic(False)
 
         if not self._frames:
             logger.warning("No audio frames captured")

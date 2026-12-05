@@ -3,29 +3,42 @@
 
 `overlay_manager` calls `NotchControl.handle` on its reader thread with each
 message the child sends (`io/overlay/ipc.py`, `FROM_OVERLAY`). Nothing here
-blocks that thread: a queue put, an abort request, or a hand-off to the
-asyncio loop.
+blocks that thread: an abort request or a hand-off to the asyncio loop.
 
 - **Typed text is local input.** `chat` enqueues `("chat", text)` on
   `_input_queue`: the existing source, the existing gates, the existing
   ownership check for a confirmation. No new source and no new entry point.
-- **A confirm card answers only itself.** A `chat` that carries a `card_id`
-  is a card button. It goes through only if that card is open now and the
-  text is one of the answers the card offered -- the same text the keyboard
-  would send. A stale card id is ignored.
-- **While TENKA acts on the desktop, only `stop` goes through.** Checked here,
-  not only in the notch, and checked again on the loop for anything the loop
-  runs. `ready` is not input -- it asks for the settings rows -- and is still
-  answered.
+- **A card button answers only its own question.** A `chat` that carries a
+  `card_id` is a card button. It is enqueued only if that card is on screen
+  at that moment and the text is one of the answers it offered -- the same
+  text the keyboard would send. A card id names one arming of a question
+  (`pending.PendingState.card_id`), so a button on a card that was replaced,
+  closed or expired is ignored. **Limitation:** the check is made when the
+  answer is enqueued. If the question is replaced between then and the turn
+  that reads it, the text answers the new question -- exactly as the same
+  word typed at the console would, and still through the ownership check.
+- **While TENKA acts on the desktop, only `stop` goes through.** Checked on
+  the reader thread and again on the loop, for chat, mic and settings alike.
+  `ready` is not input -- it asks for the settings rows -- and is answered.
+- **Stop latches the abort only while something is acting.** With nothing
+  running it still stops speech and shows Stopped (`abort.interrupt`), but a
+  latched flag would be read by the next task that checks it.
 - **`mic` is push-to-talk** through `on_mic`, which `main.py` points at the
-  same start and stop Unity's button drives.
+  same start and stop Unity's button drives. **The microphone never stays
+  open on the notch's account:** a recording the notch started is discarded,
+  with no transcription and no turn, on `stop`, on mic-off while acting, and
+  when the child dies or is replaced (`child_gone`). A recording somebody
+  else started is left alone. Whether the mic is really recording reaches
+  the notch as `mic_state` from `ui_bus`, published by the recorder itself.
 - **Settings are saved for the person at this machine.** `QuickSettings`
   writes `local_only` keys and checks no authority itself; this is the only
   caller that may hand it what the notch sends. After a save, and on `ready`,
   the notch is sent the rows and its own `prefs`.
 - **The child is untrusted.** Types and sizes are checked; anything unknown
-  or malformed is dropped. **No message body is ever logged** -- a log line
-  names a type, never a value.
+  or malformed is dropped. Each kind of message is rate limited, at most
+  `MAX_LOOP_BACKLOG` hand-offs wait on the loop, and typed text is refused
+  while `MAX_QUEUED_TURNS` items already wait on the input queue. **No
+  message body is ever logged** -- a log line names a type, never a value.
 """
 from __future__ import annotations
 
@@ -33,6 +46,8 @@ import asyncio
 import logging
 import math
 import re
+import threading
+import time
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from . import config
@@ -54,6 +69,36 @@ MAX_CHAT_CHARS = 4000
 MAX_KEY_CHARS = 64
 MAX_VALUE_CHARS = 256
 MAX_CARD_ID_CHARS = 128
+
+# ─── Flood limits ───────────────────────────────────────────────────────────
+MAX_LOOP_BACKLOG = 32     # hand-offs to the loop not yet run
+MAX_QUEUED_TURNS = 8      # input-queue items past which typed text is refused
+# kind -> (per second, burst). Generous for a person, tight for a loop.
+RATE_LIMITS: dict[str, tuple[float, int]] = {
+    "chat": (2.0, 5),
+    "mic": (4.0, 6),
+    "set": (10.0, 20),          # a dragged slider; `set_position` shares it
+    "stop": (5.0, 10),
+    "ready": (1.0, 3),
+}
+_BUCKET_OF = {"set_position": "set"}
+
+
+class _Bucket:
+    def __init__(self, rate: float, burst: int) -> None:
+        self.rate, self.burst = rate, burst
+        self.tokens = float(burst)
+        self.at = time.monotonic()
+
+    def take(self) -> bool:
+        now = time.monotonic()
+        self.tokens = min(self.burst, self.tokens + (now - self.at) * self.rate)
+        self.at = now
+        if self.tokens < 1.0:
+            return False
+        self.tokens -= 1.0
+        return True
+
 
 # ─── Notch position ─────────────────────────────────────────────────────────
 # Stored in `notch_position` as a preset name or, once dragged, as "x,y" in
@@ -134,15 +179,33 @@ def _default_send(event: dict) -> None:
 
 
 class NotchControl:
+    """`recording_session()` names the recording in progress (`None` if
+    none); `discard_recording(session)` stops that one recording without
+    transcribing it, and does nothing if another is running by then."""
+
     def __init__(self, input_queue: "queue.Queue", loop: asyncio.AbstractEventLoop,
                  on_mic: Callable[[bool], Awaitable[None]],
                  settings: "QuickSettings", *,
-                 send: "Callable[[dict], None] | None" = None) -> None:
+                 send: "Callable[[dict], None] | None" = None,
+                 recording_session: "Callable[[], int | None] | None" = None,
+                 discard_recording: "Callable[[int], None] | None" = None,
+                 ) -> None:
         self._queue = input_queue
         self._loop = loop
         self._on_mic = on_mic
         self._settings = settings
         self._send = send or _default_send
+        self._recording_session = recording_session or (lambda: None)
+        self._discard_recording = discard_recording or (lambda session: None)
+        # The recording the notch's mic button started, if still ours.
+        # Read and written on the loop only.
+        self._notch_session: "int | None" = None
+        # Bumped by every discard, so a mic press still starting when a stop
+        # (or the child's death) is handled discards what it then starts.
+        self._discards = 0
+        self._lock = threading.Lock()
+        self._backlog = 0
+        self._buckets = {k: _Bucket(*v) for k, v in RATE_LIMITS.items()}
 
     # ─── Entry ───────────────────────────────────────────────────────────────
 
@@ -155,15 +218,39 @@ class NotchControl:
             logger.warning("[notch] %s handling raised %s", _name(kind),
                            type(e).__name__)
 
+    def child_gone(self) -> None:
+        """The notch process died or is being replaced: whatever recording it
+        started is discarded. Thread-safe; for `overlay_manager.set_on_gone`."""
+        self._on_loop(self._discard_notch_recording, bounded=False)
+
+    def _allowed(self, kind: str) -> bool:
+        bucket = self._buckets.get(_BUCKET_OF.get(kind, kind))
+        if bucket is None:
+            return True
+        with self._lock:
+            ok = bucket.take()
+        if not ok:
+            logger.warning("[notch] %s dropped: too many", _name(kind))
+        return ok
+
     def _dispatch(self, kind: object, message: dict) -> None:
+        if not isinstance(kind, str) or kind not in FROM_OVERLAY:
+            logger.debug("[notch] %s ignored", _name(kind))
+            return
+        if not self._allowed(kind):
+            return
         if kind == "stop":
-            abort.request_abort("notch")
+            self._stop()
             return
         if kind == "ready":
             self._on_loop(self._push_settings)
             return
+        if kind == "mic" and message.get("on") is False and ui_bus.is_acting():
+            # Not dropped like other input: the mic must not stay open.
+            self._on_loop(self._discard_notch_recording, bounded=False)
+            return
         if ui_bus.is_acting():
-            logger.info("[notch] %s dropped: TENKA is acting", _name(kind))
+            logger.info("[notch] %s dropped: TENKA is acting", kind)
             return
         if kind == "chat":
             self._chat(message)
@@ -186,7 +273,16 @@ class NotchControl:
             self._on_loop(self._save, "notch_position", stored)
         else:
             # card_done, secret_input, open_settings: not handled yet.
-            logger.debug("[notch] %s ignored", _name(kind))
+            logger.debug("[notch] %s ignored", kind)
+
+    # ─── Stop ────────────────────────────────────────────────────────────────
+
+    def _stop(self) -> None:
+        if ui_bus.is_acting():
+            abort.request_abort("notch")
+        else:
+            abort.interrupt("notch")
+        self._on_loop(self._discard_notch_recording, bounded=False)
 
     # ─── Chat ────────────────────────────────────────────────────────────────
 
@@ -198,15 +294,28 @@ class NotchControl:
         text = text.strip()
         if not text:
             return
+        card_id = None
         if "card_id" in message:
             card_id = message["card_id"]
             if not (isinstance(card_id, str) and len(card_id) <= MAX_CARD_ID_CHARS):
                 logger.warning("[notch] malformed card answer dropped")
                 return
+        self._on_loop(self._enqueue_chat, text, card_id)
+
+    def _enqueue_chat(self, text: str, card_id: "str | None") -> None:
+        # On the loop. The lock and the card are checked here, as close to
+        # the enqueue as this side can get.
+        if ui_bus.is_acting():
+            logger.info("[notch] chat dropped: TENKA is acting")
+            return
+        if card_id is not None:
             answers = ui_bus.confirm_answers(card_id)
             if answers is None or text not in answers:
                 logger.info("[notch] answer to a card that is not open dropped")
                 return
+        if self._queue.qsize() >= MAX_QUEUED_TURNS:
+            logger.warning("[notch] chat dropped: input queue is full")
+            return
         self._queue.put((_CHAT_SOURCE, text))
 
     # ─── Mic ─────────────────────────────────────────────────────────────────
@@ -215,8 +324,22 @@ class NotchControl:
         async def run() -> None:
             if ui_bus.is_acting():
                 logger.info("[notch] mic dropped: TENKA is acting")
+                if not on:
+                    self._discard_notch_recording()
                 return
-            await self._on_mic(on)
+            if on:
+                before = self._recording_session()
+                discards = self._discards
+                await self._on_mic(True)
+                after = self._recording_session()
+                if after is not None and after != before:
+                    self._notch_session = after
+                    if self._discards != discards:
+                        self._discard_notch_recording()
+            else:
+                # Handed to the pipeline: no longer ours to discard.
+                self._notch_session = None
+                await self._on_mic(False)
 
         try:
             fut = asyncio.run_coroutine_threadsafe(run(), self._loop)
@@ -225,15 +348,31 @@ class NotchControl:
             return
         fut.add_done_callback(_log_failure)
 
+    def _discard_notch_recording(self) -> None:
+        self._discards += 1
+        session, self._notch_session = self._notch_session, None
+        if session is not None:
+            self._discard_recording(session)
+
     # ─── Settings (on the loop) ──────────────────────────────────────────────
 
-    def _on_loop(self, fn: Callable[..., None], *args: Any) -> None:
+    def _on_loop(self, fn: Callable[..., None], *args: Any,
+                 bounded: bool = True) -> None:
+        with self._lock:
+            if bounded and self._backlog >= MAX_LOOP_BACKLOG:
+                logger.warning("[notch] dropped: the loop is behind")
+                return
+            self._backlog += 1
         try:
             self._loop.call_soon_threadsafe(self._guarded, fn, *args)
         except RuntimeError:
+            with self._lock:
+                self._backlog -= 1
             logger.warning("[notch] loop not running")
 
     def _guarded(self, fn: Callable[..., None], *args: Any) -> None:
+        with self._lock:
+            self._backlog -= 1
         try:
             fn(*args)
         except Exception as e:

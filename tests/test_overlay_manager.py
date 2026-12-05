@@ -550,7 +550,7 @@ def test_close_expired_cards_closes_a_lapsed_question_without_reading_it():
         time.sleep(0.1)
         assert reg.close_expired_cards() == 1
         assert reg.close_expired_cards() == 0
-    assert got[-1] == {"type": "close_card", "card_id": "pending:t_expiry",
+    assert got[-1] == {"type": "close_card", "card_id": "pending:t_expiry:1",
                        "reason": "expired"}
     assert not bus.is_open(state.card_id)
     assert state._payload is not None, "the sweep must not clear the state itself"
@@ -576,7 +576,7 @@ def test_the_sweeper_closes_an_expired_card_on_the_notch(env):
         assert until(lambda: any(e["type"] == "confirm"
                                  for e in proc.stdin.events()))
         assert until(lambda: proc.stdin.events()[-1] == {
-            "v": 3, "type": "close_card", "card_id": "pending:t_sweep",
+            "v": 3, "type": "close_card", "card_id": "pending:t_sweep:1",
             "reason": "expired"}), "the expired card stayed open"
     assert state._payload is not None, "nothing read the state"
 
@@ -731,3 +731,50 @@ def test_a_pipe_is_not_closed_under_a_thread_still_using_it(env):
     assert time.monotonic() - t0 < 6.0
     assert proc.stdin.closed is False, "closed a pipe a writer was still inside"
     proc.stdin.stuck.set()
+
+
+# ─── Told when a child is gone ───────────────────────────────────────────────
+
+def test_on_gone_is_called_when_the_child_dies_and_is_replaced(env):
+    gone = []
+    m = env["make"]()
+    m.set_on_gone(lambda: gone.append(1))
+    m.start()
+    _ready(m, env["procs"][0])
+    env["procs"][0].crash()
+    assert until(lambda: len(env["procs"]) == 2), "no respawn"
+    assert until(lambda: len(gone) >= 1), "a dead child was not reported"
+
+
+def test_on_gone_is_called_when_the_child_is_stopped(env):
+    gone = []
+    m = env["make"]()
+    m.set_on_gone(lambda: gone.append(1))
+    m.start()
+    _ready(m, env["procs"][0])
+    m.stop()
+    assert gone, "a stopped child was not reported"
+
+
+def test_on_gone_is_called_when_the_manager_goes_silent(env):
+    gone = []
+    m = env["make"]()
+    m.set_on_gone(lambda: gone.append(1))
+    m.start()
+    for i in range(om._RESPAWN_BUDGET + 2):
+        env["procs"][-1].crash()
+        until(lambda: len(env["procs"]) > i + 1 or m._silent_mode, timeout=1.0)
+    assert until(lambda: m._silent_mode)
+    assert until(lambda: len(gone) == len(env["procs"])), (
+        f"{len(env['procs'])} children ended, {len(gone)} reported gone")
+
+
+def test_an_on_gone_that_raises_breaks_nothing(env, caplog):
+    def boom():
+        raise RuntimeError(MARKER)
+    m = env["make"]()
+    m.set_on_gone(boom)
+    m.start()
+    env["procs"][0].crash()
+    assert until(lambda: len(env["procs"]) == 2), "a raising on_gone stopped the respawn"
+    assert MARKER not in caplog.text

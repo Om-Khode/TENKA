@@ -86,10 +86,14 @@ class FakeSettings:
 
 class FakeAbort:
     def __init__(self):
-        self.reasons = []
+        self.reasons = []        # latched
+        self.interrupts = []     # not latched
 
     def request_abort(self, reason="user"):
         self.reasons.append(reason)
+
+    def interrupt(self, reason="user"):
+        self.interrupts.append(reason)
 
 
 @pytest.fixture(autouse=True)
@@ -97,6 +101,7 @@ def _clean_bus():
     ui_bus._open.clear()
     ui_bus._awaiting.clear()
     ui_bus._acting = 0
+    ui_bus._mic_on = False
     yield
     ui_bus._open.clear()
     ui_bus._awaiting.clear()
@@ -128,6 +133,7 @@ class Rig:
         self.control.handle(message)
 
     def queued(self):
+        self.loop.run()
         out = []
         while True:
             try:
@@ -343,12 +349,48 @@ def test_a_card_answer_is_dropped_while_acting(rig):
     assert rig.queued() == []
 
 
-def test_stop_asks_for_an_abort_as_the_notch(rig, aborts):
-    rig.handle(type="stop")
-    assert aborts.reasons == ["notch"]
+def test_stop_while_acting_latches_an_abort_as_the_notch(rig, aborts):
     with ui_bus.acting():
         rig.handle(type="stop")
-    assert aborts.reasons == ["notch", "notch"], "stop was dropped while acting"
+    assert aborts.reasons == ["notch"], "stop was dropped while acting"
+    assert aborts.interrupts == []
+
+
+def test_stop_with_nothing_acting_interrupts_without_latching(rig, aborts):
+    rig.handle(type="stop")
+    assert aborts.reasons == [], "an idle stop latched the abort flag"
+    assert aborts.interrupts == ["notch"], "an idle stop did not stop speech"
+
+
+def test_an_idle_stop_leaves_no_abort_for_the_next_task(monkeypatch):
+    """With the real controller: subscribers run (speech stops, Stopped is
+    shown), and the flag the next task reads is still clear."""
+    from assistant.core.abort import AbortController
+    real = AbortController()
+    heard = []
+    real.on_abort(heard.append)
+    monkeypatch.setattr(notch_control, "abort", real)
+    rig = Rig()
+    rig.handle(type="stop")
+    assert heard == ["notch"]
+    assert real.is_aborted() is False
+    with ui_bus.acting():
+        rig.handle(type="stop")
+    assert real.is_aborted() is True and heard == ["notch", "notch"]
+
+
+def test_chat_is_rechecked_against_the_lock_on_the_loop(rig):
+    rig.handle(type="chat", text="hello")
+    with ui_bus.acting():
+        rig.loop.run()     # the lock came on between handle and the loop
+    assert rig.queued() == []
+
+
+def test_a_card_answer_is_rechecked_on_the_loop(rig):
+    ui_bus.confirm("pending:probe:1", "Delete it?", ["yes", "no"])
+    rig.handle(type="chat", text="yes", card_id="pending:probe:1")
+    ui_bus.close_card("pending:probe:1", "replaced")
+    assert rig.queued() == []
 
 
 def test_a_set_is_rechecked_against_the_lock_on_the_loop(rig):
@@ -657,7 +699,313 @@ def test_no_message_body_is_logged(rig, aborts, caplog):
 def test_main_sets_the_handler_before_starting_the_overlay():
     src = (_ROOT / "assistant" / "main.py").read_text(encoding="utf-8")
     body = src[src.index("async def async_main"):]
-    handler = body.index("overlay_manager.set_handler(NotchControl(")
+    handler = body.index("overlay_manager.set_handler(_notch_control.handle)")
     start = body.index("overlay_manager.start()")
     assert handler < start, "a first `ready` would find no handler"
     assert "_notch_bridge = bridge" in body
+
+
+# ─── The mic never stays open on the notch's account ────────────────────────
+
+class FakeMic:
+    """A recorder seen through the two callbacks `main.py` hands in."""
+
+    def __init__(self):
+        self.recording = False
+        self.session = 0
+        self.discarded = []
+        self.pipelines = 0
+        self.gate = None     # an asyncio.Event a start waits on, if set
+
+    def session_now(self):
+        return self.session if self.recording else None
+
+    def discard(self, session):
+        if self.recording and self.session == session:
+            self.recording = False
+            self.discarded.append(session)
+
+    def start_elsewhere(self):
+        self.session += 1
+        self.recording = True
+
+    async def on_mic(self, on):
+        if on:
+            if not self.recording:
+                self.session += 1
+                self.recording = True
+            if self.gate is not None:
+                await self.gate.wait()
+        elif self.recording:
+            self.recording = False
+            self.pipelines += 1
+
+
+def _mic_control(mic, loop):
+    return NotchControl(queue.Queue(), loop, mic.on_mic, FakeSettings(),
+                        send=lambda e: None,
+                        recording_session=mic.session_now,
+                        discard_recording=mic.discard)
+
+
+async def _settle():
+    for _ in range(5):
+        await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+async def test_stop_discards_a_recording_the_notch_started(aborts):
+    mic = FakeMic()
+    control = _mic_control(mic, asyncio.get_running_loop())
+    control.handle({"type": "mic", "on": True})
+    await _settle()
+    assert mic.recording
+    control.handle({"type": "stop"})
+    await _settle()
+    assert not mic.recording and mic.discarded == [1] and mic.pipelines == 0
+
+
+@pytest.mark.asyncio
+async def test_mic_off_while_acting_discards_and_runs_no_pipeline():
+    mic = FakeMic()
+    control = _mic_control(mic, asyncio.get_running_loop())
+    control.handle({"type": "mic", "on": True})
+    await _settle()
+    with ui_bus.acting():
+        control.handle({"type": "mic", "on": False})
+        await _settle()
+    assert not mic.recording, "the mic stayed open"
+    assert mic.pipelines == 0, "a recording became input while acting"
+    assert mic.discarded == [1]
+
+
+@pytest.mark.asyncio
+async def test_a_dead_or_replaced_child_discards_its_recording():
+    mic = FakeMic()
+    control = _mic_control(mic, asyncio.get_running_loop())
+    control.handle({"type": "mic", "on": True})
+    await _settle()
+    threading.Thread(target=control.child_gone).start()
+    await _settle()
+    assert not mic.recording and mic.discarded == [1]
+
+
+@pytest.mark.asyncio
+async def test_a_recording_somebody_else_started_is_left_alone(aborts):
+    mic = FakeMic()
+    control = _mic_control(mic, asyncio.get_running_loop())
+    mic.start_elsewhere()                       # push-to-talk, say
+    control.handle({"type": "mic", "on": True})  # pressed while it records
+    await _settle()
+    control.handle({"type": "stop"})
+    control.child_gone()
+    with ui_bus.acting():
+        control.handle({"type": "mic", "on": False})
+    await _settle()
+    assert mic.recording and mic.discarded == []
+
+    # The notch's own recording ended through the pipeline; one started
+    # afterwards by someone else is not the notch's to discard.
+    mic.recording = False
+    control.handle({"type": "mic", "on": True})
+    await _settle()
+    control.handle({"type": "mic", "on": False})
+    await _settle()
+    mic.start_elsewhere()
+    control.handle({"type": "stop"})
+    await _settle()
+    assert mic.recording and mic.discarded == []
+
+
+@pytest.mark.asyncio
+async def test_a_stop_during_a_starting_mic_discards_what_it_starts(aborts):
+    mic = FakeMic()
+    mic.gate = asyncio.Event()
+    control = _mic_control(mic, asyncio.get_running_loop())
+    control.handle({"type": "mic", "on": True})
+    await _settle()                 # recording, but on_mic has not returned
+    control.handle({"type": "stop"})
+    await _settle()
+    mic.gate.set()
+    await _settle()
+    assert not mic.recording, "the mic stayed open after a stop mid-start"
+    assert mic.discarded == [1]
+
+
+def test_main_discards_only_the_named_recording(monkeypatch):
+    from assistant import main as main_mod
+
+    class Rec:
+        is_recording = True
+        session = 4
+        stops = 0
+
+        def stop(self):
+            self.stops += 1
+            self.is_recording = False
+
+    rec = Rec()
+    monkeypatch.setattr(main_mod, "recorder", rec)
+    assert main_mod._notch_recording_session() == 4
+    main_mod._notch_discard_recording(3)
+    assert rec.stops == 0, "discarded somebody else's recording"
+    main_mod._notch_discard_recording(4)
+    assert rec.stops == 1 and main_mod._notch_recording_session() is None
+
+
+def test_main_wires_discard_and_child_gone():
+    src = (_ROOT / "assistant" / "main.py").read_text(encoding="utf-8")
+    body = src[src.index("async def async_main"):]
+    head = body[:body.index("overlay_manager.start()")]
+    assert "recording_session=_notch_recording_session" in head
+    assert "discard_recording=_notch_discard_recording" in head
+    assert "overlay_manager.set_on_gone(_notch_control.child_gone)" in head
+
+
+# ─── A card answers one arming of a question ────────────────────────────────
+
+def test_a_rearmed_question_gets_a_new_card_and_the_old_one_is_ignored(rig):
+    from assistant.actions import LOCAL_PRINCIPAL
+    from assistant.pending import PendingState
+    events = []
+    ui_bus.subscribe(events.append)
+    try:
+        state = PendingState("t_notch_rearm", timeout=60.0, answers=("yes", "no"))
+        state.set({"n": 1}, principal=LOCAL_PRINCIPAL)
+        first = state.card_id
+        ui_bus.reply("Delete the first?", "r1")
+        assert ui_bus.confirm_answers(first) == ("yes", "no")
+
+        state.set({"n": 2}, principal=LOCAL_PRINCIPAL)
+        second = state.card_id
+        assert second != first
+        assert {"type": "close_card", "card_id": first,
+                "reason": "replaced"} in events
+        ui_bus.reply("Delete the second?", "r2")
+
+        rig.handle(type="chat", text="yes", card_id=first)
+        assert rig.queued() == [], "a click on the replaced card answered"
+        rig.handle(type="chat", text="yes", card_id=second)
+        assert rig.queued() == [("chat", "yes")]
+
+        state.clear()
+        assert not ui_bus.is_open(second)
+    finally:
+        ui_bus.unsubscribe(events.append)
+
+
+def test_a_device_rearm_closes_the_local_card():
+    from assistant.actions import LOCAL_PRINCIPAL
+    from assistant.pending import PendingState
+    state = PendingState("t_notch_device", timeout=60.0, answers=("yes",))
+    state.set({"n": 1}, principal=LOCAL_PRINCIPAL)
+    first = state.card_id
+    ui_bus.reply("Sure?", "r1")
+    assert ui_bus.is_open(first)
+    state.set({"n": 2}, principal="device:phone")
+    assert not ui_bus.is_open(first) and not ui_bus.is_open(state.card_id)
+    state.clear()
+
+
+# ─── Flood limits ────────────────────────────────────────────────────────────
+
+def test_a_chat_flood_is_rate_limited(rig):
+    for i in range(100):
+        rig.handle(type="chat", text=f"m{i}")
+    burst = notch_control.RATE_LIMITS["chat"][1]
+    assert len(rig.queued()) == burst
+
+
+def test_a_set_flood_is_rate_limited(rig):
+    for i in range(200):
+        rig.handle(type="set", key="tts_speed", value=1.0)
+        rig.handle(type="set_position", value="top_left")
+    rig.loop.run()
+    assert len(rig.settings.saved) == notch_control.RATE_LIMITS["set"][1]
+
+
+def test_the_loop_backlog_is_capped(rig, monkeypatch):
+    monkeypatch.setitem(notch_control.RATE_LIMITS, "set", (1e9, 10 ** 6))
+    control = NotchControl(rig.queue, rig.loop, lambda on: None, rig.settings,
+                           send=rig.sent.append)
+    for _ in range(200):
+        control.handle({"type": "set", "key": "tts_speed", "value": 1.0})
+    assert len(rig.loop.pending) == notch_control.MAX_LOOP_BACKLOG
+    rig.loop.run()
+    # Room again once the loop has caught up.
+    control.handle({"type": "set", "key": "tts_speed", "value": 1.0})
+    assert len(rig.loop.pending) == 1
+
+
+def test_a_stop_and_a_discard_are_never_refused_for_backlog(rig, aborts, monkeypatch):
+    monkeypatch.setitem(notch_control.RATE_LIMITS, "set", (1e9, 10 ** 6))
+    control = NotchControl(rig.queue, rig.loop, lambda on: None, rig.settings,
+                           send=rig.sent.append)
+    for _ in range(notch_control.MAX_LOOP_BACKLOG):
+        control.handle({"type": "set", "key": "tts_speed", "value": 1.0})
+    control.handle({"type": "stop"})
+    control.child_gone()
+    names = [args[0].__name__ for _guarded, args in rig.loop.pending]
+    assert names.count("_discard_notch_recording") == 2
+    assert aborts.interrupts == ["notch"]
+
+
+def test_typed_text_waits_behind_a_bounded_queue(rig):
+    for i in range(notch_control.MAX_QUEUED_TURNS):
+        rig.queue.put(("stt", f"q{i}"))
+    rig.handle(type="chat", text="one more")
+    items = rig.queued()
+    assert ("chat", "one more") not in items
+
+
+# ─── mic_state: the notch learns what the recorder really did ───────────────
+
+def test_the_recorder_publishes_its_state_to_the_notch(monkeypatch):
+    from assistant.io.audio import stt
+
+    made = []
+
+    class FakeStream:
+        def __init__(self, **kw):
+            made.append(self)
+            self.started = self.closed = False
+
+        def start(self):
+            self.started = True
+
+        def stop(self):
+            pass
+
+        def close(self):
+            self.closed = True
+
+    class FakeSd:
+        InputStream = FakeStream
+
+    monkeypatch.setattr(stt, "sd", FakeSd)
+    events = []
+    ui_bus.subscribe(events.append)
+    ui_bus._mic_on = False
+    try:
+        rec = stt.Recorder()
+        rec.start()
+        assert made and made[0].started, "the fake stream did not intercept"
+        assert rec.session == 1
+        assert ui_bus.replay()[1] == {"type": "mic_state", "on": True}
+        rec.stop()
+        rec.start()
+        assert rec.session == 2
+        rec.stop()
+    finally:
+        ui_bus.unsubscribe(events.append)
+        ui_bus._mic_on = False
+    assert [e for e in events if e["type"] == "mic_state"] == [
+        {"type": "mic_state", "on": True}, {"type": "mic_state", "on": False},
+        {"type": "mic_state", "on": True}, {"type": "mic_state", "on": False}]
+    assert all(e["type"] != "mic_state" for e in ui_bus.replay())
+
+
+def test_mic_state_is_a_protocol_message():
+    from assistant.io.overlay.ipc import encode, parse_event
+    assert parse_event(encode({"type": "mic_state", "on": True})).ok
+    assert not parse_event(encode({"type": "mic_state", "on": "yes"})).ok

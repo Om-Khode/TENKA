@@ -3216,6 +3216,20 @@ async def _notch_mic(on: bool) -> None:
         {"event": "start_listening" if on else "stop_listening"}, bridge)
 
 
+def _notch_recording_session() -> "int | None":
+    """The recording in progress, by `recorder.session`; `None` if none."""
+    return recorder.session if recorder.is_recording else None
+
+
+def _notch_discard_recording(session: int) -> None:
+    """Stop recording `session` without transcribing it -- no pipeline, no
+    turn. Another recording running by now is left alone."""
+    if recorder.is_recording and recorder.session == session:
+        recorder.stop()
+        status.set(StatusPhase.IDLE)
+        logger.info("[MIC] notch recording discarded")
+
+
 def _get_personality_switch_ts() -> str | None:
     """Return the timestamp of the last personality switch, or None."""
     try:
@@ -3912,8 +3926,12 @@ async def async_main():
     abort.on_abort(lambda _reason: status.set(StatusPhase.STOPPED))
     esc_monitor.start()
     # Before `start`, so the child's first `ready` already has a handler.
-    overlay_manager.set_handler(NotchControl(
-        _input_queue, _overlay_loop, _notch_mic, quick_settings).handle)
+    _notch_control = NotchControl(
+        _input_queue, _overlay_loop, _notch_mic, quick_settings,
+        recording_session=_notch_recording_session,
+        discard_recording=_notch_discard_recording)
+    overlay_manager.set_handler(_notch_control.handle)
+    overlay_manager.set_on_gone(_notch_control.child_gone)
     overlay_manager.start()
     status.set(StatusPhase.IDLE)
 

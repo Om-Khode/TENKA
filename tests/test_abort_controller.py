@@ -98,3 +98,12 @@ def test_register_and_unregister_task():
 
 def test_user_aborted_is_exception():
     assert issubclass(UserAborted, Exception)
+
+
+def test_interrupt_fires_subscribers_without_latching():
+    c = AbortController()
+    heard = []
+    c.on_abort(heard.append)
+    c.interrupt("notch")
+    assert heard == ["notch"]
+    assert c.is_aborted() is False and c.reason is None
