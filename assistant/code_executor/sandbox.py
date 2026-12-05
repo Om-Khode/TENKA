@@ -277,11 +277,10 @@ def _regex_imported_names(code: str) -> list[str]:
 _BANNED_CALL_ATTR_RE = re.compile(
     r'\b(?:' + '|'.join(sorted(_BANNED_CALL_ATTRS)) + r')\s*\(')
 
-# Any mention at all, not only a line-leading import clause: the fallback has no
-# tree, so `x = 1; import ...` on one line is invisible to `_IMPORT_CLAUSE_RE`.
+# The fallback matches any whole-word mention of a host-only name.
 _HOST_ONLY_NAME_RE = re.compile(
     r'\b(?:' + '|'.join(sorted(map(re.escape, _HOST_ONLY_PACKAGES))) + r')\b',
-    re.IGNORECASE)
+    re.IGNORECASE) if _HOST_ONLY_PACKAGES else None
 
 
 def _regex_scan_fallback(code: str, tier: int) -> str | None:
@@ -290,7 +289,7 @@ def _regex_scan_fallback(code: str, tier: int) -> str | None:
         violation = _import_violation(name, tier)
         if violation:
             return violation
-    host_only = _HOST_ONLY_NAME_RE.search(code)
+    host_only = _HOST_ONLY_NAME_RE.search(code) if _HOST_ONLY_NAME_RE else None
     if host_only:
         return (f"BLOCKED: import of '{host_only.group(0)}' not allowed — "
                 f"host-only package")
