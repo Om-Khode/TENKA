@@ -330,6 +330,22 @@ def test_a_recovery_file_open_in_an_editor_reaches_the_model_without_the_key(rig
     assert secret_file.RECOVERY_FILE_HEADER in sent
 
 
+@pytest.mark.parametrize("per_line", [6, 3])
+def test_a_phrase_wrapped_over_several_lines_is_masked(rig, per_line):
+    from assistant.automation import focus_reader
+    from assistant.io.backup import phrase_shape  # noqa: F401 -- registers
+    words = ("legal winner thank year wave sausage worth useful legal winner "
+             "thank yellow").split()
+    wrapped = "\r\n".join(" ".join(words[i:i + per_line])
+                          for i in range(0, len(words), per_line))
+    status, excerpt = focus_reader.read_element(
+        _TextElement(wrapped), limit=600, uia=focus_reader._Constants)
+    assert status == "ok" and excerpt.count("\n") == 12 // per_line - 1
+    rig.watcher._reader = lambda **kw: FocusText("ok", "someapp", excerpt, "someapp")
+    trigger(rig)
+    assert all("winner" not in a[0] for a in rig.asks), "the phrase reached the model"
+
+
 def test_excerpt_is_redacted_before_the_model(rig, monkeypatch):
     monkeypatch.setattr(aw, "redact_secrets_strict", lambda t: "clean replacement text here")
     trigger(rig)
