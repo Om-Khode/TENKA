@@ -45,6 +45,7 @@ MANIFESTS_DIR = SANDBOX_DIR / "manifests"
 from .core.runtime_config import setting as _runtime_setting
 from .core.runtime_config import QuickSpec as _QuickSpec
 from .core.runtime_config import REGISTRY as RUNTIME_SETTINGS_REGISTRY
+from .core.offer import OFFER_STATE_TIMEOUT_SECS as _OFFER_STATE_TIMEOUT_SECS
 
 
 # ─── Debug ───────────────────────────────────────────────────────────────────
@@ -594,8 +595,6 @@ PROACTIVE_MODE = os.getenv("PROACTIVE_MODE", "always")
  
 # How often (in minutes) the background analyzer re-runs
 PROACTIVE_INTERVAL_MINUTES = int(os.getenv("PROACTIVE_INTERVAL_MINUTES", "30"))
- 
-# How many minutes of silence before an idle nudge is sent
 
 # ─── Messaging Notifications ──────────────────────────────────────────────────
 
@@ -707,7 +706,8 @@ FACE_RECOGNITION_TOLERANCE = _runtime_setting(
 # ─── Proactive Nudges ────
 PROACTIVE_ENABLED = _runtime_setting(
     "proactive_enabled", PROACTIVE_ENABLED, cast=bool,
-    description="Master switch for unprompted nudges.",
+    description="Master switch for unprompted nudges. Offers also need activity "
+                "awareness (ACTIVITY_ENABLED, off by default): without it none is made.",
     needs_restart=True,  # gates analyzer thread start
     quick=_QuickSpec("Proactive nudges",
                      "Unprompted suggestions. Recent conversations and saved facts "
@@ -739,11 +739,15 @@ def _daily_offers_cast(value) -> int:
 
 PROACTIVE_DAILY_OFFERS = _runtime_setting(
     "proactive_daily_offers", 3, cast=_daily_offers_cast,
-    description="Most unsolicited offers TENKA may make in a day (0-20). 0 = never offer.",
+    description="Most unsolicited offers TENKA may make in a day (0-20). 0 = never offer. "
+                "Needs activity awareness and proactive nudges both on.",
 )
+# The cap is the offer question's own timeout, applied where the offer is
+# composed (`proactive._analyze_with_llm`); named here, not copied.
 PROACTIVE_OFFER_TTL_SECS = _runtime_setting(
     "proactive_offer_ttl_secs", 120, cast=int,
-    description="Seconds an offer stays open for a yes before it lapses.",
+    description="Seconds an offer stays open for a yes before it lapses "
+                f"(capped at {int(_OFFER_STATE_TIMEOUT_SECS)}, how long the question stays open).",
 )
 PROACTIVE_VOICE_WINDOW_SECS = _runtime_setting(
     "proactive_voice_window_secs", 300, cast=int,
