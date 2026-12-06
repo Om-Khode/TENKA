@@ -219,6 +219,13 @@ class TestStartupText(unittest.TestCase):
         self.assertNotIn("wake word", text)
         self.assertIn("Ready! Press F8 to talk.", text)
 
+    def test_the_lines_read_as_sentences(self):
+        self.assertEqual(
+            _ready_lines()(wake_word=True, talk_key="v", avatar=True),
+            ["Ready! Say the wake word, or press V to talk.",
+             "You can also type a message here and press Enter.",
+             "The Unity avatar can connect now (optional)."])
+
     def test_the_avatar_is_mentioned_only_when_on(self):
         lines = _ready_lines()(wake_word=False, talk_key="v", avatar=True)
         self.assertTrue(any("Unity avatar" in line for line in lines))

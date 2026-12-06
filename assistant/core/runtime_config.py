@@ -13,6 +13,11 @@ _logger = logging.getLogger("runtime_config")
 
 REGISTRY: dict[str, dict] = {}
 
+# Each setting's value as last handed to the running process: at registration,
+# and by `config.reload_runtime_settings` for the keys it applied. A stored
+# value that differs is waiting -- for a restart, or a reload at this computer.
+_APPLIED: dict[str, Any] = {}
+
 
 @dataclass(frozen=True)
 class QuickSpec:
@@ -71,6 +76,15 @@ def setting(
     sensor or a cloud send, takes over a browser, changes who is obeyed, or
     weakens a safety check.
     """
+    value = _register(key, default, cast, description, needs_restart,
+                      local_only, quick, remote_live)
+    # Registration is the import-time assignment to the module global.
+    _APPLIED[key] = value
+    return value
+
+
+def _register(key, default, cast, description, needs_restart, local_only,
+              quick, remote_live) -> Any:
     REGISTRY[key] = {
         "default": default,
         "cast": cast,
@@ -80,8 +94,18 @@ def setting(
         "quick": quick,
         "remote_live": remote_live,
     }
-
     return resolve(key)
+
+
+def mark_applied(values: dict[str, Any]) -> None:
+    """Record values the running process now uses (`config` calls this)."""
+    _APPLIED.update(values)
+
+
+def applied(key: str) -> Any:
+    """The value of `key` the running process uses: the stored one is only a
+    request until a reload applies it. A key never applied reads as stored."""
+    return _APPLIED[key] if key in _APPLIED else resolve(key)
 
 
 def resolve(key: str) -> Any:
@@ -145,14 +169,12 @@ def reload_all() -> dict[str, Any]:
     must name its keys, or it also applies what a remote save left waiting.
     """
     results = {}
-    for key, meta in REGISTRY.items():
-        results[key] = setting(
-            key, meta["default"], cast=meta["cast"],
-            description=meta["description"],
-            needs_restart=meta.get("needs_restart", False),
-            local_only=meta.get("local_only", False),
-            quick=meta.get("quick"),
-            remote_live=meta.get("remote_live", False),
+    for key, meta in list(REGISTRY.items()):
+        # Re-registered, not marked applied: the caller applies what it keeps.
+        results[key] = _register(
+            key, meta["default"], meta["cast"], meta["description"],
+            meta.get("needs_restart", False), meta.get("local_only", False),
+            meta.get("quick"), meta.get("remote_live", False),
         )
     return results
 

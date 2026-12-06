@@ -34,6 +34,12 @@ def armed_for(principal: "str | None") -> bool:
     return any(s.active and s.owned_by(principal) for s in list(_states))
 
 
+def any_armed() -> bool:
+    """True while any question whose answer is a secret is open, for anyone.
+    A detector may read near-misses as the secret then, and only then."""
+    return any(s.active for s in list(_states))
+
+
 def looks_secret(text: str) -> bool:
     """True if any detector recognises `text`, regardless of who sent it."""
     return any(detector(text) for detector in list(_detectors))
@@ -44,6 +50,16 @@ def masked(text: str) -> str:
     did not come from a person at all -- what TENKA read off the clipboard --
     where no question was asked and only its shape can tell."""
     return PLACEHOLDER if text and looks_secret(text) else text
+
+
+def masked_lines(text: str) -> str:
+    """`text` with each line a detector recognises replaced by the
+    placeholder. For text read off the screen, where a secret is often one
+    line among others (a saved key file: a title, the key, a warning)."""
+    if not text:
+        return text
+    return "\n".join(masked(line.strip()) if line.strip() else line
+                     for line in text.split("\n"))
 
 
 def is_sensitive(text: str, principal: "str | None") -> bool:

@@ -35,6 +35,7 @@ EXAMPLES = {
                "title": "Save this", "body": "words", "forbidden_dirs": ["/x"]},
     "ask_secret": {"type": "ask_secret", "card_id": "c2", "title": "Phrase"},
     "close_card": {"type": "close_card", "card_id": "c1", "reason": "closed"},
+    "card_refused": {"type": "card_refused", "card_id": "c1"},
     "confirm": {"type": "confirm", "card_id": "pending:x", "prompt": "Sure?",
                 "answers": ["yes", "no"]},
     "notice": {"type": "notice", "kind": "reminder", "title": "Reminder",

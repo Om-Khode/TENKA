@@ -15,6 +15,11 @@ the *armed* mechanism use `SHORT`, which the content check cannot recognise,
 and the tests of the content check arm nothing. Otherwise each would pass on
 the other's work.
 
+The content check has two rules. With no question for a secret open, only an
+exact phrase counts: 12 or 24 words, all on the wordlist -- so a shopping
+list passes through. While one is open, for anyone, a phrase with typos or
+around other words counts too.
+
 Run with:  py -3.11 -m pytest tests/test_phrase_not_logged.py -v
 """
 import asyncio
@@ -54,6 +59,11 @@ TWO_MISTYPED = MISTYPED.replace("sausage", "sausge")
 SHORT = "legal winner thank year"
 # Short enough that a truncated or re-wrapped copy of the phrase still matches.
 FRAGMENT = "winner thank"
+# Ordinary text dense with wordlist words: what the loose rule used to swallow.
+SHOPPING = ("add milk eggs bread butter cheese apple banana orange lemon sugar "
+            "salt pepper to my shopping list")
+POEM = ("spring rain fall gentle over garden young bird sing about summer love "
+        "under silver moon")  # 15 words, every one on the wordlist
 
 CONFIRM = "pending_backup_confirm_phrase"
 STATES = ["pending_backup_unlock_phrase", "pending_backup_restore_phrase"]
@@ -287,7 +297,9 @@ def _assert_never_recorded(db, caplog, edges):
     assert FRAGMENT not in "\n".join(edges.model + edges.topics)
 
 
-@pytest.mark.parametrize("text", [PHRASE, MISTYPED, TWO_MISTYPED])
+@pytest.mark.parametrize("text", [
+    PHRASE, PHRASE.title().replace(" ", ", ") + ".", " ".join([PHRASE] * 2),
+], ids=["valid", "punctuated", "24-words"])
 @pytest.mark.parametrize("source", ["chat", "stt", "studio"])
 def test_a_phrase_with_nothing_armed_is_answered_and_never_recorded(
         edges, db, caplog, source, text):
@@ -319,18 +331,31 @@ def test_someone_elses_prompt_neither_takes_nor_exposes_the_phrase(
 
 
 @pytest.mark.parametrize("text", [
-    PHRASE, MISTYPED, TWO_MISTYPED,
+    PHRASE,
     PHRASE.title().replace(" ", ", ") + ".",
     "\n".join(f"{i}. {w}" for i, w in enumerate(PHRASE.split(), 1)),
-    f"my recovery phrase is {PHRASE} please keep it",
-    " ".join(PHRASE.split()[:11]),
-], ids=["valid", "one-typo", "two-typos", "punctuated", "numbered",
-        "embedded", "one-short"])
+    " ".join([PHRASE] * 2),
+], ids=["valid", "punctuated", "numbered", "24-words"])
 def test_the_content_check_catches(text):
     assert sensitive_input.looks_secret(text)
 
 
-def test_the_content_check_catches_generated_phrases_with_two_typos():
+NEAR_MISSES = [MISTYPED, TWO_MISTYPED,
+               f"my recovery phrase is {PHRASE} please keep it",
+               " ".join(PHRASE.split()[:11])]
+NEAR_IDS = ["one-typo", "two-typos", "embedded", "one-short"]
+
+
+@pytest.mark.parametrize("text", NEAR_MISSES, ids=NEAR_IDS)
+def test_while_a_phrase_is_asked_for_near_misses_are_caught(text):
+    """Anyone's question: this is the content check, not the owner's mask."""
+    assert not sensitive_input.looks_secret(text), "control: unarmed, ordinary"
+    _act.pending_backup_unlock_phrase.set({}, principal="device:abc")
+    assert sensitive_input.looks_secret(text)
+
+
+def test_while_a_phrase_is_asked_for_generated_phrases_with_two_typos_are_caught():
+    _act.pending_backup_restore_phrase.set({}, principal="device:abc")
     for i in range(300):
         words = Mnemonic("english").to_mnemonic(
             hashlib.sha256(str(i).encode()).digest()[:16]).split()
@@ -351,10 +376,20 @@ def test_the_content_check_catches_generated_phrases_with_two_typos():
     "play some music while I cook dinner and tell me when twenty minutes "
     "have passed so the rice does not burn again like it did yesterday",
     "search the web for the best way to learn a new language quickly",
-    SHORT,
+    SHORT, SHOPPING, POEM, *NEAR_MISSES,
 ], ids=lambda t: t[:20] or "empty")
 def test_the_content_check_leaves_ordinary_speech_alone(text):
     assert not sensitive_input.looks_secret(text)
+
+
+@pytest.mark.parametrize("text", [SHOPPING, POEM], ids=["shopping", "poem"])
+def test_an_ordinary_list_of_wordlist_words_goes_through_as_usual(
+        edges, db, caplog, text):
+    _turn(text)
+    assert edges.model, "never reached normal handling"
+    rows = db.fetchall("SELECT user_input, response FROM conversations")
+    assert [r["user_input"] for r in rows] == [text]
+    assert HINT not in (rows[0]["response"] or "")
 
 
 def test_importing_the_assistant_installs_the_content_check():

@@ -18,7 +18,8 @@ Its stderr is inherited, so the child's own logs land beside ours.
   last status, the lock state and every open card (`ui_bus.replay()`), then
   the words (`reply`, `user_said`, `notice`) published while it was not
   ready -- a small bounded buffer, never a secret -- and only then the live
-  stream. A respawned notch shows what the dead one showed.
+  stream. A respawned notch shows what the dead one showed. A repeated
+  `ready` from a child already caught up is ignored.
 - **A reader thread** turns the child's lines into calls to the handler set
   with `set_handler`; a line longer than `_MAX_LINE` is discarded unread.
   EOF on its stdout means the child is gone: it is respawned within a budget
@@ -151,6 +152,11 @@ class OverlayManager:
             callback()
         except Exception as e:
             logger.warning("[overlay_mgr] on_gone raised %s", type(e).__name__)
+
+    def is_ready(self) -> bool:
+        """A child is running and has said `ready`."""
+        with self._cond:
+            return self._proc is not None and self._ready
 
     def send(self, event: dict) -> None:
         """Queue `event` for the child. Never blocks, never raises."""
@@ -375,8 +381,8 @@ class OverlayManager:
                     logger.warning("[overlay_mgr] overlay sent a %s, which "
                                    "only goes the other way", kind)
                     continue
-                if kind == "ready":
-                    self._on_ready(gen)
+                if kind == "ready" and not self._on_ready(gen):
+                    continue
                 handler = self._handler
                 if handler is not None:
                     try:
@@ -391,13 +397,16 @@ class OverlayManager:
             # silent; both pass through `_stop_child`, which reports it gone.
             self._report_dead_locked(gen)
 
-    def _on_ready(self, gen: int) -> None:
+    def _on_ready(self, gen: int) -> bool:
+        """False for a `ready` to ignore: from a retired child, or repeated
+        by one already caught up -- a second replay would show its cards
+        and words twice."""
         # Snapshot and queue under `_cond`: a bus event that changes the
         # snapshot is delivered through `send`, which waits for `_cond`, so it
         # lands after the replay rather than before it.
         with self._cond:
-            if gen != self._gen:
-                return
+            if gen != self._gen or self._ready:
+                return False
             self._ready = True
             if not self._announced:
                 # Said only once the notch itself is drawing, so the console
@@ -421,6 +430,7 @@ class OverlayManager:
             for line in self._early:
                 self._enqueue_locked("early", False, line, replay=True)
             self._early.clear()
+            return True
 
     def _report_dead_locked(self, gen: int, *, wedged: bool = False) -> None:
         """Call with `_cond` held. Respawns once per child, off this thread

@@ -19,8 +19,10 @@ logger = logging.getLogger("quick_settings")
 class QuickSettings:
     """`appliers[key](value)` runs before the value is stored, and raising
     refuses the save. `choice_sources[key]()` supplies choices known only at
-    runtime. `value_sources` and `hint_sources` override the stored value and
-    the registered hint where the truth lives elsewhere. `also_accepts[key]`
+    runtime. A row shows the value TENKA is running with, and `waiting` when a
+    different one is stored but not applied. `value_sources` and
+    `hint_sources` override that value and the registered hint where the
+    truth lives elsewhere. `also_accepts[key]`
     is a predicate for values a choice key takes besides its listed choices
     (the notch's dragged position)."""
 
@@ -51,13 +53,22 @@ class QuickSettings:
                 continue
             value_source = self._value_sources.get(key)
             hint_source = self._hint_sources.get(key)
+            if value_source:
+                value, waiting = value_source(), False
+            else:
+                # The running value, not the stored one: a value stored but
+                # not applied (a remote save that waits) is not yet true.
+                value = runtime_config.applied(key)
+                waiting = runtime_config.resolve(key) != value
             rows.append({
                 "key": key,
                 "label": spec.label,
                 "hint": hint_source() if hint_source else spec.hint,
                 "group": spec.group,
                 "control": spec.control,
-                "value": value_source() if value_source else runtime_config.resolve(key),
+                "value": value,
+                # A different value is stored and waits to be applied.
+                "waiting": waiting,
                 "minimum": spec.minimum,
                 "maximum": spec.maximum,
                 "step": spec.step,
@@ -107,7 +118,9 @@ class QuickSettings:
             # An applier that returned has already changed what is running.
             return _refused(_CHANGED_NOT_STORED if applier else "could not save")
         try:
-            config.reload_runtime_settings()
+            # This key only: another key's stored value may be waiting on
+            # purpose (a remote save that does not apply at once).
+            config.reload_runtime_settings(only={key})
         except Exception as exc:
             _log_failure("reloading", key, exc)
             return {"saved": True, "reason": "stored, but not applied until restart",

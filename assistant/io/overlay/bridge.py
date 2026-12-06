@@ -21,7 +21,8 @@ Rules this class holds, rather than the QML that calls it:
 - **Done means kept.** For the recovery key (`_KEEP_FIRST`), Done unlocks
   only after a save or a copy succeeded; a failed or cancelled save changes
   nothing. Other cards can always be closed. A Done that nothing answers
-  can be pressed again after `DONE_RETRY_MS`. Saving refuses the card's
+  can be pressed again after `DONE_RETRY_MS`, or at once when TENKA says it
+  could not take it (`card_refused`). Saving refuses the card's
   `forbidden_dirs` (TENKA's own folders) by name and by file identity, and
   anything but a regular file. A copy is marked to stay out of clipboard
   history and cloud clipboard, and is cleared from the clipboard when the
@@ -76,6 +77,9 @@ DONE_RETRY_MS = 10000      # a Done nobody answered can be pressed again
 SAVE_WAIT_MS = 4000        # a changed control waits this long for an answer
 PEEK_HOLD_MS = 800         # an auto-hidden pill stays this long after the pointer leaves
 RESTART_NOTE = "Applies after TENKA restarts."
+WAITING_NOTE = ("A change saved elsewhere is waiting. It applies after TENKA "
+                "restarts; this shows what is in use now.")
+REFUSED_NOTE = "TENKA is busy and did not take that. Try again in a moment."
 NO_ANSWER_NOTE = "No answer from TENKA yet. Showing the last value it reported."
 
 # Status phase -> (what the notch shows, its label). Unknown phases are work.
@@ -697,6 +701,13 @@ class NotchBridge(QObject):
         if not self._private and self._tab == "private":
             self._tab = "chat"
 
+    def _on_card_refused(self, e: dict) -> None:
+        """TENKA could not take this card's answer: it may be sent again."""
+        card = self._private.get(str(e.get("card_id", "")))
+        if card is not None:
+            card["sent"] = False
+            card["message"] = REFUSED_NOTE
+
     def _on_lock(self, e: dict) -> None:
         self._locked = bool(e.get("locked"))
         if self._locked:
@@ -778,11 +789,15 @@ class NotchBridge(QObject):
     def settingNote(self, key: str) -> dict:  # noqa: N802 (QML name)
         """The line under `key`'s row: {text, kind}; kind is "error" for a
         change that was not saved, "waiting" for one with no answer yet,
-        "restart" for one that waits for a restart."""
+        "restart" for one that waits for a restart -- including a value
+        stored elsewhere that the row's `waiting` says is not applied."""
+        row = self._row(key)
         if key in self._notes:
             text, kind = self._notes[key]
+        elif row.get("waiting") is True:
+            text, kind = WAITING_NOTE, "restart"
         else:
-            text = restart_note(self._row(key))
+            text = restart_note(row)
             kind = "restart" if text else ""
         return {"text": text, "kind": kind}
 

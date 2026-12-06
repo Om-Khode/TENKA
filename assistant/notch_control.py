@@ -22,7 +22,9 @@ blocks that thread: an abort request or a hand-off to the asyncio loop.
   key's Done says "saved it", as the keyboard would) or, with none, closes
   the card. `secret_input` on an open `ask_secret` card sends the typed or
   loaded secret as local chat, where the question's `sensitive_input` masks
-  it. A card that closed, expired or was replaced takes nothing.
+  it. A card that closed, expired or was replaced takes nothing. An answer
+  the full input queue cannot take is answered `card_refused`, so the card
+  can say to try again.
 - **While TENKA acts on the desktop, only `stop` goes through.** Checked on
   the reader thread and again on the loop, for chat, mic and settings alike.
   `ready` is not input -- it asks for the settings rows -- and is answered.
@@ -44,9 +46,10 @@ blocks that thread: an abort request or a hand-off to the asyncio loop.
   writes `local_only` keys and checks no authority itself; this is the only
   caller that may hand it what the notch sends. After a save, and on `ready`,
   the notch is sent the rows and its own `prefs`; so it is on
-  `want_settings` (the tab opened) and, from `watch()`, whenever either
-  changed some other way (`/set`, Studio, voice). A `save_result` echoes
-  the `seq` its `set` carried, so the notch can tell answers apart.
+  `want_settings` (the tab opened) and, from `watch()` while a notch is
+  ready, whenever either changed some other way (`/set`, Studio, voice). A
+  `save_result` echoes the `seq` its `set` carried, so the notch can tell
+  answers apart.
 - **All settings opens Studio, or says how.** `open_settings` opens, in the
   default browser (`open_url`, off the loop), the loopback address the
   Studio daemon really bound -- only while its task is serving and it has
@@ -258,6 +261,11 @@ def _default_send(event: dict) -> None:
     overlay_manager.send(event)
 
 
+def _default_child_ready() -> bool:
+    from .overlay_manager import overlay_manager
+    return overlay_manager.is_ready()
+
+
 class NotchControl:
     """`recording_session()` names the recording in progress (`None` if
     none); `discard_recording(session)` stops that one recording without
@@ -272,12 +280,15 @@ class NotchControl:
                  studio_status: "Callable[[], StudioStatus | None] | None" = None,
                  open_url: "Callable[[str], bool] | None" = None,
                  run_blocking: "Callable[[Callable[[], None]], None] | None" = None,
+                 child_ready: "Callable[[], bool] | None" = None,
                  ) -> None:
         self._queue = input_queue
         self._loop = loop
         self._on_mic = on_mic
         self._settings = settings
         self._send = send or _default_send
+        # Whether a notch is up to be sent anything; `watch` waits for one.
+        self._child_ready = child_ready or _default_child_ready
         self._recording_session = recording_session or (lambda: None)
         self._discard_recording = discard_recording or (lambda session: None)
         # The Studio daemon serving now, or None. Unknown is "no": the steps
@@ -428,7 +439,8 @@ class NotchControl:
             logger.info("[notch] done on a card that is not open dropped")
             return
         if card["done_text"]:
-            self._put_chat(card["done_text"])
+            if not self._put_chat(card["done_text"]):
+                self._refuse_card(card_id)
         else:
             ui_bus.close_card(card_id, "done")
 
@@ -443,7 +455,13 @@ class NotchControl:
         if card is None or card["type"] != "ask_secret":
             logger.info("[notch] secret_input for a card that is not open dropped")
             return
-        self._put_chat(text)
+        if not self._put_chat(text):
+            self._refuse_card(card_id)
+
+    def _refuse_card(self, card_id: str) -> None:
+        """The card's answer was not taken (the input queue is full): say so,
+        so the card can be used again rather than wait for nothing."""
+        self._send({"type": "card_refused", "card_id": card_id})
 
     # ─── Stop ────────────────────────────────────────────────────────────────
 
@@ -488,13 +506,15 @@ class NotchControl:
                 return
         self._put_chat(text)
 
-    def _put_chat(self, text: str) -> None:
+    def _put_chat(self, text: str) -> bool:
+        """Enqueue `text` as local chat. False if the queue is full."""
         if self._queue.qsize() >= MAX_QUEUED_TURNS:
             self._note_drop("queue", "[notch] chat dropped: input queue is "
                             "full (logged once per burst)")
-            return
+            return False
         self._note_pass("queue")
         self._queue.put((_CHAT_SOURCE, text))
+        return True
 
     # ─── Mic ─────────────────────────────────────────────────────────────────
 
@@ -632,9 +652,10 @@ class NotchControl:
     def watch(self) -> None:
         """Every `WATCH_SECS`, on the loop: send the rows and prefs again if
         they changed since last sent (a `/set`, a Studio save, voice). Call
-        once, on the loop, after the notch is started."""
+        once, on the loop, after the notch is started. Skipped while no notch
+        is ready: nothing would be delivered, and `ready` sends them anyway."""
         try:
-            if self._last_pushed is not None:
+            if self._last_pushed is not None and self._child_ready():
                 if (self._settings.rows(), current_prefs()) != self._last_pushed:
                     self._push_settings()
         except Exception as e:

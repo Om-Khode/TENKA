@@ -211,6 +211,21 @@ def test_restart_rows_say_so_and_others_do_not(notch):
     assert note.property("text") == "Saved. " + bridge_mod.RESTART_NOTE
 
 
+def test_a_row_whose_stored_value_waits_says_so_and_shows_the_running_one(notch):
+    """`waiting` is data: a value stored elsewhere but not applied. The
+    control shows the running value; the note says another one is waiting."""
+    b, win, host, warnings = notch
+    b.apply({"type": "settings",
+             "rows": _with(ROWS, "zz_made_up", waiting=True)})
+    pump()
+    note = _within(_row_item(win, "zz_made_up"), "settingNote")
+    assert note.isVisible() and note.property("text") == bridge_mod.WAITING_NOTE
+    assert _within(_row_item(win, "zz_made_up"), "settingToggle").property("on") is False
+    b.apply({"type": "settings", "rows": ROWS})      # applied since
+    pump()
+    assert not _within(_row_item(win, "zz_made_up"), "settingNote").isVisible()
+
+
 def test_text_in_the_tab_is_plain(notch):
     b, win, host, warnings = notch
     b.apply({"type": "settings", "rows": _with(ROWS, "zz_made_up", label=MARKUP, hint=MARKUP)})
@@ -604,7 +619,8 @@ def test_changes_made_elsewhere_reach_the_notch(monkeypatch):
         def rows(self):
             return rows[0]
 
-    control = NotchControl(queue.Queue(), loop, None, Rows(), send=sent.append)
+    control = NotchControl(queue.Queue(), loop, None, Rows(), send=sent.append,
+                           child_ready=lambda: True)
     control.watch()                      # nothing sent yet: nothing to compare
     assert sent == [] and loop.later[-1][0] == notch_control.WATCH_SECS
     control.handle({"type": "ready"})
@@ -620,6 +636,29 @@ def test_changes_made_elsewhere_reach_the_notch(monkeypatch):
     loop.later.pop()[1]()
     assert [m["type"] for m in sent] == ["settings", "prefs"]
     assert sent[1]["autohide"] is config.NOTCH_AUTOHIDE
+
+
+def test_the_watch_skips_while_no_notch_is_ready():
+    sent, loop, ready = [], FakeLoop(), [True]
+    rows = [[{"key": "zz", "value": False}]]
+
+    class Rows:
+        def rows(self):
+            return rows[0]
+
+    control = NotchControl(queue.Queue(), loop, None, Rows(), send=sent.append,
+                           child_ready=lambda: ready[0])
+    control.handle({"type": "ready"})
+    loop.run()
+    sent.clear()
+    ready[0] = False                     # the child died; none is up yet
+    rows[0] = [{"key": "zz", "value": True}]
+    control.watch()
+    assert sent == []
+    assert loop.later[-1][0] == notch_control.WATCH_SECS, "still watching"
+    ready[0] = True
+    loop.later.pop()[1]()
+    assert sent[0] == {"type": "settings", "rows": rows[0]}
 
 
 def test_a_set_carries_a_seq_that_its_answer_echoes():

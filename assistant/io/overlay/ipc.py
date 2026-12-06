@@ -7,8 +7,9 @@ Versions 1 and 2 -- the one-way status pill -- are rejected: a child or a
 parent from before the pipe was two-way cannot be half-understood.
 
 To the overlay (`TO_OVERLAY`): `status`, `user_said`, `reply`, `lock`,
-`secret`, `ask_secret`, `close_card`, `confirm`, `notice`, `settings`,
-`save_result`, `prefs`, `mic_state`, `open_settings_result`, `cmd`. The names and fields of the
+`secret`, `ask_secret`, `close_card`, `card_refused`, `confirm`, `notice`,
+`settings`, `save_result`, `prefs`, `mic_state`, `open_settings_result`,
+`cmd`. The names and fields of the
 conversation, card and mic events are `io/ui_bus.py`'s; this table only
 checks them.
 
@@ -57,6 +58,7 @@ TO_OVERLAY: dict[str, dict[str, object]] = {
                "forbidden_dirs": list},
     "ask_secret": {"card_id": str, "title": str},
     "close_card": {"card_id": str, "reason": str},
+    "card_refused": {"card_id": str},
     "confirm": {"card_id": str, "prompt": str, "answers": list},
     "notice": {"kind": str, "title": str, "body": str},
     "settings": {"rows": list},
