@@ -194,7 +194,6 @@ Unprompted reflection / suggestion. Off by default for new users; turn on once y
 | `PROACTIVE_ENABLED` | env + runtime | `true` | Master switch. **Restart required**. |
 | `PROACTIVE_MODE` | env + runtime | `always` | `always` fires immediately when ready; `idle_only` waits until TENKA is not processing a request. |
 | `PROACTIVE_INTERVAL_MINUTES` | env + runtime | `30` | How often the background analyzer re-runs. **Restart required**. |
-| `PROACTIVE_IDLE_THRESHOLD_MINUTES` | env + runtime | `10` | Silence required before an idle nudge fires (when `PROACTIVE_MODE=idle_only`). |
 
 ---
 

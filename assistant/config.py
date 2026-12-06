@@ -596,7 +596,6 @@ PROACTIVE_MODE = os.getenv("PROACTIVE_MODE", "always")
 PROACTIVE_INTERVAL_MINUTES = int(os.getenv("PROACTIVE_INTERVAL_MINUTES", "30"))
  
 # How many minutes of silence before an idle nudge is sent
-PROACTIVE_IDLE_THRESHOLD_MINUTES = int(os.getenv("PROACTIVE_IDLE_THRESHOLD_MINUTES", "10"))
 
 # ─── Messaging Notifications ──────────────────────────────────────────────────
 
@@ -721,16 +720,34 @@ PROACTIVE_ENABLED = _runtime_setting(
 )
 PROACTIVE_MODE = _runtime_setting(
     "proactive_mode", PROACTIVE_MODE, cast=str,
-    description="'always' fires immediately when ready; 'idle_only' waits until assistant is idle.",
+    description="Applies to requested announcements (reminders, alerts) only: 'always' fires "
+                "immediately; 'idle_only' waits until idle. Unsolicited offers are always gated.",
 )
 PROACTIVE_INTERVAL_MINUTES = _runtime_setting(
     "proactive_interval_minutes", PROACTIVE_INTERVAL_MINUTES, cast=int,
     description="How often the nudge analyzer re-checks (minutes).",
     needs_restart=True,  # captured in the analyzer thread's sleep loop
 )
-PROACTIVE_IDLE_THRESHOLD_MINUTES = _runtime_setting(
-    "proactive_idle_threshold_minutes", PROACTIVE_IDLE_THRESHOLD_MINUTES, cast=int,
-    description="Minutes of silence before an idle nudge fires.",
+
+
+def _daily_offers_cast(value) -> int:
+    """Integer clamped to 0..20; anything that is not a number raises, so
+    `resolve` falls back to the default. Clamps on read, so a value stored in
+    the runtime DB or typed by the user is tolerated."""
+    return max(0, min(20, int(value)))
+
+
+PROACTIVE_DAILY_OFFERS = _runtime_setting(
+    "proactive_daily_offers", 3, cast=_daily_offers_cast,
+    description="Most unsolicited offers TENKA may make in a day (0-20). 0 = never offer.",
+)
+PROACTIVE_OFFER_TTL_SECS = _runtime_setting(
+    "proactive_offer_ttl_secs", 120, cast=int,
+    description="Seconds an offer stays open for a yes before it lapses.",
+)
+PROACTIVE_VOICE_WINDOW_SECS = _runtime_setting(
+    "proactive_voice_window_secs", 300, cast=int,
+    description="Seconds after your last voice command during which an offer may be spoken aloud.",
 )
 
 # ─── Activity awareness ────
@@ -1031,7 +1048,7 @@ def reload_runtime_settings(only: "set[str] | None" = None) -> None:
     global SPEAKER_VERIFY_ENABLED, SPEAKER_VERIFY_THRESHOLD
     global CAMERA_ENABLED, FACE_RECOGNITION_TOLERANCE
     global PROACTIVE_ENABLED, PROACTIVE_MODE, PROACTIVE_INTERVAL_MINUTES
-    global PROACTIVE_IDLE_THRESHOLD_MINUTES
+    global PROACTIVE_DAILY_OFFERS, PROACTIVE_OFFER_TTL_SECS, PROACTIVE_VOICE_WINDOW_SECS
     global MESSAGING_NOTIFY_DEBOUNCE, MESSAGING_SUPPRESS_WINDOW, INCOMING_READ_THRESHOLD
     global UNITY_ENABLED, PUSH_TO_TALK_KEY
     global VERIFY_ENABLED, VERIFY_BROWSER_STEPS, VERIFY_APP_STEPS
@@ -1064,7 +1081,9 @@ def reload_runtime_settings(only: "set[str] | None" = None) -> None:
     PROACTIVE_ENABLED = new_values.get("proactive_enabled", PROACTIVE_ENABLED)
     PROACTIVE_MODE = new_values.get("proactive_mode", PROACTIVE_MODE)
     PROACTIVE_INTERVAL_MINUTES = new_values.get("proactive_interval_minutes", PROACTIVE_INTERVAL_MINUTES)
-    PROACTIVE_IDLE_THRESHOLD_MINUTES = new_values.get("proactive_idle_threshold_minutes", PROACTIVE_IDLE_THRESHOLD_MINUTES)
+    PROACTIVE_DAILY_OFFERS = new_values.get("proactive_daily_offers", PROACTIVE_DAILY_OFFERS)
+    PROACTIVE_OFFER_TTL_SECS = new_values.get("proactive_offer_ttl_secs", PROACTIVE_OFFER_TTL_SECS)
+    PROACTIVE_VOICE_WINDOW_SECS = new_values.get("proactive_voice_window_secs", PROACTIVE_VOICE_WINDOW_SECS)
     global ACTIVITY_ENABLED, ACTIVITY_DEFAULT_POLICY, ACTIVITY_APP_POLICIES, ACTIVITY_CLOUD_PROVIDER
     global ACTIVITY_CLOUD_MODEL, ACTIVITY_LOCAL_MODEL, ACTIVITY_MIN_CHARS, ACTIVITY_PAUSE_SECS
     global ACTIVITY_MIN_GAP_SECS, ACTIVITY_EXPIRY_SECS, ACTIVITY_EXCERPT_CHARS, ACTIVITY_MIN_CONFIDENCE

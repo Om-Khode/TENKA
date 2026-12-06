@@ -322,7 +322,7 @@ class TestExpandedRegistry(unittest.TestCase):
             "speaker_verify_enabled", "speaker_verify_threshold",
             "camera_enabled", "face_recognition_tolerance",
             "proactive_enabled", "proactive_mode",
-            "proactive_interval_minutes", "proactive_idle_threshold_minutes",
+            "proactive_interval_minutes",
             "messaging_notify_debounce", "messaging_suppress_window",
             "incoming_read_threshold",
         }
@@ -341,7 +341,6 @@ class TestExpandedRegistry(unittest.TestCase):
         for key in ("tts_speed", "vocal_voice_enabled", "wake_word_cooldown",
                     "speaker_verify_enabled", "speaker_verify_threshold",
                     "face_recognition_tolerance", "proactive_mode",
-                    "proactive_idle_threshold_minutes",
                     "messaging_notify_debounce", "messaging_suppress_window",
                     "incoming_read_threshold", "followup_timer",
                     "wake_word_sensitivity", "listen_to_everyone",
