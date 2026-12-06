@@ -260,3 +260,40 @@ def test_a_nudge_that_spells_the_action_template_makes_no_offer():
                           now=0, ttl_secs=1) is None, text
     assert make_offer("k", "Say yes if you want help.", "open notes",
                       context_app="", now=0, ttl_secs=1) is not None
+
+
+# ─── A cut nudge is visibly cut, at a word ───────────────────────────────────
+
+def test_a_long_nudge_is_cut_at_a_word_with_an_ellipsis():
+    text = "You have been asking about backups quite a bit yesterday and this morning so " * 3
+    o = make_offer("k", text, "act", context_app="", now=0, ttl_secs=1)
+    assert len(o.text) <= offer_mod.MAX_NUDGE_CHARS
+    assert o.text.endswith("…")
+    assert not o.text[:-1].endswith(" ")
+    # the cut is on a word boundary: what precedes the ellipsis is whole words of the input
+    assert text.startswith(o.text[:-1])
+    assert text[len(o.text) - 1] == " "
+
+
+def test_a_short_nudge_is_left_alone():
+    o = make_offer("k", "Short and sweet", "act", context_app="", now=0, ttl_secs=1)
+    assert o.text == "Short and sweet"
+
+
+# ─── An unseen kind is not silenced because another kind is ──────────────────
+
+KINDS = ("deadline", "pattern", "preference")
+
+
+def test_allowed_any_over_known_kinds_ignores_kinds_never_offered():
+    _, led = _ledger()
+    led.record_outcome("pattern", False)          # pattern silenced
+    assert not led.allowed_any(3)                 # old behaviour: only pattern is known
+    assert led.allowed_any(3, kinds=KINDS)        # deadline/preference were never offered
+
+
+def test_allowed_any_is_false_when_every_known_kind_is_silenced():
+    _, led = _ledger()
+    for k in KINDS:
+        led.record_outcome(k, False)
+    assert not led.allowed_any(3, kinds=KINDS)

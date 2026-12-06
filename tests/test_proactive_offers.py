@@ -351,3 +351,34 @@ def test_explanations_never_contain_conversation_or_screen_text(rig, caplog):
         proactive._run_analysis()
     text = _info_text(caplog)
     assert "SECRETNUDGE" not in text and "SECRETACT" not in text and "a report" not in text
+
+
+# ─── Live-test findings: a silenced kind must not block the others ───────────
+
+def test_a_silenced_pattern_does_not_stop_the_analyzer_from_asking_about_the_rest(rig):
+    proactive.ledger.record_outcome("pattern", False)
+    rig.reply["value"] = json.dumps({"type": "deadline", "nudge": "n", "action": "a"})
+    proactive._run_analysis()
+    assert len(rig.calls) == 1 and not rig.queue.empty()
+
+
+def test_a_turn_already_handled_by_a_reminder_is_marked_as_handled():
+    text = proactive._format_turns_for_prompt([
+        {"timestamp": "2020-01-01T10:00:00", "intent": "set_reminder",
+         "user_input": "finish the report by tomorrow", "response": "r"},
+        {"timestamp": "2020-01-01T10:01:00", "intent": "small_talk",
+         "user_input": "hello there", "response": "r"},
+    ])
+    lines = text.splitlines()
+    assert "already handled" in lines[0]
+    assert "already handled" not in lines[1]
+
+
+def test_the_prompt_asks_for_a_short_reason_and_an_achievable_action(rig):
+    rig.reply["value"] = "null"
+    proactive._run_analysis()
+    prompt = rig.calls[0]
+    assert "80 characters" in prompt            # short reason
+    assert "not a question" in prompt           # the card already asks
+    assert "schedule" in prompt                 # recurring goes through schedules
+    assert "already handled" in prompt          # handled turns are not offered again

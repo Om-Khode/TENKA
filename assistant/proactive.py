@@ -52,8 +52,12 @@ _stop_event = threading.Event()
 # Returns (processing, speaking, recording, pending_active). main registers it.
 _signal_source: Optional[Callable[[], tuple[bool, bool, bool, bool]]] = None
 
+# The kinds the prompt names; anything else the model labels is no offer.
+_OFFER_KINDS = ("deadline", "pattern", "preference")
+# Intents whose turn already produced the thing an offer would suggest.
+_HANDLED_INTENTS = frozenset({"set_reminder", "cancel_reminder", "manage_schedule", "manage_monitor"})
+
 # How many recent turns / days of facts to analyze (keeps LLM prompt bounded)
-_OFFER_KINDS = ("deadline", "pattern", "preference")  # the kinds the prompt names
 _MAX_TURNS = 50
 _MAX_FACTS_DAYS = 30
 
@@ -183,7 +187,7 @@ def _run_analysis() -> None:
     if reasons:
         logger.info("[PROACTIVE] Pass skipped: not a quiet moment (%s)", ", ".join(reasons))
         return
-    if not ledger.allowed_any(config.PROACTIVE_DAILY_OFFERS):
+    if not ledger.allowed_any(config.PROACTIVE_DAILY_OFFERS, kinds=_OFFER_KINDS):
         logger.info("[PROACTIVE] Pass skipped: no offer budget left today, or every kind is silenced")
         return
 
@@ -300,9 +304,13 @@ Look for exactly ONE of these nudge types (in priority order):
 Rules:
 - If nothing noteworthy is found, return exactly: null
 - Only return a nudge if you are genuinely confident it's useful RIGHT NOW
-- The nudge must be 1-2 spoken sentences, friendly and natural, as if {name} is saying it
-- It must end in something the user can accept with "yes": give an "action", a request
-  phrased exactly as the user would say it to {name} (e.g. "remind me about the report at 5")
+- The nudge is only the short REASON: one statement of at most 80 characters, not a question.
+  The offer already asks "say yes and I'll: <action>", so never ask "do you want...".
+- It must come with an "action": a request phrased exactly as the user would say it to {name},
+  one thing {name} can really do now (e.g. "remind me to review the report at 5 PM").
+  A reminder is one-time. For anything that repeats, phrase the action as "schedule ...".
+- Turns marked "already handled" were already dealt with (a reminder, schedule or monitor
+  exists). Never offer help with those again.
 - Do NOT make up deadlines or patterns that aren't clearly in the history
 - Do NOT nudge about things from more than 7 days ago unless it's a recurring pattern
 
@@ -373,7 +381,8 @@ def _format_turns_for_prompt(turns: list[dict]) -> str:
         ts = t.get("timestamp", "")[:16]  # trim to minute precision
         intent = t.get("intent", "")
         user = t.get("user_input", "")
-        lines.append(f"[{ts}] ({intent}) User: {user}")
+        handled = " [already handled by this intent]" if intent in _HANDLED_INTENTS else ""
+        lines.append(f"[{ts}] ({intent}){handled} User: {user}")
     return "\n".join(lines)
 
 

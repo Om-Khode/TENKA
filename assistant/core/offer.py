@@ -11,7 +11,7 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import date
-from typing import Callable
+from typing import Callable, Iterable
 
 # ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -56,6 +56,17 @@ def _one_line(s: str, limit: int) -> str:
     return re.sub(r"\s+", " ", s or "").strip()[:limit].strip()
 
 
+def _cut_at_word(s: str, limit: int) -> str:
+    """One line of at most `limit` characters; a cut lands on a word and says so."""
+    line = re.sub(r"\s+", " ", s or "").strip()
+    if len(line) <= limit:
+        return line
+    head = line[:limit - 1]
+    if line[limit - 1] != " " and " " in head:
+        head = head[:head.rindex(" ")]
+    return head.rstrip() + "…"
+
+
 # The template's own phrase. A nudge that spells it could show a fake action
 # line ahead of the real one, so such a nudge is no offer at all.
 _TEMPLATE_PHRASE = re.compile(r"say yes and i(?:['’]ll| will)\b", re.I)
@@ -76,7 +87,7 @@ def make_offer(
     now: float,
     ttl_secs: float,
 ) -> "Offer | None":
-    text = _one_line(text, MAX_NUDGE_CHARS)
+    text = _cut_at_word(text, MAX_NUDGE_CHARS)
     action_text = _one_line(action_text, MAX_ACTION_CHARS)
     if not text or not action_text:
         return None
@@ -144,12 +155,19 @@ class OfferLedger:
             return (daily_limit > 0 and self._count < daily_limit
                     and not self._silenced(kind))
 
-    def allowed_any(self, daily_limit: int) -> bool:
+    def allowed_any(self, daily_limit: int, kinds: "Iterable[str] | None" = None) -> bool:
+        """Budget left and at least one kind may still be offered.
+
+        With `kinds` (every kind the analyzer can produce), a kind never offered
+        is open: one silenced kind must not stop the rest. Without it, only kinds
+        seen so far are known, which is the weaker answer."""
         with self._lock:
             self._sweep_unanswered()
             self._roll_day()
             if daily_limit <= 0 or self._count >= daily_limit:
                 return False
+            if kinds is not None:
+                return any(not self._silenced(k) for k in kinds)
             if not self._streak:
                 return True
             return not all(self._silenced(k) for k in self._streak)
