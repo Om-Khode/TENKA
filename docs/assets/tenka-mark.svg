@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-4 -4 128 128" width="128" height="128" role="img" aria-label="TENKA">
+  <title>TENKA</title>
+  <style>
+    .ring { stroke: #18181B; }
+    @media (prefers-color-scheme: dark) {
+      .ring { stroke: #F4F4F5; }
+    }
+  </style>
+  <defs>
+    <linearGradient id="light" x1="88.64" y1="12.27" x2="98.18" y2="21.82" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#B8F9FD"/>
+      <stop offset="1" stop-color="#8AF3FC"/>
+    </linearGradient>
+    <linearGradient id="deep" x1="98.18" y1="21.82" x2="107.73" y2="31.36" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#00D5E8"/>
+      <stop offset="1" stop-color="#00AFC4"/>
+    </linearGradient>
+  </defs>
+  <!-- An open ring: gap at the top right, round caps either side of it. -->
+  <path class="ring" d="M113.6 53.42 A54 54 0 1 1 67.52 6.53" fill="none" stroke-width="11.25" stroke-linecap="round"/>
+  <!-- The crystal in the gap: the whole shard deep, the upper-left facet light over it. -->
+  <path d="M114.36 5.64 L107.73 31.36 L82.01 37.99 L88.64 12.27 Z" fill="url(#deep)"/>
+  <path d="M114.36 5.64 L82.01 37.99 L88.64 12.27 Z" fill="url(#light)"/>
+</svg>

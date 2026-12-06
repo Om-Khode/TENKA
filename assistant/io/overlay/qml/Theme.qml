@@ -18,6 +18,10 @@ QtObject {
     readonly property color bubble: "#1C1C21"
     readonly property color divider: "#1E1E23"
     readonly property color track: "#2E2E35"
+    // The mark's crystal: the light facet beside each of its deep colours.
+    readonly property color cyanLight: "#8AF3FC"
+    readonly property color amberLight: "#F5D9A1"
+    readonly property color softLight: "#D4D4D8"
 
     // Segoe UI Variable Text, unhinted; CSS px to Qt points, fitted to the design.
     readonly property string face: Qt.fontFamilies().indexOf("Segoe UI Variable Text") >= 0

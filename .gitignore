@@ -79,7 +79,9 @@ desktop.ini
 # ─── Private / internal docs (not for public repo) ───────
 CLAUDE.md
 ARCHITECTURE.md
-docs/
+docs/*
+# ...except the README's public images.
+!docs/assets/
 
 # ─── Claude Code project-local config ────────────────────
 # Ignore everything under .claude/ EXCEPT shared project tooling:
