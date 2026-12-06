@@ -42,7 +42,7 @@ class AbortController:
             return self._reason
 
     def request_abort(self, reason: str = "user") -> None:
-        # Subscribers (e.g. stop_streaming + STOPPED pill) fire on EVERY call,
+        # Subscribers (e.g. stop_streaming + the STOPPED status) fire on EVERY call,
         # even when already aborted. The flag itself is idempotent (first reason
         # wins) so handler-loop semantics don't change — but a second ESC press
         # after a stale abort (e.g. user aborted a planner task, then said

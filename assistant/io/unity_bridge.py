@@ -1,5 +1,7 @@
 """
-unity_bridge.py — TCP socket bridge between Python and Unity.
+unity_bridge.py — TCP socket bridge between Python and the optional Unity
+avatar. Off unless `unity_enabled` is set; UNITY_PROTOCOL.md (repo root)
+documents the wire format and every command and event.
 
 Two servers run concurrently:
   1. COMMAND server (port 7777): Python sends JSON commands TO Unity.
@@ -251,19 +253,21 @@ class UnityBridge:
 
 
 class NullBridge:
-    """No-op bridge for terminal-only mode (config.UNITY_ENABLED = False).
+    """No-op bridge for running without the avatar (config.UNITY_ENABLED =
+    False, the default).
 
     Mirrors the UnityBridge async surface so every callsite in main.py / actions.py
     / tts.py works unchanged. All commands drop at DEBUG — the user-visible text
-    (transcriptions, assistant speech) is already logged by main.py and tts.py,
-    so echoing it again here would just duplicate every turn in the console.
+    (transcriptions, assistant speech) already reaches the notch through
+    `ui_bus` and the console through main.py and tts.py, so echoing it here
+    would just duplicate every turn.
     """
 
     def __init__(self):
         self.unity_connected = False
 
     async def start(self, event_callback=None):
-        logger.info("Unity disabled — running in terminal-only mode (no TCP bridge).")
+        logger.info("Unity avatar off (unity_enabled) — no TCP bridge.")
 
     async def stop(self):
         return

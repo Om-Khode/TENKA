@@ -176,12 +176,12 @@ Both kill-switches accept `false`, `0`, or `no` to disable. See `assistant/knowl
 
 ## Notch
 
-Both are read by the notch window, which is not built yet, so changing them has no visible effect today.
+The notch window reads both; its quick settings change them too. `overlay_enabled` (a preference) turns the notch off altogether.
 
 | Var | Layer | Default | Purpose |
 |---|---|---|---|
 | `NOTCH_POSITION` | env + runtime | `top_center` | Where the notch sits: `top_left`, `top_center` or `top_right`. |
-| `NOTCH_AUTOHIDE` | env + runtime | `false` | Hide the notch while there is nothing to show. |
+| `NOTCH_AUTOHIDE` | env + runtime | `false` | Shrink the notch to a thin handle at the top edge while there is nothing to show. (A full-screen window in front hides it either way, unless TENKA is acting or something is waiting for you.) |
 
 ---
 
@@ -233,7 +233,7 @@ These can only be changed with `/set <name> <value>` from inside TENKA. They liv
 | Name | Default | Purpose |
 |---|---|---|
 | `assistant_name` | `TENKA` | Display / wake / persona name. **Restart required** — wake-word model path is derived from this. |
-| `unity_enabled` | `true` | Unity avatar frontend. Off = terminal-only mode: STT/TTS/wake word work, avatar commands no-op. **Restart required**. |
+| `unity_enabled` | `false` | The optional Unity avatar and its TCP bridge ([UNITY_PROTOCOL.md](./UNITY_PROTOCOL.md)). Off = no avatar; the notch, STT/TTS and wake word all work. `UNITY_ENABLED` in `.env` also sets it; a stored value wins. **Restart required**. |
 | `personality` | `warm_honest` | Active personality base. Options: `warm_honest`, `tsundere`, `minimal`. Applied immediately, no restart. |
 | `listen_to_everyone` | `false` | Disables speaker verification. Same as the spoken phrase "listen to everyone". |
 | `push_to_talk_key` | `v` | Recording trigger. Single char or pynput key name (`home`, `f1`, etc.). **Restart required**. |

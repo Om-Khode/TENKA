@@ -42,6 +42,11 @@ Rules this class holds, rather than the QML that calls it:
 - **Auto-hide leaves a way back.** An idle, empty notch with auto-hide on
   shrinks to a thin handle at the top of the screen; pointing at it shows
   the pill (`peek`) until the pointer has been away for `PEEK_HOLD_MS`.
+- **A full-screen window in front hides it** (`hidden`), unless TENKA is
+  acting -- Stop stays in reach -- or a question, a private card or a
+  failure is waiting, the mic is open, or the person is using the notch.
+  The host reports the full-screen window (`set_covered`) and hides the
+  window.
 - **One event, shown once.** A notice and a reply carrying the same text
   within `DEDUPE_SECS` become one chat row and one card.
 - **Bounded.** The chat history keeps `MAX_MESSAGES` rows.
@@ -324,6 +329,7 @@ class NotchBridge(QObject):
         self._revision = 0
         self._studio_note = ""
         self._peek = False
+        self._covered = False           # a full-screen window is in front
         # Seam: writes `text` to the clipboard marked private; True if done.
         self.write_clipboard: "Callable[[str], bool]" = write_private_clipboard
         # Seam: empties the clipboard if it still holds `text`.
@@ -425,6 +431,24 @@ class NotchBridge(QObject):
             return "Key"
         return _PRIVATE_LABELS.get(card["kind"], "Private")
 
+    def _hidden(self) -> bool:
+        """Out of the way of a full-screen window in front -- but never
+        while TENKA acts (Stop must stay in reach), while a question, a
+        private card or a failure waits, while the mic is open (so it can be
+        seen and closed), or while the person is using it."""
+        if (not self._covered or self._locked or self._mic_on or self._focused
+                or self._held):
+            return False
+        if self._mode == "expanded":
+            return False
+        return not any(c["kind"] in _STICKY_CARDS for c in self._cards.values())
+
+    def set_covered(self, on: bool) -> None:
+        """The host's report: a full-screen window is (not) in front."""
+        if bool(on) != self._covered:
+            self._covered = bool(on)
+            self.changed.emit()
+
     def _shown(self) -> bool:
         """Auto-hide: nothing to show while idle, unless pointed at."""
         if not self._autohide or self._locked or self._mode != "pill" or self._peek:
@@ -463,6 +487,7 @@ class NotchBridge(QObject):
     position = Property("QVariant", lambda self: self._position, notify=changed)
     autohide = Property(bool, lambda self: self._autohide, notify=changed)
     shown = Property(bool, _shown, notify=changed)
+    hidden = Property(bool, _hidden, notify=changed)
     focused = Property(bool, lambda self: self._focused, notify=changed)
     held = Property(bool, lambda self: bool(self._held), notify=heldChanged)
     messages = Property(QObject, lambda self: self._messages, constant=True)

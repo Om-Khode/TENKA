@@ -20,7 +20,7 @@ After install, jump to **[First launch](#first-launch)** and the **[Troubleshoot
 | **Disk** | ~3 GB free (Whisper model + Playwright Chromium + embedding model + Kokoro voices). |
 | **RAM** | 4 GB at rest, ~6 GB peak during STT inference. |
 | **GPU** | Optional. NVIDIA accelerates Kokoro TTS but isn't required. |
-| **Microphone** | Required for voice. Terminal-only mode works without one. |
+| **Microphone** | Required for voice. Typing in the notch or the console works without one. |
 | **Internet** | Required at install (model downloads + LLM API keys) and at runtime (cloud LLM providers). |
 
 ---
@@ -157,10 +157,11 @@ What to expect on the first run:
    - sentence-transformers all-MiniLM-L6-v2 (embeddings) — ~80 MB.
    These all happen lazily — the first launch is slow (~30–60 s extra); subsequent launches are fast.
 3. **Persistent data location.** Everything writes under `~/TENKA/`. Subdirs created automatically: `memory/`, `manifests/`, `Notes/`, `Sessions/`, `browser-cache/`.
-4. **The ready prompt.** Once you see `Ready! Waiting for Unity to connect, say the wake word, or press V to talk...`, TENKA is live.
+4. **The ready prompt.** Once you see a line starting `Ready!` that lists the ways in (the wake word if it is on, the push-to-talk key), TENKA is live. The notch appears at the top of the screen, and the console says `The notch is ready` once it is drawing. If it cannot start, the console says why and TENKA carries on without it.
 
 ### Trying it out
 
+- **The notch** — click it to open the chat and type, or use its mic button. While TENKA acts on the desktop it accepts only **Stop**.
 - **Push-to-talk** — press **V** to start recording, press V again to stop. Or, type a message in the console and press Enter.
 - **Wake word** — by default, TENKA looks for a custom model at `assistant/models/tenka.onnx`. If you renamed the assistant via `ASSISTANT_NAME`, the filename must match too — see [Option B — custom model](#option-b--custom-model) below. If the file is absent, push-to-talk still works. See [Wake-word setup](#optional-wake-word-setup) below to enable a built-in or train your own.
 - **Abort** — hold **ESC** to abort any in-flight automation, browser action, or TTS playback. Works mid-sentence.

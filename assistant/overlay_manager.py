@@ -23,7 +23,8 @@ Its stderr is inherited, so the child's own logs land beside ours.
   with `set_handler`; a line longer than `_MAX_LINE` is discarded unread.
   EOF on its stdout means the child is gone: it is respawned within a budget
   (3 in 60s), after which the manager goes silent and TENKA keeps running
-  without it. A restart for not reading has its own budget of the same size,
+  without it. A child that exits with `EXIT_UNAVAILABLE` (the notch cannot
+  start on this machine) is not respawned at all. A restart for not reading has its own budget of the same size,
   so a slow notch cannot spend the crash budget, nor restart forever.
 - **`set_on_gone`** is told each time a child is gone (died, stopped or
   replaced), so what it started -- a recording -- can be undone.
@@ -45,7 +46,8 @@ import threading
 import time
 from typing import Callable
 
-from assistant.io.overlay.ipc import FROM_OVERLAY, droppable, encode, parse_event
+from assistant.io.overlay.ipc import (EXIT_UNAVAILABLE, FROM_OVERLAY, droppable,
+                                      encode, parse_event)
 from assistant.io.status_broadcaster import status
 from assistant.io.ui_bus import ui_bus
 
@@ -113,6 +115,7 @@ class OverlayManager:
         self._early: collections.deque[str] = collections.deque(maxlen=_EARLY_MAX)
         self._gen = 0                 # bumps per child; stale threads compare
         self._ready = False
+        self._announced = False       # the console was told the notch is up
         self._dead_gen = -1           # the child already reported dead
         self._last_status: dict | None = None
         self._dropped = 0
@@ -243,7 +246,8 @@ class OverlayManager:
                 self._respawn_attempts = attempts
             if len(attempts) > _RESPAWN_BUDGET:
                 logger.error("[overlay_mgr] %s budget exhausted (%d in %.0fs) "
-                             "— going silent",
+                             "— the notch stays off; TENKA keeps running "
+                             "without it until restarted",
                              "restart" if wedged else "respawn",
                              _RESPAWN_BUDGET, _RESPAWN_WINDOW_SECS)
                 self._silent_mode = True
@@ -395,6 +399,12 @@ class OverlayManager:
             if gen != self._gen:
                 return
             self._ready = True
+            if not self._announced:
+                # Said only once the notch itself is drawing, so the console
+                # never claims a notch that failed to start.
+                self._announced = True
+                logger.info("[overlay_mgr] The notch is ready at the top of "
+                            "the screen -- click it to type.")
             replay: list[dict] = []
             if self._last_status is not None:
                 replay.append(self._last_status)
@@ -425,7 +435,28 @@ class OverlayManager:
         with self._life:
             if gen != self._gen or self._proc is None:
                 return  # stopped or already replaced meanwhile
+            if not wedged and self._exited_unavailable(self._proc):
+                # The notch cannot start here (no Qt, the window would not
+                # load); another child would fail the same way. The child
+                # has said why on the console.
+                logger.error("[overlay_mgr] the notch is unavailable — TENKA "
+                             "keeps running without it")
+                self._silent_mode = True
+                with self._cond:
+                    self._early.clear()
+                self._stop_child()
+                return
             self.respawn(wedged=wedged)
+
+    @staticmethod
+    def _exited_unavailable(proc: subprocess.Popen) -> bool:
+        """The child exited saying it cannot start (`EXIT_UNAVAILABLE`).
+        Its stdout has closed; give it a moment to finish exiting."""
+        try:
+            code = proc.wait(timeout=_STOP_GRACE_SECS)
+        except subprocess.TimeoutExpired:
+            return False
+        return code == EXIT_UNAVAILABLE
 
     def _stop_child(self) -> None:
         """Call with `_life` held."""

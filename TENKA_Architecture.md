@@ -10,7 +10,7 @@ If you're forking or contributing, read this end-to-end at least once. If you're
 
 **TENKA** — **T**ransformative **E**volving **N**eural **K**inetic **A**gent — is a standalone Python voice agent for Windows. The name is the thesis: **she evolves without dependency**. Adding support for a new app, service, or domain must not require code changes. TENKA discovers, learns, and adapts to it at runtime.
 
-TENKA exposes a TCP wire protocol that any frontend can implement. The reference frontend is the upstream **Mate Engine** Unity avatar project, shipped and licensed separately. TENKA itself contains no avatar, no rendering, no Unity code — only the brain.
+TENKA's own window is **the notch**: a small Qt Quick window at the top of the screen (`assistant/io/overlay/`), run as a child process over a private pipe with no network port. A **Unity avatar is optional and not actively developed**: off by default, it speaks the TCP protocol in [UNITY_PROTOCOL.md](./UNITY_PROTOCOL.md). The reference avatar is the upstream **Mate Engine** Unity project, shipped and licensed separately. TENKA contains no Unity code.
 
 ### Tech stack
 
@@ -26,7 +26,7 @@ TENKA exposes a TCP wire protocol that any frontend can implement. The reference
 | Browser automation | Playwright (bundled Chromium) + CDP |
 | Native automation | Terminator (Windows UI Automation tree) |
 | Vision automation | pyautogui + LLM vision (fallback only) |
-| Frontend | Any TCP client. Reference impl: Mate Engine Unity. |
+| Frontend | The notch (PySide6 / Qt Quick). Optional: a Unity avatar over TCP (reference: Mate Engine). |
 
 ### Wire protocol
 
@@ -36,7 +36,7 @@ TENKA exposes a TCP wire protocol that any frontend can implement. The reference
 | 7778 | frontend → TENKA | length-prefixed JSON | listening triggers, chat input, clicks |
 | 7780 | external → TENKA | HTTP | messaging-bridge adapter API |
 
-A frontend doesn't need to implement all three. Run with `UNITY_ENABLED=false` in `.env` to use TENKA in terminal-only mode (no TCP, subtitles echo to console).
+Ports 7777 and 7778 are opened only when `UNITY_ENABLED=true` (default `false`). The notch does not use them.
 
 ---
 
@@ -201,7 +201,7 @@ assistant/
     messaging_bridge.py    # HTTP server (7780)
     screen.py              # Screen capture (mss) + OCR
     audio/                 # stt, tts, wake_word, speaker_verify, streaming
-    overlay/               # Cursor visibility overlay (status pill)
+    overlay/               # The notch: status, chat, cards, quick settings (Qt Quick child process)
     esc_monitor.py         # Universal abort key listener
     api/                   # Studio remote-control API — see §15
 

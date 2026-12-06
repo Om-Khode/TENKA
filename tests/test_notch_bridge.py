@@ -153,6 +153,18 @@ def test_status_sets_phase_label_and_progress(bridge):
     assert bridge.phase == "working", "an unknown phase is shown as work"
 
 
+def test_every_status_phase_is_known_to_the_pipe_and_drawn_by_the_notch():
+    """Parity with the old pill: each phase TENKA can announce has its own
+    look in the notch, and the pipe accepts it without a warning."""
+    from assistant.io.overlay.ipc import KNOWN_PHASES
+    from assistant.io.status_broadcaster import StatusPhase
+    phases = {p.value for p in StatusPhase}
+    assert phases == KNOWN_PHASES
+    assert phases == set(bridge_mod.PHASES)
+    for phase in phases:
+        assert parse_event(encode({"type": "status", "phase": phase})).warning is None
+
+
 def test_idle_after_work_flashes_done_and_stopped_suppresses_it(bridge):
     ev(bridge, type="status", phase="CLICKING")
     ev(bridge, type="status", phase="IDLE")
@@ -586,29 +598,46 @@ def test_the_qt_child_says_ready_draws_offscreen_and_quits(tmp_path):
         if proc.poll() is None:
             proc.kill()
     assert proc.returncode == 0, err
-    assert "status pill" not in err, "the Qt notch fell back"
+    assert "cannot start" not in err, "the Qt notch did not start"
     assert MARKER not in out and MARKER not in err
     for line in out.splitlines():
         assert parse_event(line).ok, "stdout carries protocol lines only"
 
 
-def test_without_qt_the_child_falls_back_and_says_so(monkeypatch, capsys):
+def test_without_qt_the_child_says_so_and_exits_unavailable(monkeypatch, capsys):
     import assistant.io.overlay.__main__ as child
+    from assistant.io.overlay.ipc import EXIT_UNAVAILABLE
     monkeypatch.setitem(sys.modules, "assistant.io.overlay.host", None)
-    monkeypatch.setattr(child, "_run_tk", lambda: 7)
-    assert child._run_gui() == 7
-    assert "using the status pill" in capsys.readouterr().err
+    said = []
+    monkeypatch.setattr(child, "_say", said.append)
+    assert child._run_gui() == EXIT_UNAVAILABLE
+    err = capsys.readouterr().err
+    assert "The notch cannot start" in err and "TENKA keeps running" in err
+    assert "PySide6-Essentials" in err, "a missing Qt says what to install"
+    assert said == [], "nothing is said on the pipe: no `ready`"
 
 
-def test_a_window_that_will_not_load_falls_back(monkeypatch, capsys):
+def test_a_window_that_will_not_load_says_why_and_exits_unavailable(monkeypatch, capsys):
     import assistant.io.overlay.__main__ as child
+    from assistant.io.overlay.ipc import EXIT_UNAVAILABLE
 
     def broken(say):
         raise host_mod.NotchUnavailable("the notch window did not load (1 QML errors)")
     monkeypatch.setattr(host_mod, "run_notch", broken)
-    monkeypatch.setattr(child, "_run_tk", lambda: 7)
-    assert child._run_gui() == 7
-    assert "did not load" in capsys.readouterr().err
+    assert child._run_gui() == EXIT_UNAVAILABLE
+    err = capsys.readouterr().err
+    assert "did not load" in err and "TENKA keeps running" in err
+    assert "PySide6" not in err and "install" not in err, (
+        "Qt is installed: installing it is not the advice")
+
+
+def test_the_tk_pill_is_gone():
+    """The notch replaced it; nothing may fall back to, or import, it."""
+    import importlib.util
+    import assistant.io.overlay.__main__ as child
+    for name in ("windows", "theme"):
+        assert importlib.util.find_spec(f"assistant.io.overlay.{name}") is None
+    assert not hasattr(child, "_run_tk")
 
 
 # ─── Review round 1 ──────────────────────────────────────────────────────────
@@ -1281,3 +1310,182 @@ def test_locking_with_a_dialog_open_closes_it_without_a_binding_loop(notch):
     pump(40)
     assert not b.held
     assert warnings == []
+
+
+# ─── Out of the way of a full-screen window ──────────────────────────────────
+
+class FakeFullscreen:
+    """Stands in for the foreground-window check: no real window is read."""
+
+    def __init__(self):
+        self.on = False
+        self.asked = []
+
+    def in_front(self, own):
+        self.asked.append(own)
+        return self.on
+
+
+def _covered(host, on=True):
+    fake = host._fullscreen if isinstance(host._fullscreen, FakeFullscreen) else FakeFullscreen()
+    host._fullscreen = fake
+    fake.on = on
+    host.check_fullscreen()
+    pump()
+
+
+def test_a_full_screen_window_in_front_hides_the_notch_and_its_going_shows_it(notch):
+    b, win, host, _ = notch
+    assert win.isVisible()
+    _covered(host)
+    assert b.hidden and not win.isVisible(), "hidden, not shrunk to a handle"
+    assert host._fullscreen.asked == [host._own_hwnd()], "asked about our own monitor"
+    _covered(host, False)
+    assert not b.hidden and win.isVisible()
+
+
+def test_while_acting_the_notch_and_stop_stay_over_a_full_screen_window(notch):
+    b, win, host, _ = notch
+    _covered(host)
+    b.apply(dict(type="status", phase="CLICKING"))
+    b.apply(dict(type="lock", locked=True))
+    pump()
+    assert not b.hidden and win.isVisible()
+    assert host.stop_win.isVisible(), "Stop must stay in reach"
+    b.apply(dict(type="lock", locked=False))
+    b.apply(dict(type="status", phase="IDLE"))
+    pump()
+    assert not win.isVisible(), "the lock is off: out of the way again"
+
+
+@pytest.mark.parametrize("event", [
+    dict(type="confirm", card_id="pending:q:1", prompt="Delete it?", answers=["yes", "no"]),
+    dict(type="secret", card_id="s:1", kind="studio_token", title="Token", body="x",
+         forbidden_dirs=[]),
+    dict(type="ask_secret", card_id="a:1", title="Unlock"),
+])
+def test_a_waiting_question_or_private_card_keeps_it_up(notch, event):
+    b, win, host, _ = notch
+    _covered(host)
+    assert not win.isVisible()
+    b.apply(event)
+    pump()
+    assert win.isVisible(), "a waiting card shows over the full-screen window"
+    b.apply(dict(type="close_card", card_id=event["card_id"], reason="answered"))
+    pump()
+    assert not win.isVisible()
+
+
+def test_a_notch_in_use_is_not_hidden(notch):
+    b, win, host, _ = notch
+    b.open()
+    _covered(host)
+    assert win.isVisible(), "expanded: the person is using it"
+    b.collapse()
+    pump()
+    assert not win.isVisible()
+
+
+def test_full_screen_means_the_whole_monitor_and_no_title_bar():
+    screen = (0, 0, 1920, 1080)
+    caption = host_mod._WS_CAPTION
+    assert host_mod.covers_monitor((0, 0, 1920, 1080), screen, 0)
+    assert host_mod.covers_monitor((-8, -8, 1928, 1088), screen, 0)
+    assert not host_mod.covers_monitor((-8, -8, 1928, 1088), screen, caption), "maximised"
+    assert not host_mod.covers_monitor((0, 0, 1920, 1040), screen, 0), "leaves the taskbar"
+    assert not host_mod.covers_monitor((1920, 0, 3840, 1080), screen, 0), "another monitor"
+
+
+def test_the_real_full_screen_check_is_inert_off_windows(app):
+    assert host_mod.Win32Fullscreen().in_front(1234) is False
+
+
+def test_an_open_mic_keeps_it_up_over_a_full_screen_window(notch):
+    b, win, host, _ = notch
+    _covered(host)
+    assert not win.isVisible()
+    b.apply(dict(type="mic_state", on=True))
+    pump()
+    assert win.isVisible(), "an open mic must be seen, and closable"
+    b.apply(dict(type="mic_state", on=False))
+    pump()
+    assert not win.isVisible()
+
+
+def test_a_maximised_window_drawing_its_own_title_bar_is_not_full_screen():
+    """With the taskbar auto-hidden, a maximised app with a custom title bar
+    covers the screen and has no WS_CAPTION -- but keeps its sizing frame."""
+    screen = (0, 0, 1920, 1080)
+    frame = host_mod._WS_THICKFRAME
+    assert not host_mod.covers_monitor((-8, -8, 1928, 1088), screen, frame, zoomed=True)
+    assert host_mod.covers_monitor((0, 0, 1920, 1080), screen, frame, zoomed=False), (
+        "a borderless full-screen window that is not maximised still counts")
+    assert host_mod.covers_monitor((0, 0, 1920, 1080), screen, 0, zoomed=True), (
+        "maximised with no frame at all is full screen")
+
+
+# ─── The real probe, against a fake user32 ───────────────────────────────────
+
+class FakeDisplayUser32:
+    """The Win32 calls `Win32Fullscreen` makes, answered from plain data. No
+    real window is read."""
+
+    OWN, APP, SHELL = 1, 10, 5
+
+    def __init__(self, **kw):
+        self.fg = kw.get("fg", self.APP)
+        self.cls = kw.get("cls", "AppWindow")
+        self.monitors = kw.get("monitors", {self.APP: 100, self.OWN: 100})
+        self.rect = kw.get("rect", (0, 0, 1920, 1080))
+        self.monitor_rect = (0, 0, 1920, 1080)
+        self.style = kw.get("style", 0)
+        self.zoomed = kw.get("zoomed", False)
+
+    def GetForegroundWindow(self): return self.fg
+    def GetShellWindow(self): return self.SHELL
+    def GetWindowLongW(self, hwnd, index): return self.style
+    def IsZoomed(self, hwnd): return self.zoomed
+
+    def GetClassNameW(self, hwnd, buf, size):
+        buf.value = self.cls
+        return len(self.cls)
+
+    def MonitorFromWindow(self, hwnd, flags):
+        return self.monitors.get(hwnd, 0)
+
+    @staticmethod
+    def _fill(rect, values):
+        rect.left, rect.top, rect.right, rect.bottom = values
+
+    def GetMonitorInfoW(self, monitor, ref):
+        self._fill(ref._obj.rcMonitor, self.monitor_rect)
+        return 1
+
+    def GetWindowRect(self, hwnd, ref):
+        self._fill(ref._obj, self.rect)
+        return 1
+
+
+def _probe(**kw):
+    return host_mod.Win32Fullscreen(user32=FakeDisplayUser32(**kw)).in_front(FakeDisplayUser32.OWN)
+
+
+def test_the_probe_sees_a_full_screen_app_on_our_monitor():
+    assert _probe() is True
+
+
+@pytest.mark.parametrize("case, kw", [
+    ("our own window", dict(fg=FakeDisplayUser32.OWN)),
+    # On our monitor, with an ordinary class: only the shell check refuses it.
+    ("the shell window", dict(fg=FakeDisplayUser32.SHELL, monitors={
+        FakeDisplayUser32.SHELL: 100, FakeDisplayUser32.OWN: 100})),
+    ("the desktop (Progman)", dict(cls="Progman")),
+    ("the desktop (WorkerW)", dict(cls="WorkerW")),
+    ("another monitor", dict(monitors={FakeDisplayUser32.APP: 200, FakeDisplayUser32.OWN: 100})),
+    ("a maximised custom-frame app", dict(style=host_mod._WS_THICKFRAME, zoomed=True)),
+    ("a window with a title bar", dict(style=host_mod._WS_CAPTION)),
+    ("a window smaller than the screen", dict(rect=(0, 0, 1920, 1040))),
+    ("no foreground window", dict(fg=0)),
+])
+def test_the_probe_ignores(case, kw):
+    assert _probe(**kw) is False, case

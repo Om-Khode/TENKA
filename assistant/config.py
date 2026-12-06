@@ -105,12 +105,13 @@ MESSAGING_BRIDGE_PORT = 7780
 # How often to retry connecting / accepting (seconds)
 BRIDGE_RECONNECT_INTERVAL = 2.0
 
-# Master switch for the Unity frontend. False = terminal-only mode: no TCP bridge,
-# avatar/expression/animation calls become no-ops, subtitles echo to the console.
+# Switch for the optional Unity avatar (UNITY_PROTOCOL.md). Off by default: the
+# notch is TENKA's own window and never needs it. Off = no TCP bridge, avatar/
+# expression/animation calls become no-ops. A stored or environment value wins.
 UNITY_ENABLED: bool = _runtime_setting(
-    "unity_enabled", True, cast=bool,
-    description="Enable the Unity avatar frontend and TCP bridge. "
-                "Off = terminal-only: TTS/STT/wake word still work, avatar commands are no-ops.",
+    "unity_enabled", False, cast=bool,
+    description="Enable the optional Unity avatar and its TCP bridge. "
+                "Off = no avatar: the notch, voice and wake word all still work.",
     needs_restart=True,  # bridge is instantiated once at boot
 )
 

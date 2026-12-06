@@ -94,7 +94,7 @@ class Recorder:
         self.is_recording = True
         _publish_mic(True)
         logger.info("[MIC] Recording started")
-        # surface "Listening" in the status pill while mic is open.
+        # surface "Listening" in the notch status while mic is open.
         try:
             from assistant.io.status_broadcaster import status, StatusPhase
             status.set(StatusPhase.LISTENING, detail="")
@@ -124,7 +124,7 @@ class Recorder:
         audio = np.concatenate(self._frames, axis=0).flatten()
         duration = len(audio) / config.RECORD_SAMPLE_RATE
         logger.info(f"[MIC] Recording stopped — {duration:.1f}s, {len(audio)} samples")
-        # clear the Listening pill — THINKING will fire next via the
+        # clear the Listening status — THINKING will fire next via the
         # intent classifier path. (LISTENING → IDLE is NOT counted as
         # substantive so the Done flash will not fire on a no-op mic open.)
         try:

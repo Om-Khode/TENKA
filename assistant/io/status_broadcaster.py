@@ -49,6 +49,42 @@ class StatusPhase(enum.Enum):
 TIERS = frozenset({"vision", "native", "browser"})
 
 
+# ─── Rotating detail labels ───────────────────────────────────────────────────
+# When a handler has nothing specific to put in `detail`, it rotates through
+# one of these so the status never reads as the literal word "step" or
+# "loop 3".
+
+VISION_LOOP_LABELS = (
+    "scanning the screen",
+    "checking the result",
+    "deciding next move",
+    "looking for the goal",
+    "comparing to plan",
+    "double-checking",
+)
+
+CODE_GEN_LABELS = (
+    "drafting code",
+    "rewriting after error",
+    "trying a different approach",
+    "polishing the call",
+    "tightening the fix",
+)
+
+# Used when an action object doesn't expose a `.type` we can render
+READING_FALLBACK_LABELS = (
+    "reading text",
+    "finding the element",
+    "looking around",
+)
+
+
+def rotating_label(table: tuple[str, ...], idx: int) -> str:
+    if not table:
+        return ""
+    return table[idx % len(table)]
+
+
 # ─── Broadcaster ──────────────────────────────────────────────────────────────
 
 class StatusBroadcaster:

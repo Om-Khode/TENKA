@@ -1525,14 +1525,15 @@ def execute_all_actions(actions: list[dict]) -> list[str]:
 
     for i, action in enumerate(actions):
         # Detail prefers the action verb (e.g. "click", "type"); falls back
-        # to a rotating descriptive label from theme.READING_FALLBACK_LABELS.
+        # to a rotating descriptive label (status_broadcaster's
+        # READING_FALLBACK_LABELS).
         _act_type = getattr(action, "type", None) or (
             action.get("type") if isinstance(action, dict) else None
         )
         if _act_type:
             _act_label = str(_act_type).replace("_", " ")[:32]
         else:
-            from assistant.io.overlay.theme import READING_FALLBACK_LABELS, rotating_label
+            from assistant.io.status_broadcaster import READING_FALLBACK_LABELS, rotating_label
             _act_label = rotating_label(READING_FALLBACK_LABELS, i)
         _status_broadcaster.set(_StatusPhase.READING,
                                 detail=_act_label,
@@ -2911,9 +2912,9 @@ async def _run_computer_task_inner(
         logger.warning(f"[AGENT] initial TODO generation crashed (fail-open): {e}")
 
     for step_i in range(MAX_LOOPS):
-        # Rotate through descriptive labels so the pill has character
+        # Rotate through descriptive labels so the status has character
         # instead of reading "loop 3" / "step".
-        from assistant.io.overlay.theme import VISION_LOOP_LABELS, rotating_label as _rot
+        from assistant.io.status_broadcaster import VISION_LOOP_LABELS, rotating_label as _rot
         _status_broadcaster.set(_StatusPhase.VISION,
                                 detail=_rot(VISION_LOOP_LABELS, step_i),
                                 step=(step_i + 1, MAX_LOOPS),

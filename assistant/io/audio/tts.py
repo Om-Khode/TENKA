@@ -344,10 +344,10 @@ async def speak(text: str, bridge=None, emotion: str = "neutral") -> bool:
     # debug.log. Same shape as routes/pairing.py and intent.py.
     logger.info(f"Speaking: {redact_secrets(text)!r}")
 
-    # surface "Speaking" in the status pill — set RIGHT BEFORE the
-    # audio actually plays (not at function entry) so the pill appears
+    # surface "Speaking" in the notch status — set RIGHT BEFORE the
+    # audio actually plays (not at function entry) so the status appears
     # coincident with the sound. Setting it before Kokoro synthesis would
-    # leave the pill visible during the 1-2s of silent generation.
+    # leave Speaking showing during the 1-2s of silent generation.
     _status_bus = None
     _StatusPhase = None
     try:
@@ -400,7 +400,7 @@ async def speak(text: str, bridge=None, emotion: str = "neutral") -> bool:
             await bridge.send_command("set_talking", value=True)
             await bridge.send_command("show_subtitle", text=text)
 
-        # show Speaking pill NOW (synthesis is done, audio about to play)
+        # show Speaking NOW (synthesis is done, audio about to play)
         if _status_bus is not None:
             try: _status_bus.set(_StatusPhase.SPEAKING, detail=text[:48])
             except Exception: pass
@@ -422,8 +422,8 @@ async def speak(text: str, bridge=None, emotion: str = "neutral") -> bool:
         if bridge:
             await bridge.send_command("set_talking", value=False)
 
-        # clear Speaking pill — overlay's Done flash takes care of the
-        # brief "completed" UX before the pill hides.
+        # clear Speaking — the notch's Done flash takes care of the
+        # brief "completed" UX.
         if _status_bus is not None:
             try: _status_bus.set(_StatusPhase.IDLE)
             except Exception: pass
