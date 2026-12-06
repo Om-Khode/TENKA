@@ -396,3 +396,52 @@ def test_the_prompt_asks_for_a_short_reason_and_an_achievable_action(rig):
     assert "80 characters" in prompt            # short reason
     assert "not a question" in prompt           # the card already asks
     assert "schedule" in prompt                 # recurring goes through schedules
+
+
+# ─── A pass blocked by a passing moment retries soon, not a full interval away ─
+
+def test_a_gate_blocked_pass_reports_it_so_the_loop_can_retry(rig, monkeypatch):
+    monkeypatch.setattr(proactive, "gather_signals",
+                        lambda: QuietSignals(False, False, False, False, 1.0, False))
+    assert proactive._run_analysis() is True            # typing: transient
+
+
+@pytest.mark.parametrize("how", ["disabled", "budget", "no_snapshot", "thin_history", "model_null"])
+def test_every_other_outcome_is_not_a_retry(rig, monkeypatch, how):
+    if how == "disabled":
+        monkeypatch.setattr(config, "PROACTIVE_ENABLED", False)
+    elif how == "budget":
+        monkeypatch.setattr(config, "PROACTIVE_DAILY_OFFERS", 0)
+    elif how == "no_snapshot":
+        monkeypatch.setattr(proactive.world, "snapshot", lambda: None)
+    elif how == "thin_history":
+        monkeypatch.setattr(proactive, "_load_recent_turns", lambda m: _turns(1))
+    assert proactive._run_analysis() is False
+
+
+def test_next_wait_retries_soon_then_gives_up_until_the_next_interval():
+    wait, retries = proactive._next_wait(True, 0, 1800.0)
+    assert (wait, retries) == (proactive._RETRY_SECS, 1)
+    # a successful (unblocked) pass goes back to the full interval and resets
+    assert proactive._next_wait(False, 4, 1800.0) == (1800.0, 0)
+    # after the cap, one full interval, then the count starts again
+    assert proactive._next_wait(True, proactive._MAX_RETRIES, 1800.0) == (1800.0, 0)
+    # a short configured interval is never lengthened by the retry delay
+    assert proactive._next_wait(True, 0, 5.0) == (5.0, 1)
+
+
+def test_the_loop_uses_the_retry_wait_after_a_blocked_pass(monkeypatch):
+    waits, results = [], iter([True, True, False])
+
+    class FakeStop:
+        def wait(self, timeout=None):
+            waits.append(timeout)
+            return len(waits) > 3                      # stop on the fourth wait
+
+    monkeypatch.setattr(proactive, "_stop_event", FakeStop())
+    monkeypatch.setattr(proactive.time, "sleep", lambda s: None)
+    monkeypatch.setattr(proactive, "_run_analysis", lambda: next(results, False))
+    monkeypatch.setattr(config, "PROACTIVE_INTERVAL_MINUTES", 30)
+    proactive._analyzer_loop()
+    # startup pass blocked -> retry; second blocked -> retry; third ok -> full interval
+    assert waits[:3] == [proactive._RETRY_SECS, proactive._RETRY_SECS, 1800.0]

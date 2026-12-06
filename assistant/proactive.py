@@ -151,9 +151,23 @@ def gather_signals() -> QuietSignals:
 # ─── Background Loop ──────────────────────────────────────────────────────────
 
 
+# A pass blocked by a passing moment (typing, speaking, a card open) is tried
+# again soon instead of a whole interval later; a cap stops it nagging the log.
+_RETRY_SECS = 20.0
+_MAX_RETRIES = 9
+
+
+def _next_wait(blocked: bool, retries: int, interval: float) -> tuple[float, int]:
+    """Seconds to wait before the next pass, and the retry count to carry."""
+    if blocked and retries < _MAX_RETRIES:
+        return min(_RETRY_SECS, interval), retries + 1
+    return interval, 0
+
+
 def _analyzer_loop() -> None:
     """
-    Main loop: runs at startup, then every PROACTIVE_INTERVAL_MINUTES.
+    Main loop: runs at startup, then every PROACTIVE_INTERVAL_MINUTES, sooner
+    when a pass was blocked by a quiet-moment reason.
     Posts at most one nudge per run to _proactive_queue.
     """
     from . import config
@@ -162,15 +176,18 @@ def _analyzer_loop() -> None:
 
     # Run immediately at startup (slight delay to let assistant finish init)
     time.sleep(8.0)
-    _run_analysis()
+    wait, retries = _next_wait(_run_analysis(), 0, interval_seconds)
 
-    while not _stop_event.wait(timeout=interval_seconds):
-        _run_analysis()
+    while not _stop_event.wait(timeout=wait):
+        wait, retries = _next_wait(_run_analysis(), retries, interval_seconds)
 
 
-def _run_analysis() -> None:
+def _run_analysis() -> bool:
     """
-    One analysis pass:
+    One analysis pass. Returns True when a quiet-moment reason blocked it (the
+    loop retries soon), False for every other outcome.
+
+    Steps:
       1. Gate: enabled, quiet moment, budget left (before any load or LLM call)
       2. Need a world snapshot (the offer's context app)
       3. Ask the LLM for one offer from history + snapshot
@@ -183,19 +200,19 @@ def _run_analysis() -> None:
     # The thread outlives the switch, so turning it off is honoured here.
     if not config.PROACTIVE_ENABLED:
         logger.info("[PROACTIVE] Pass skipped: proactive is disabled")
-        return
+        return False
     reasons = closed_reasons(gather_signals())
     if reasons:
         logger.info("[PROACTIVE] Pass skipped: not a quiet moment (%s)", ", ".join(reasons))
-        return
+        return True
     if not ledger.allowed_any(config.PROACTIVE_DAILY_OFFERS, kinds=_OFFER_KINDS):
         logger.info("[PROACTIVE] Pass skipped: no offer budget left today, or every kind is silenced")
-        return
+        return False
 
     snapshot = world.snapshot()
     if snapshot is None:
         logger.info("[PROACTIVE] Pass skipped: no activity snapshot (nothing recent was read)")
-        return
+        return False
 
     try:
         # A turn a reminder, schedule or monitor already dealt with is out of the
@@ -207,7 +224,7 @@ def _run_analysis() -> None:
 
         if len(turns) < 3:
             logger.info("[PROACTIVE] Pass skipped: not enough conversation history yet")
-            return
+            return False
 
         offer = _analyze_with_llm(turns, facts, snapshot)
         if offer:
@@ -215,6 +232,7 @@ def _run_analysis() -> None:
 
     except Exception as e:
         logger.warning(f"[PROACTIVE] Analysis run failed: {e}")
+    return False
 
 
 # ─── Data Loading ─────────────────────────────────────────────────────────────
