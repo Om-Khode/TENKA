@@ -626,6 +626,7 @@ def test_only_genuine_yes_no_questions_declare_answers():
         "camera_settings": ("yes", "no"),
         "knowledge_approval": ("yes", "no"),
         "messaging_send": ("yes", "no"),
+        "proactive_offer": ("yes", "no"),
     }
 
 

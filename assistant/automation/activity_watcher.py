@@ -234,6 +234,9 @@ class ActivityWatcher:
             self.tick()
 
     def stop(self) -> None:
+        global _running
+        if _running is self:
+            _running = None
         self._stop.set()
         self._held = False
         if self._listener is not None:
@@ -250,6 +253,11 @@ class ActivityWatcher:
 
 # ─── Wiring ──────────────────────────────────────────────────────────────────
 
+# The watcher `start_if_enabled` started, until it stops. What the provider
+# reads the keyboard clock from.
+_running = None
+
+
 class ActivityProvider:
     """The summary as `brain.world` reads it."""
 
@@ -257,9 +265,15 @@ class ActivityProvider:
         return activity_store.get(now=time.monotonic(),
                                   expiry_secs=config.ACTIVITY_EXPIRY_SECS)
 
+    def seconds_since_input(self) -> float | None:
+        """The running watcher's keyboard clock; `None` when none is running."""
+        fn = getattr(_running, "seconds_since_input", None)
+        return fn() if fn is not None else None
+
 
 def start_if_enabled(bus, *, factory: Callable = ActivityWatcher):
     """A running watcher, or `None` when the feature is off or cannot start."""
+    global _running
     if not config.ACTIVITY_ENABLED:
         return None
     try:
@@ -268,4 +282,5 @@ def start_if_enabled(bus, *, factory: Callable = ActivityWatcher):
     except Exception as e:  # noqa: BLE001 -- optional; never stops startup
         logger.warning("[ACTIVITY] could not start: %s", e)
         return None
+    _running = watcher
     return watcher

@@ -1545,6 +1545,10 @@ async def process_text_from_queue(source: str, transcription: str, bridge: Unity
     """
     from .brain.turn import run_turn as _run_turn
 
+    global _last_voice_turn_ts
+    if source == "stt":
+        _last_voice_turn_ts = _time.time()
+
     # A question armed in this turn is asked by this turn's reply or not at
     # all; it may not borrow another turn's (`UiBus.turn`).
     with ui_bus.turn():
@@ -3230,6 +3234,129 @@ async def _process_one_queued_item(item: tuple, bridge: UnityBridge) -> None:
 _is_processing = False
 
 
+# ─── Proactive offers ────────────────────────────────────────────────────────
+# A requested item (a reminder, a monitor's message: a `str`) is delivered by
+# the drain exactly as it always was. An unsolicited `Offer` passes the quiet
+# gate here, once, and is dropped rather than re-queued when it cannot go.
+
+# When the last voice turn began (time.time()); `None` if none this session.
+# An offer is spoken only if the person was recently talking to her.
+_last_voice_turn_ts: float | None = None
+
+
+def _quiet_signals() -> tuple[bool, bool, bool, bool]:
+    """(processing, speaking, recording, pending_active), as the quiet gate
+    reads them. Registered with `proactive` at startup."""
+    from .io.audio.streaming import is_speaking as streaming_speaking
+    from .pending import pending_registry
+    return (bool(_is_processing),
+            bool(tts.is_speaking() or streaming_speaking()),
+            bool(recorder.is_recording),
+            pending_registry.any_active())
+
+
+async def deliver_offer(offer, *, now: float, signals, snapshot,
+                        speak, show) -> bool:
+    """Show one unsolicited offer as a yes/no question, if this is still the
+    moment for it. False, with nothing changed, when it is not.
+
+    Refused when: the gate is closed, the offer outlived its TTL, nothing is
+    observed or the person is in a different app, or an offer is already
+    waiting. Otherwise the question is armed *before* it is shown -- the card
+    is published with the reply that asks it -- owned by the person at this
+    machine. Spoken only after a recent voice turn; speech publishes what it
+    speaks to the notch, so a spoken offer is not shown a second time. If
+    showing or speaking fails, the question is disarmed and nothing is
+    counted. Never raises.
+    """
+    from .core.quiet_gate import may_interrupt
+    from .pending import try_arm, try_clear
+
+    state = _actions_module.pending_offer
+    if not may_interrupt(signals):
+        logger.info("[PROACTIVE] Offer dropped: not a quiet moment")
+        return False
+    if now - offer.composed_at > offer.ttl_secs:
+        logger.info("[PROACTIVE] Offer dropped: stale")
+        return False
+    if snapshot is None or snapshot.app != offer.context_app:
+        logger.info("[PROACTIVE] Offer dropped: context changed")
+        return False
+    if state.active:
+        logger.info("[PROACTIVE] Offer dropped: another offer is waiting")
+        return False
+
+    voice = (_last_voice_turn_ts is not None
+             and now - _last_voice_turn_ts <= config.PROACTIVE_VOICE_WINDOW_SECS)
+    # Its own turn, so a question armed and never asked cannot attach to a
+    # later, unrelated reply (`UiBus.turn`).
+    with ui_bus.turn():
+        if not try_arm(state, offer, principal=_actions_module.LOCAL_PRINCIPAL):
+            return False
+        try:
+            if voice:
+                await speak(offer.text)
+            else:
+                show(offer.text)
+        except Exception as e:  # noqa: BLE001 -- the drain loop must survive
+            logger.warning("[PROACTIVE] Offer not delivered: %s", type(e).__name__)
+            try_clear(state, principal=_actions_module.LOCAL_PRINCIPAL)
+            return False
+    proactive.ledger.record_delivered(offer)
+    logger.info("[PROACTIVE] Offered (%s): %s", offer.kind, offer.text[:80])
+    return True
+
+
+async def _deliver_queued_offer(offer, bridge) -> None:
+    """The drain's side of `deliver_offer`: live signals, live snapshot."""
+    from .brain import world as _world
+    try:
+        await deliver_offer(
+            offer, now=_time.time(), signals=proactive.gather_signals(),
+            snapshot=_world.snapshot(),
+            speak=lambda text: tts.speak(text, bridge, emotion="neutral"),
+            show=lambda text: ui_bus.reply(text, f"offer-{_time.monotonic_ns()}"))
+    except Exception as e:  # noqa: BLE001 -- never take the main loop down
+        logger.warning("[PROACTIVE] Offer delivery failed: %s", type(e).__name__)
+
+
+async def _drain_proactive_queue(bridge) -> None:
+    """Take one item off the proactive queue. Called from the main loop."""
+    from .core.offer import Offer
+    from . import session as session_mod
+    try:
+        item = proactive.get_queue().get_nowait()
+        if isinstance(item, Offer):
+            # Never re-queued: an offer that cannot go now is not wanted later.
+            await _deliver_queued_offer(item, bridge)
+            return
+        if isinstance(item, tuple):
+            nudge, emotion = item
+        else:
+            nudge, emotion = item, None
+        from .io.audio.streaming import is_speaking as streaming_speaking
+        tts_busy = tts.is_speaking() or streaming_speaking()
+        if (config.PROACTIVE_MODE == "always"
+                or (not _is_processing and not tts_busy
+                    and not recorder.is_recording)):
+            logger.info(f"[MONITOR] Delivering: {nudge[:80]}")
+            if emotion is None:
+                from .personalities import get_active_loader as _get_loader2
+                if _get_loader2().get_emotion_mode() == "neutral":
+                    emotion = "neutral"
+                else:
+                    emotion = await llm.classify_emotion(nudge)
+            await tts.speak(nudge, bridge, emotion=emotion)
+            memory.save_turn(
+                "[proactive]", "proactive", nudge,
+                session_mod.get_current_session_id(),
+            )
+        else:
+            proactive.get_queue().put(item)
+    except queue.Empty:
+        pass
+
+
 _compression_cache: dict | None = None
 _RECOMPRESS_INTERVAL = 5
 
@@ -3997,6 +4124,8 @@ async def async_main():
     overlay_manager.start()
     status.set(StatusPhase.IDLE)
 
+    # Before the analyzer: without a source, its quiet gate reads "busy".
+    proactive.register_signal_source(_quiet_signals)
     proactive.start_analyzer()
 
     # Initialize reminders
@@ -4203,34 +4332,9 @@ async def async_main():
                 except queue.Empty:
                     pass
 
-                # Drain proactive nudges — defer if user is active or TTS is playing
-                try:
-                    item = proactive.get_queue().get_nowait()
-                    if isinstance(item, tuple):
-                        nudge, emotion = item
-                    else:
-                        nudge, emotion = item, None
-                    from .io.audio.streaming import is_speaking as streaming_speaking
-                    tts_busy = tts.is_speaking() or streaming_speaking()
-                    if (config.PROACTIVE_MODE == "always"
-                            or (not _is_processing and not tts_busy
-                                and not recorder.is_recording)):
-                        logger.info(f"[MONITOR] Delivering: {nudge[:80]}")
-                        if emotion is None:
-                            from .personalities import get_active_loader as _get_loader2
-                            if _get_loader2().get_emotion_mode() == "neutral":
-                                emotion = "neutral"
-                            else:
-                                emotion = await llm.classify_emotion(nudge)
-                        await tts.speak(nudge, bridge, emotion=emotion)
-                        memory.save_turn(
-                            "[proactive]", "proactive", nudge,
-                            session_mod.get_current_session_id(),
-                        )
-                    else:
-                        proactive.get_queue().put(item)
-                except queue.Empty:
-                    pass
+                # Drain proactive nudges — a requested one defers if the user
+                # is active or TTS is playing; an offer is delivered or dropped
+                await _drain_proactive_queue(bridge)
 
                 # Drain and announce incoming message notifications
                 try:
