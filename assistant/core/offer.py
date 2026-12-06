@@ -1,0 +1,123 @@
+"""
+Proactive offers: the value type, the replay marker, and the gating ledger.
+
+Pure stdlib. An Offer is a short, answerable suggestion; the ledger decides
+whether one may be composed or delivered (daily budget, per-kind backoff,
+duplicate cooldown). Nothing here knows about any specific app or kind.
+"""
+
+import re
+import time
+from dataclasses import dataclass
+from datetime import date
+from typing import Callable
+
+# ─── Constants ────────────────────────────────────────────────────────────────
+
+MAX_TEXT_CHARS = 200
+BACKOFF_BASE_SECS = 6 * 3600.0
+BACKOFF_CAP_SECS = 48 * 3600.0
+SEEN_COOLDOWN_SECS = 6 * 3600.0
+
+
+# ─── Types ────────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Offer:
+    kind: str
+    text: str
+    action_text: str
+    context_app: str
+    composed_at: float
+    ttl_secs: float
+
+
+@dataclass(frozen=True)
+class Replay:
+    """Returned by a pending handler: continue this turn with `text`."""
+
+    text: str
+
+
+def _one_line(s: str) -> str:
+    return re.sub(r"\s+", " ", s or "").strip()[:MAX_TEXT_CHARS].strip()
+
+
+def make_offer(
+    kind: str,
+    text: str,
+    action_text: str,
+    *,
+    context_app: str,
+    now: float,
+    ttl_secs: float,
+) -> "Offer | None":
+    text = _one_line(text)
+    action_text = _one_line(action_text)
+    if not text or not action_text:
+        return None
+    return Offer(kind, text, action_text, context_app, now, ttl_secs)
+
+
+# ─── Ledger ───────────────────────────────────────────────────────────────────
+
+
+def _default_local_day(ts: float) -> int:
+    return date.fromtimestamp(ts).toordinal()
+
+
+class OfferLedger:
+    def __init__(
+        self,
+        clock: Callable[[], float] = time.time,
+        local_day: Callable[[float], int] = _default_local_day,
+    ) -> None:
+        self._clock = clock
+        self._local_day = local_day
+        self._day: int | None = None
+        self._count = 0
+        self._streak: dict[str, int] = {}
+        self._silent_until: dict[str, float] = {}
+        self._seen: dict[tuple[str, str], float] = {}
+
+    def _roll_day(self) -> None:
+        # Forward only: a clock that jumps backwards must not refund the budget.
+        today = self._local_day(self._clock())
+        if self._day is None or today > self._day:
+            self._day = today
+            self._count = 0
+
+    def _silenced(self, kind: str) -> bool:
+        return self._clock() < self._silent_until.get(kind, 0.0)
+
+    def allowed(self, kind: str, daily_limit: int) -> bool:
+        self._roll_day()
+        return daily_limit > 0 and self._count < daily_limit and not self._silenced(kind)
+
+    def allowed_any(self, daily_limit: int) -> bool:
+        self._roll_day()
+        if daily_limit <= 0 or self._count >= daily_limit:
+            return False
+        if not self._streak:
+            return True
+        return not all(self._silenced(k) for k in self._streak)
+
+    def record_delivered(self, offer: Offer) -> None:
+        self._roll_day()
+        self._count += 1
+        self._seen[(offer.kind, offer.action_text.lower())] = self._clock()
+
+    def record_outcome(self, kind: str, accepted: bool) -> None:
+        if accepted:
+            self._streak[kind] = 0
+            self._silent_until.pop(kind, None)
+            return
+        n = self._streak.get(kind, 0) + 1
+        self._streak[kind] = n
+        silence = min(BACKOFF_BASE_SECS * (2 ** (n - 1)), BACKOFF_CAP_SECS)
+        self._silent_until[kind] = self._clock() + silence
+
+    def seen(self, offer: Offer) -> bool:
+        at = self._seen.get((offer.kind, offer.action_text.lower()))
+        return at is not None and self._clock() - at < SEEN_COOLDOWN_SECS
