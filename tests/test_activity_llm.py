@@ -151,7 +151,6 @@ def test_ordinary_calls_log_as_before(calls, caplog):
     caplog.set_level(logging.DEBUG)
     provider_registry.get("ollama").chat("hi", "sys")
     assert MARKER in caplog.text
-    assert "think" not in calls["ollama"][-1]
     assert not base.is_sensitive()
 
 

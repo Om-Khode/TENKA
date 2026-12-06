@@ -108,7 +108,7 @@ Recommended order of how-to-get for each provider:
 | **Jina** | https://jina.ai/reranker/ | Yes | Optional reranker for memory retrieval. |
 | **Hugging Face** | https://huggingface.co/settings/tokens | N/A | Only needed for gated-model downloads. Default builds don't require one. |
 
-You don't need all of them. The chain degrades gracefully — TENKA will keep working as long as *one* cloud provider responds, and falls back to a local Ollama if everything is down (provided Ollama is running with `llama3.1:8b` pulled).
+You don't need all of them. The chain degrades gracefully — TENKA will keep working as long as *one* cloud provider responds, and falls back to a local Ollama if everything is down (provided Ollama is running with your `OLLAMA_MODEL` pulled).
 
 ### 5. Region and timezone
 
