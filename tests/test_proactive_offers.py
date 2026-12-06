@@ -186,3 +186,16 @@ def test_idle_threshold_setting_is_gone_from_sources():
             if "PROACTIVE_IDLE_THRESHOLD_MINUTES" in p.read_text(encoding="utf-8", errors="ignore")
             or "proactive_idle_threshold_minutes" in p.read_text(encoding="utf-8", errors="ignore")]
     assert hits == []
+
+
+@pytest.mark.parametrize("label", ["reminder", "Deadline!", "", "idle"])
+def test_unknown_offer_kind_yields_no_offer(rig, label):
+    rig.reply["value"] = json.dumps({"type": label, "nudge": "n", "action": "a"})
+    proactive._run_analysis()
+    assert rig.queue.empty()
+
+
+def test_known_kind_is_normalised(rig):
+    rig.reply["value"] = json.dumps({"type": "Deadline ", "nudge": "n", "action": "a"})
+    proactive._run_analysis()
+    assert rig.queue.get_nowait().kind == "deadline"

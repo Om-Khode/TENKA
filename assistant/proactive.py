@@ -50,6 +50,7 @@ _stop_event = threading.Event()
 _signal_source: Optional[Callable[[], tuple[bool, bool, bool, bool]]] = None
 
 # How many recent turns / days of facts to analyze (keeps LLM prompt bounded)
+_OFFER_KINDS = ("deadline", "pattern", "preference")  # the kinds the prompt names
 _MAX_TURNS = 50
 _MAX_FACTS_DAYS = 30
 
@@ -308,7 +309,10 @@ Do NOT include any other text."""
         if not isinstance(data, dict):
             return None
         nudge_text = str(data.get("nudge") or "").strip()
-        nudge_type = str(data.get("type") or "unknown")
+        nudge_type = str(data.get("type") or "").strip().lower()
+        if nudge_type not in _OFFER_KINDS:
+            logger.debug("[PROACTIVE] Unknown offer kind dropped: %s", nudge_type[:30])
+            return None
         action = str(data.get("action") or "").strip()
 
         offer = make_offer(
