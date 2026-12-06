@@ -71,3 +71,32 @@ def test_foreground_unknown_on_failure_or_no_api():
         def GetForegroundWindow(self): raise OSError("x")
     assert foreground_covers_monitor(user32=Boom()) is None
     assert foreground_covers_monitor(user32=False) is None
+
+
+# ─── Why the gate is closed (so a silent pass can be explained) ──────────────
+
+from assistant.core.quiet_gate import closed_reasons
+
+
+def test_open_gate_has_no_reasons():
+    assert closed_reasons(CLEAR) == []
+
+
+@pytest.mark.parametrize("field", ["processing", "speaking", "recording",
+                                   "pending_active", "fullscreen"])
+def test_each_flag_names_itself(field):
+    assert closed_reasons(dataclasses.replace(CLEAR, **{field: True})) == [field]
+
+
+def test_typing_and_unknowns_name_themselves():
+    assert closed_reasons(dataclasses.replace(CLEAR, secs_since_key=1.0)) == ["typing"]
+    assert closed_reasons(dataclasses.replace(CLEAR, secs_since_key=None)) == ["no_keyboard_signal"]
+    assert closed_reasons(dataclasses.replace(CLEAR, fullscreen=None)) == ["fullscreen_unknown"]
+
+
+def test_may_interrupt_is_exactly_no_reasons():
+    for s in (CLEAR,
+              dataclasses.replace(CLEAR, speaking=True),
+              dataclasses.replace(CLEAR, secs_since_key=None),
+              dataclasses.replace(CLEAR, secs_since_key=3.0)):
+        assert may_interrupt(s) is (closed_reasons(s) == [])

@@ -25,6 +25,7 @@ Usage:
 import json
 import logging
 import queue
+import re
 import threading
 import time
 from datetime import datetime, timedelta
@@ -34,7 +35,7 @@ from .brain import world
 from .core.offer import (
     OFFER_STATE_TIMEOUT_SECS, REPLAY_MARKER, Offer, OfferLedger, make_offer,
 )
-from .core.quiet_gate import QuietSignals, may_interrupt
+from .core.quiet_gate import QuietSignals, closed_reasons
 
 logger = logging.getLogger("proactive")
 
@@ -172,15 +173,23 @@ def _run_analysis() -> None:
     """
     from . import config, memory
 
+    # Every early exit says why at INFO: a pass that quietly does nothing looks
+    # exactly like a pass that never ran. Reasons are names, never content.
     # The thread outlives the switch, so turning it off is honoured here.
-    if not (config.PROACTIVE_ENABLED
-            and may_interrupt(gather_signals())
-            and ledger.allowed_any(config.PROACTIVE_DAILY_OFFERS)):
+    if not config.PROACTIVE_ENABLED:
+        logger.info("[PROACTIVE] Pass skipped: proactive is disabled")
+        return
+    reasons = closed_reasons(gather_signals())
+    if reasons:
+        logger.info("[PROACTIVE] Pass skipped: not a quiet moment (%s)", ", ".join(reasons))
+        return
+    if not ledger.allowed_any(config.PROACTIVE_DAILY_OFFERS):
+        logger.info("[PROACTIVE] Pass skipped: no offer budget left today, or every kind is silenced")
         return
 
     snapshot = world.snapshot()
     if snapshot is None:
-        logger.debug("[PROACTIVE] No world snapshot — nothing to offer")
+        logger.info("[PROACTIVE] Pass skipped: no activity snapshot (nothing recent was read)")
         return
 
     try:
@@ -188,7 +197,7 @@ def _run_analysis() -> None:
         facts = _load_recent_facts(memory)
 
         if len(turns) < 3:
-            logger.debug("[PROACTIVE] Not enough history for pattern analysis yet")
+            logger.info("[PROACTIVE] Pass skipped: not enough conversation history yet")
             return
 
         offer = _analyze_with_llm(turns, facts, snapshot)
@@ -310,10 +319,10 @@ Do NOT include any other text."""
             return None
 
         # Strip markdown fences if present
-        cleaned = response.strip().strip("```json").strip("```").strip()
+        cleaned = re.sub(r"^```(?:json)?|```$", "", response.strip()).strip()
 
         if cleaned.lower() == "null" or cleaned == "":
-            logger.debug("[PROACTIVE] LLM found nothing noteworthy")
+            logger.info("[PROACTIVE] Pass ended: the model found nothing noteworthy")
             return None
 
         data = json.loads(cleaned)
@@ -322,7 +331,7 @@ Do NOT include any other text."""
         nudge_text = str(data.get("nudge") or "").strip()
         nudge_type = str(data.get("type") or "").strip().lower()
         if nudge_type not in _OFFER_KINDS:
-            logger.debug("[PROACTIVE] Unknown offer kind dropped: %s", nudge_type[:30])
+            logger.info("[PROACTIVE] Pass ended: the model gave an unknown offer kind")
             return None
         action = str(data.get("action") or "").strip()
 
@@ -338,14 +347,14 @@ Do NOT include any other text."""
         # `allowed_any` only says *some* kind is open. A silenced kind can come
         # back in new words, which `seen` would miss, so the kind is checked.
         if not ledger.allowed(offer.kind, config.PROACTIVE_DAILY_OFFERS):
-            logger.debug("[PROACTIVE] Offer kind is silenced: %s", offer.kind)
+            logger.info("[PROACTIVE] Pass ended: that offer kind is silenced (%s)", offer.kind)
             return None
 
         logger.info(f"[PROACTIVE] LLM offer ({nudge_type}): {offer.text[:80]}")
         return None if ledger.seen(offer) else offer
 
     except json.JSONDecodeError:
-        logger.debug(f"[PROACTIVE] LLM returned non-JSON: {response[:100]}")
+        logger.info("[PROACTIVE] Pass ended: the model reply was non-JSON")
         return None
     except Exception as e:
         logger.warning(f"[PROACTIVE] LLM analysis failed: {e}")

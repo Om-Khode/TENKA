@@ -286,3 +286,68 @@ def test_history_loader_omits_accepted_offer_rows(monkeypatch):
 
     got = [t["user_input"] for t in proactive._load_recent_turns(None)]
     assert got == ["what time is it", "thanks"], got
+
+
+# ─── Every pass says why it did nothing, at INFO (debug.log shows INFO) ──────
+
+def _info_text(caplog):
+    return " ".join(r.getMessage() for r in caplog.records
+                    if r.levelname == "INFO" and r.name == "proactive")
+
+
+def test_a_closed_gate_is_explained_at_info(rig, monkeypatch, caplog):
+    monkeypatch.setattr(proactive, "gather_signals",
+                        lambda: QuietSignals(False, False, True, False, 60.0, False))
+    with caplog.at_level("INFO", logger="proactive"):
+        proactive._run_analysis()
+    assert "recording" in _info_text(caplog)
+
+
+def test_a_spent_budget_is_explained_at_info(rig, monkeypatch, caplog):
+    monkeypatch.setattr(config, "PROACTIVE_DAILY_OFFERS", 0)
+    with caplog.at_level("INFO", logger="proactive"):
+        proactive._run_analysis()
+    assert "budget" in _info_text(caplog)
+
+
+def test_disabled_is_explained_at_info(rig, monkeypatch, caplog):
+    monkeypatch.setattr(config, "PROACTIVE_ENABLED", False)
+    with caplog.at_level("INFO", logger="proactive"):
+        proactive._run_analysis()
+    assert "disabled" in _info_text(caplog)
+
+
+def test_no_snapshot_and_thin_history_are_explained_at_info(rig, monkeypatch, caplog):
+    monkeypatch.setattr(proactive.world, "snapshot", lambda: None)
+    with caplog.at_level("INFO", logger="proactive"):
+        proactive._run_analysis()
+    assert "snapshot" in _info_text(caplog)
+    caplog.clear()
+    monkeypatch.setattr(proactive.world, "snapshot", _world)
+    monkeypatch.setattr(proactive, "_load_recent_turns", lambda m: _turns(2))
+    with caplog.at_level("INFO", logger="proactive"):
+        proactive._run_analysis()
+    assert "history" in _info_text(caplog)
+
+
+def test_model_outcomes_are_explained_at_info(rig, caplog):
+    with caplog.at_level("INFO", logger="proactive"):
+        rig.reply["value"] = "null"
+        proactive._run_analysis()
+        assert "nothing noteworthy" in _info_text(caplog)
+        caplog.clear()
+        rig.reply["value"] = "not json"
+        proactive._run_analysis()
+        assert "non-JSON" in _info_text(caplog)
+        caplog.clear()
+        rig.reply["value"] = json.dumps({"type": "weather", "nudge": "n", "action": "a"})
+        proactive._run_analysis()
+        assert "kind" in _info_text(caplog)
+
+
+def test_explanations_never_contain_conversation_or_screen_text(rig, caplog):
+    rig.reply["value"] = json.dumps({"type": "weather", "nudge": "SECRETNUDGE", "action": "SECRETACT"})
+    with caplog.at_level("INFO", logger="proactive"):
+        proactive._run_analysis()
+    text = _info_text(caplog)
+    assert "SECRETNUDGE" not in text and "SECRETACT" not in text and "a report" not in text
