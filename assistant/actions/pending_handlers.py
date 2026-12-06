@@ -627,15 +627,21 @@ async def handle_pending_knowledge_approval(text: str, bridge=None) -> str | Non
 
 
 # ─── Answering a proactive offer ─────────────────────────────────────────
-# Declining words beyond the teaching list: an offer is a suggestion, and
-# "not now" / "cancel" are how people turn one down.
-_OFFER_DECLINE_EXTRA = ("cancel", "not now", "never mind", "nevermind", "skip")
+# Whole-utterance sets, never a prefix or substring: an accept runs an action
+# nobody typed, so "good morning", "right" or "sure, and also open my files"
+# must not be one. Anything in neither set is an ignore.
+_OFFER_ACCEPT = frozenset({
+    "yes", "yeah", "yep", "yup", "sure", "ok", "okay", "please do", "do it",
+    "go ahead", "yes please", "sure do", "go for it",
+})
+_OFFER_DECLINE = frozenset({
+    "no", "nope", "no thanks", "not now", "cancel", "never mind", "stop",
+})
 
 
 def _answer_words(text: str) -> str:
-    """Lowercased, punctuation dropped, whitespace collapsed: "Yes." -> "yes"."""
-    import re
-    return " ".join(re.sub(r"[^\w\s']", " ", text.lower()).split())
+    """Stripped, lowercased, trailing punctuation removed: "Yes!" -> "yes"."""
+    return " ".join(text.strip().lower().rstrip(".!?,;: ").split())
 
 
 async def handle_pending_offer(text: str):
@@ -647,17 +653,15 @@ async def handle_pending_offer(text: str):
     applies unchanged (spec section 3). `action_text` is model-written: it is
     an utterance for the router, never a handler or intent name.
 
-    Every outcome ends the question and is counted on the ledger: yes is an
-    accept; no is a decline, with a short reply; a late answer or anything
-    else is an ignore, and returns None so the turn proceeds with its own text.
+    Every outcome ends the question. Yes is an accept; no is a decline, with a
+    short reply; anything else is an ignore and returns None so the turn
+    proceeds with its own text. A late answer is left to the ledger, which
+    counts an offer unanswered past its TTL itself.
     """
     import time
     import assistant.actions as _act
     from .. import proactive
     from ..core.offer import Replay
-    # The word-anchored yes/no lists the teaching answer site uses; substring
-    # matching would read "know" as "no" and "book" as "ok".
-    from .teaching import _TEACH_NO, _TEACH_YES
 
     offer = _act.pending_offer.payload
     if offer is None:
@@ -665,20 +669,18 @@ async def handle_pending_offer(text: str):
     _act.pending_offer.clear()
 
     if time.time() - offer.composed_at > offer.ttl_secs:
-        logger.info(f"[OFFER] Late answer, counted as ignored ({offer.kind})")
-        proactive.ledger.record_outcome(offer.kind, False)
+        # Not recorded here: the ledger counts an offer unanswered past its
+        # TTL itself (`OfferLedger._sweep_unanswered`), and may already have.
+        logger.info(f"[OFFER] Late answer, ignored ({offer.kind})")
         return None
 
     words = _answer_words(text)
 
-    def _leads_with(options) -> bool:
-        return any(words == w or words.startswith(w + " ") for w in options)
-
-    if _leads_with(_TEACH_YES):
+    if words in _OFFER_ACCEPT:
         logger.info(f"[OFFER] Accepted ({offer.kind})")
         proactive.ledger.record_outcome(offer.kind, True)
         return Replay(offer.action_text)
-    if _leads_with(_TEACH_NO + _OFFER_DECLINE_EXTRA):
+    if words in _OFFER_DECLINE:
         logger.info(f"[OFFER] Declined ({offer.kind})")
         proactive.ledger.record_outcome(offer.kind, False)
         return "Alright, I'll leave it."

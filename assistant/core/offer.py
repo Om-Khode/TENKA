@@ -80,6 +80,18 @@ class OfferLedger:
         self._streak: dict[str, int] = {}
         self._silent_until: dict[str, float] = {}
         self._seen: dict[tuple[str, str], float] = {}
+        # Delivered and not yet answered: kind -> (delivered_at, ttl_secs).
+        self._open: dict[str, tuple[float, float]] = {}
+
+    def _sweep_unanswered(self) -> None:
+        # An offer nobody answered within its TTL is an ignore. Counted here,
+        # lazily, so it is settled before the next decision reads the ledger;
+        # popped first, so it is counted exactly once and never after an answer.
+        now = self._clock()
+        for kind, (at, ttl) in list(self._open.items()):
+            if now - at > ttl:
+                del self._open[kind]
+                self._decline(kind)
 
     def _roll_day(self) -> None:
         # Forward only: a clock that jumps backwards must not refund the budget.
@@ -92,10 +104,12 @@ class OfferLedger:
         return self._clock() < self._silent_until.get(kind, 0.0)
 
     def allowed(self, kind: str, daily_limit: int) -> bool:
+        self._sweep_unanswered()
         self._roll_day()
         return daily_limit > 0 and self._count < daily_limit and not self._silenced(kind)
 
     def allowed_any(self, daily_limit: int) -> bool:
+        self._sweep_unanswered()
         self._roll_day()
         if daily_limit <= 0 or self._count >= daily_limit:
             return False
@@ -104,20 +118,28 @@ class OfferLedger:
         return not all(self._silenced(k) for k in self._streak)
 
     def record_delivered(self, offer: Offer) -> None:
+        self._sweep_unanswered()
         self._roll_day()
         self._count += 1
-        self._seen[(offer.kind, offer.action_text.lower())] = self._clock()
+        now = self._clock()
+        self._seen[(offer.kind, offer.action_text.lower())] = now
+        self._open[offer.kind] = (now, offer.ttl_secs)
 
     def record_outcome(self, kind: str, accepted: bool) -> None:
+        self._open.pop(kind, None)
         if accepted:
             self._streak[kind] = 0
             self._silent_until.pop(kind, None)
             return
+        self._decline(kind)
+
+    def _decline(self, kind: str) -> None:
         n = self._streak.get(kind, 0) + 1
         self._streak[kind] = n
         silence = min(BACKOFF_BASE_SECS * (2 ** (n - 1)), BACKOFF_CAP_SECS)
         self._silent_until[kind] = self._clock() + silence
 
     def seen(self, offer: Offer) -> bool:
-        at = self._seen.get((offer.kind, offer.action_text.lower()))
+        self._sweep_unanswered()
+        at =self._seen.get((offer.kind, offer.action_text.lower()))
         return at is not None and self._clock() - at < SEEN_COOLDOWN_SECS

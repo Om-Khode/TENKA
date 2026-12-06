@@ -114,3 +114,59 @@ def test_delivered_offer_is_seen_within_cooldown():
     assert not led.seen(_offer(kind="other", action="do it"))
     clock.t += offer_mod.SEEN_COOLDOWN_SECS + 1
     assert not led.seen(_offer(action="do it"))
+
+
+# ─── Unanswered offers (counted by the ledger itself) ───────────────────────
+# `_offer` has ttl_secs=60.
+
+def test_an_unanswered_offer_past_its_ttl_counts_as_an_ignore():
+    clock, led = _ledger()
+    led.record_delivered(_offer())
+    clock.t += 59
+    assert led.allowed("k", 5), "control: still inside the TTL, nothing counted"
+    clock.t += 2
+    assert not led.allowed("k", 5), "an unanswered offer did not silence its kind"
+    assert led.allowed("other", 5), "the ignore silenced an unrelated kind"
+    clock.t += offer_mod.BACKOFF_BASE_SECS
+    assert led.allowed("k", 5), "an ignore is one decline's worth of silence"
+
+
+def test_every_read_settles_an_unanswered_offer():
+    for read in (lambda led: led.allowed_any(5),
+                 lambda led: led.seen(_offer(action="other")),
+                 lambda led: led.record_delivered(_offer(kind="j", action="b"))):
+        clock, led = _ledger()
+        led.record_delivered(_offer())
+        clock.t += 61
+        read(led)
+        assert led._streak.get("k") == 1, "this read did not count the ignore"
+
+
+def test_an_answered_offer_is_not_counted_again_after_its_ttl():
+    clock, led = _ledger()
+    led.record_delivered(_offer())
+    led.record_outcome("k", False)  # declined in time
+    clock.t += 61
+    led.allowed("k", 5)
+    assert led._streak["k"] == 1, "a declined offer was counted twice"
+
+
+def test_an_ignore_is_counted_exactly_once():
+    clock, led = _ledger()
+    led.record_delivered(_offer())
+    clock.t += 61
+    led.allowed("k", 5)
+    led.allowed("k", 5)
+    led.allowed_any(5)
+    assert led._streak["k"] == 1
+
+
+def test_accept_before_ttl_clears_it_and_resets_the_streak():
+    clock, led = _ledger()
+    led.record_outcome("k", False)
+    clock.t += offer_mod.BACKOFF_BASE_SECS + 1
+    led.record_delivered(_offer())
+    led.record_outcome("k", True)
+    clock.t += 61
+    assert led.allowed("k", 5), "an accepted offer was later counted as ignored"
+    assert led._streak["k"] == 0

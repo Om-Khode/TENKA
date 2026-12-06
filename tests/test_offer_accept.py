@@ -132,6 +132,7 @@ def env(monkeypatch):
         offer = Offer(KIND, "Want me to open your notes?", action_text,
                       "editor", time.time() - age, ttl)
         act.pending_offer.set(offer, principal=LOCAL_PRINCIPAL)
+        ledger.record_delivered(offer)  # what `deliver_offer` does
         return offer
     e.arm = arm
 
@@ -253,6 +254,8 @@ async def test_late_yes_after_ttl_does_nothing(turn, env):
     the offer itself is past its TTL. "yes" is then just a word."""
     env.routes[ACTION] = ("computer_task", {"goal": ACTION})
     env.arm(age=200.0, ttl=120.0)
+    env.clock.t += 200.0  # the ledger's view of the same lapse
+    env.ledger.allowed_any(3)  # the analyzer's tick settles it first
     assert env.act.pending_offer.active, "control: the state is still armed"
 
     await turn("yes", _local_grants(), source="chat")
@@ -262,6 +265,51 @@ async def test_late_yes_after_ttl_does_nothing(turn, env):
         "the turn did not proceed with its own text")
     assert not env.act.pending_offer.active
     assert not env.ledger.allowed(KIND, 3), "a late answer was not an ignore"
+    assert env.ledger._streak[KIND] == 1, "the late answer was counted twice"
+
+
+# ─── Which words answer ──────────────────────────────────────────────────────
+
+async def _answer(env, text):
+    from assistant.actions.pending_handlers import handle_pending_offer
+    env.arm()
+    return await handle_pending_offer(text)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", [
+    "yes", "Yes!", "YEAH.", "yep", "yup", "Sure", "ok", "Okay!", "please do",
+    "Do it.", "go ahead", "Yes please!", "sure do", "Go for it!",
+])
+async def test_the_fixed_affirmations_accept(env, text):
+    from assistant.core.offer import Replay
+    resp = await _answer(env, text)
+    assert isinstance(resp, Replay) and resp.text == ACTION, (text, resp)
+    assert not env.act.pending_offer.active
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", [
+    "good morning", "right", "yes but wait, what time is it",
+    "sure, and also open my files",
+])
+async def test_an_utterance_that_merely_contains_yes_is_an_ignore(env, text):
+    """An accept runs an action nobody typed, so only the whole utterance
+    counts. These are ignores: cleared, counted, the turn keeps its text."""
+    resp = await _answer(env, text)
+    assert resp is None, f"{text!r} was taken as an answer: {resp!r}"
+    assert not env.act.pending_offer.active
+    assert not env.ledger.allowed(KIND, 3), "an ignore was not counted"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", [
+    "no", "Nope.", "no thanks", "Not now!", "cancel", "never mind", "stop",
+])
+async def test_the_fixed_declines_decline(env, text):
+    resp = await _answer(env, text)
+    assert resp == "Alright, I'll leave it.", (text, resp)
+    assert not env.ledger.allowed(KIND, 3)
 
 
 @pytest.mark.asyncio
