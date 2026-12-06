@@ -30,7 +30,8 @@ class Rig:
             self.store, reader=self.read, ask=self.ask,
             clock=lambda: self.now, synthetic=lambda: self.synthetic)
 
-    def read(self, *, limit, allowed):
+    def read(self, *, limit, allowed, skip_pid):
+        self.skip_pid = skip_pid
         if not allowed(self.app):
             return FocusText("not_allowed", self.app, "")
         self.reads += 1
@@ -200,6 +201,76 @@ def test_unreadable_control_asks_nothing(rig):
     rig.status = "protected"
     trigger(rig)
     assert rig.asks == []
+
+
+# ─── TENKA's own windows and recognisable secrets ───────────────────────────
+
+class _Element:
+    """A focused element in some process. Its text is asked for only through
+    `read_element`, which the reader reaches only past every refusal."""
+    def __init__(self, pid):
+        self.CurrentProcessId = pid
+        self.CurrentIsPassword = False
+
+
+def _fake_desktop(pid, read):
+    """`read_focused_control` with the desktop replaced: no window is read."""
+    import functools
+    from assistant.automation import focus_reader
+
+    def element_text(element, *, limit, uia):
+        read.append(element.CurrentProcessId)
+        return "ok", EXCERPT
+    return functools.partial(
+        focus_reader.read_focused_control,
+        get_focused=lambda: (_Element(pid), None),
+        process_name=lambda p: "someapp", foreground_name=lambda: "someapp"),         element_text
+
+
+@pytest.mark.parametrize("pid,reads", [("self", 0), ("other", 1)])
+def test_tenkas_own_process_is_never_read(rig, monkeypatch, pid, reads):
+    import os
+    from assistant.automation import focus_reader
+    read = []
+    reader, element_text = _fake_desktop(
+        os.getpid() if pid == "self" else os.getpid() + 100_000, read)
+    monkeypatch.setattr(focus_reader, "read_element", element_text)
+    rig.watcher._reader = reader
+    trigger(rig)
+    assert len(read) == reads and len(rig.asks) == reads
+
+
+def test_a_process_tenka_started_counts_as_its_own():
+    import os
+    import subprocess
+    import sys
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+    try:
+        assert aw._own_process(child.pid)
+    finally:
+        child.kill()
+        child.wait()
+    assert aw._own_process(os.getpid())
+    assert not aw._own_process(os.getppid()), "control: our parent is not ours"
+
+
+def test_the_watcher_hands_the_reader_its_own_process_check(rig):
+    trigger(rig)
+    assert rig.skip_pid is aw._own_process
+
+
+def test_a_secret_shaped_excerpt_is_masked_before_redaction(rig, monkeypatch):
+    from assistant.io.backup import phrase_shape  # noqa: F401 -- registers
+    phrase = ("legal winner thank year wave sausage worth useful legal winner "
+              "thank yellow")
+    seen = []
+    monkeypatch.setattr(aw, "redact_secrets_strict",
+                        lambda t: seen.append(t) or t)
+    rig.watcher._reader = lambda **kw: FocusText("ok", "someapp", phrase, "someapp")
+    trigger(rig)
+    assert rig.asks == [] and "winner" not in repr(seen)
 
 
 def test_excerpt_is_redacted_before_the_model(rig, monkeypatch):

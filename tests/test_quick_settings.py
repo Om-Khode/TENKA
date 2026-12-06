@@ -53,6 +53,7 @@ def test_a_newly_registered_quick_setting_appears_with_no_other_change(monkeypat
         "group": "Other", "control": "slider", "value": 3,
         "minimum": 1, "maximum": 5, "step": 1, "choices": [],
         "needs_restart": True, "live_values": [], "order": 999,
+        "waiting": False,
     }
     assert QuickSettings().save("brand_new_thing", 4) == {
         "saved": True, "reason": "", "needs_restart": True}
@@ -189,6 +190,43 @@ def test_a_failed_reload_reports_stored_and_needing_a_restart(monkeypatch):
     assert settings.get("camera_enabled") is False
 
 
+# ─── A value stored elsewhere and deliberately not applied ──────────────────
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key,value", [
+    ("tts_speed", 1.2),
+    ("notch_autohide", True),
+    ("notch_position", "40,-12"),           # a drag, as the notch sends it
+])
+async def test_a_save_here_does_not_apply_what_studio_left_waiting(key, value):
+    QuickSettings().save("camera_enabled", False)
+    outcome = await LiveSettingsRuntime().save({"camera_enabled": True})
+    assert outcome.restart_required == ["camera_enabled"], "control: it waits"
+    assert config.CAMERA_ENABLED is False
+
+    assert default_quick_settings().save(key, value)["saved"] is True
+    assert runtime_config.applied(key) == value, "control: this save applied"
+    assert config.CAMERA_ENABLED is False
+
+
+@pytest.mark.asyncio
+async def test_a_row_shows_the_running_value_and_says_one_is_waiting():
+    QuickSettings().save("camera_enabled", False)
+    await LiveSettingsRuntime().save({"camera_enabled": True})
+    row = _row(QuickSettings(), "camera_enabled")
+    assert (row["value"], row["waiting"]) == (False, True)
+
+    config.reload_runtime_settings()        # a restart, or a reload here
+    row = _row(QuickSettings(), "camera_enabled")
+    assert (row["value"], row["waiting"]) == (True, False)
+    assert config.CAMERA_ENABLED is True
+
+
+def test_rows_wait_for_nothing_after_a_save_here():
+    QuickSettings().save("tts_speed", 1.3)
+    assert not any(r["waiting"] for r in default_quick_settings().rows())
+
+
 # ─── Studio's save path ──────────────────────────────────────────────────────
 
 @pytest.mark.asyncio
@@ -254,8 +292,6 @@ REMOTE_LIVE = {
     "tts_speed": True,
     "vocal_voice_enabled": True,
     "personality": True,
-    "notch_position": True,
-    "notch_autohide": True,
     "camera_enabled": (False,),
     "proactive_enabled": (False,),
     "activity_enabled": (False,),

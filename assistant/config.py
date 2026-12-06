@@ -988,7 +988,6 @@ NOTCH_POSITION: str = _runtime_setting(
     description="Where the notch sits: top_left, top_center or top_right.",
     quick=_QuickSpec("Position", "Where the notch sits on screen.", "Notch",
                      "choice", choices=("top_left", "top_center", "top_right"), order=80),
-    remote_live=True,
 )
 
 NOTCH_AUTOHIDE: bool = _runtime_setting(
@@ -996,7 +995,6 @@ NOTCH_AUTOHIDE: bool = _runtime_setting(
     description="Hide the notch while there is nothing to show.",
     quick=_QuickSpec("Auto-hide", "Hide the notch while there is nothing to show.",
                      "Notch", "toggle", order=90),
-    remote_live=True,
 )
 
 # ─── Event monitor settings ───────────────────────────────────────────
@@ -1019,11 +1017,12 @@ def reload_runtime_settings(only: "set[str] | None" = None) -> None:
 
     `only` limits which settings are applied; the rest keep their current value.
     """
-    from .core.runtime_config import reload_all
+    from .core.runtime_config import mark_applied, reload_all
 
     new_values = reload_all()
     if only is not None:
         new_values = {k: v for k, v in new_values.items() if k in only}
+    mark_applied(new_values)
 
     global ASSISTANT_NAME, ASSISTANT_NAME_LOWER, ASSISTANT_NAME_DISPLAY
     global LISTEN_TO_EVERYONE, FOLLOWUP_TIMER, FOLLOW_UP_LISTEN_SECONDS

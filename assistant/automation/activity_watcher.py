@@ -2,18 +2,22 @@
 
 Listeners only record that something happened; one worker thread does the
 reading. Which keys were pressed is never looked at. The excerpt lives in local
-variables for one pass and is neither stored nor logged.
+variables for one pass and is neither stored nor logged. TENKA's own windows
+(the notch) are never read, and a recognisable secret is masked before
+anything else sees the excerpt.
 """
 from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import sys
 import threading
 import time
 from typing import Callable
 
 from .. import config
+from ..core import sensitive_input
 from ..core.activity import ActivityStore, parse_reading
 from ..core.redact import redact_secrets_strict
 from ..llm.contracts import ask_for_activity
@@ -35,6 +39,19 @@ def _synthetic_input() -> bool:
         if getattr(sys.modules.get(module), flag, False):
             return True
     return False
+
+
+def _own_process(pid: int) -> bool:
+    """TENKA itself, or a process it started -- the notch, where the person
+    types to TENKA. Never read as activity: that text is TENKA's own input."""
+    me = os.getpid()
+    if pid == me:
+        return True
+    try:
+        import psutil
+        return any(p.pid == me for p in psutil.Process(pid).parents())
+    except Exception:  # noqa: BLE001 -- gone, or not ours to inspect
+        return False
 
 
 def _policy(app: str) -> str:
@@ -67,9 +84,11 @@ class ActivityWatcher:
         ask: Callable = ask_for_activity,
         clock: Callable[[], float] = time.monotonic,
         synthetic: Callable[[], bool] = _synthetic_input,
+        own_process: Callable[[int], bool] = _own_process,
     ) -> None:
         self._store, self._reader, self._ask = store, reader, ask
         self._clock, self._synthetic = clock, synthetic
+        self._own_process = own_process
         self._lock = threading.Lock()
         self._keys = 0
         self._last_key = 0.0
@@ -132,11 +151,14 @@ class ActivityWatcher:
         if not config.ACTIVITY_ENABLED:
             return
         got = self._reader(limit=config.ACTIVITY_EXCERPT_CHARS,
-                           allowed=lambda app: _policy(app) != "off")
+                           allowed=lambda app: _policy(app) != "off",
+                           skip_pid=self._own_process)
         if got.status != "ok":
             logger.info("[ACTIVITY] nothing read from %s: %s", got.app, got.status)
             return
-        excerpt = redact_secrets_strict(got.text)
+        # A recognisable secret (a recovery phrase, a device token) becomes
+        # the placeholder -- too short to send -- before the pattern redaction.
+        excerpt = redact_secrets_strict(sensitive_input.masked(got.text))
         route = _route(got.app, got.window_app)
         if route == "off":
             return

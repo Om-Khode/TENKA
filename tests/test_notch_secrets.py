@@ -412,6 +412,24 @@ def test_card_buttons_do_nothing_while_acting(rig):
     assert ui_bus.is_open("s:1")
 
 
+def test_an_answer_the_full_queue_cannot_take_is_refused_to_the_card(rig):
+    sent = []
+    rig.control._send = sent.append
+    ui_bus.secret("s:1", "recovery_phrase", "Key", PHRASE, [], done_text="saved it")
+    ui_bus.ask_secret("a:1", "Unlock")
+    for i in range(notch_control.MAX_QUEUED_TURNS):
+        rig.queue.put(("stt", f"q{i}"))
+    rig.handle(type="card_done", card_id="s:1")
+    rig.handle(type="secret_input", card_id="a:1", text=PHRASE)
+    assert ("chat", "saved it") not in rig.queued()
+    assert sent == [{"type": "card_refused", "card_id": "s:1"},
+                    {"type": "card_refused", "card_id": "a:1"}]
+    # Room again: taken, and nothing refused.
+    sent.clear()
+    rig.handle(type="secret_input", card_id="a:1", text=PHRASE)
+    assert rig.queued() == [("chat", PHRASE)] and sent == []
+
+
 def test_done_on_a_confirm_card_or_unknown_card_does_nothing(rig):
     ui_bus.confirm("pending:destructive:1", "Delete?", ["confirm", "cancel"])
     rig.handle(type="card_done", card_id="pending:destructive:1")
@@ -555,6 +573,20 @@ def test_done_is_locked_until_a_save_succeeds(bridge, forbidden, tmp_path):
     bridge.finish(cid)
     bridge.finish(cid)                                    # once only
     assert bridge.sent == [{"type": "card_done", "card_id": cid}]
+
+
+def test_a_refused_done_can_be_pressed_again_at_once(bridge, forbidden, tmp_path):
+    cid = key_card(bridge, forbidden)
+    bridge.saveTo(cid, (tmp_path / "key.txt").as_uri())
+    bridge.finish(cid)
+    assert not bridge.privateCard["canDone"], "control: sent, waiting"
+    bridge.apply({"type": "card_refused", "card_id": "someone-else"})
+    assert not bridge.privateCard["canDone"]
+    bridge.apply({"type": "card_refused", "card_id": cid})
+    assert bridge.privateCard["canDone"]
+    assert bridge.privateCard["message"] == bridge_mod.REFUSED_NOTE
+    bridge.finish(cid)
+    assert bridge.sent == [{"type": "card_done", "card_id": cid}] * 2
 
 
 def test_a_successful_copy_unlocks_done_and_is_marked_private(bridge, forbidden):

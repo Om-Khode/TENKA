@@ -170,3 +170,21 @@ def test_unnamed_window_is_never_read():
     el = element("words")
     assert focused(el, lambda app: True, window="").status == "not_allowed"
     assert el.asked == []
+
+
+def test_a_skipped_process_is_refused_before_anything_is_asked():
+    el, named = element("words"), []
+    got = read_focused_control(limit=100, allowed=lambda a: True,
+                               get_focused=lambda: (el, UIA),
+                               foreground_name=lambda: "someapp",
+                               process_name=lambda pid: named.append(pid) or "someapp",
+                               skip_pid=lambda pid: pid == 7)
+    assert (got.status, got.text) == ("own_process", "")
+    assert el.asked == [] and named == []
+    other = Element(Pattern(Span("words")), pid=8)
+    got = read_focused_control(limit=100, allowed=lambda a: True,
+                               get_focused=lambda: (other, UIA),
+                               foreground_name=lambda: "someapp",
+                               process_name=lambda pid: "someapp",
+                               skip_pid=lambda pid: pid == 7)
+    assert (got.status, got.text) == ("ok", "words"), "control: others are read"

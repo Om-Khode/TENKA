@@ -34,6 +34,12 @@ def armed_for(principal: "str | None") -> bool:
     return any(s.active and s.owned_by(principal) for s in list(_states))
 
 
+def any_armed() -> bool:
+    """True while any question whose answer is a secret is open, for anyone.
+    A detector may read near-misses as the secret then, and only then."""
+    return any(s.active for s in list(_states))
+
+
 def looks_secret(text: str) -> bool:
     """True if any detector recognises `text`, regardless of who sent it."""
     return any(detector(text) for detector in list(_detectors))

@@ -105,15 +105,20 @@ def read_focused_control(
     get_focused: Callable = _get_focused,
     process_name: Callable[[int], str] = _process_name,
     foreground_name: Callable[[], str] = _foreground_name,
+    skip_pid: Callable[[int], bool] = lambda pid: False,
 ) -> FocusText:
     """`allowed(app)` is asked before the control's content is touched, for the
     process of the element about to be read and for the foreground window's.
     Focus can move after a trigger, and some apps render through a host process,
-    so the app the user configured may be either one."""
+    so the app the user configured may be either one. `skip_pid(pid)` refuses
+    an element by its process id before anything else is asked of it."""
     app = window = ""
     try:
         element, uia = get_focused()
-        app = process_name(element.CurrentProcessId)
+        pid = element.CurrentProcessId
+        if skip_pid(pid):
+            return FocusText("own_process", "", "")
+        app = process_name(pid)
         window = foreground_name()
         if not app or not window or not allowed(app) or not allowed(window):
             return FocusText("not_allowed", app, "", window)

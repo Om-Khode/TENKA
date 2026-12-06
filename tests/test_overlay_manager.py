@@ -321,6 +321,27 @@ def test_respawn_then_ready_replays_the_current_state(env):
         acting.__exit__(None, None, None)
 
 
+def test_a_repeated_ready_replays_nothing_and_reaches_no_handler(env):
+    got = []
+    bus = env["bus"]
+    m = env["make"]()
+    m.set_handler(got.append)
+    m.start()
+    proc = env["procs"][0]
+    assert not m.is_ready()
+    bus.confirm("pending:q", "Delete it?", ("yes", "no"))
+    _ready(m, proc)
+    assert m.is_ready()
+    replayed = lambda: [e for e in proc.stdin.events() if e["type"] == "confirm"]
+    assert until(lambda: len(replayed()) == 1)
+    proc.say({"type": "ready"})
+    proc.say({"type": "stop"})                  # a marker after the repeat
+    assert until(lambda: got and got[-1]["type"] == "stop")
+    assert [e["type"] for e in got] == ["ready", "stop"]
+    time.sleep(0.1)
+    assert len(replayed()) == 1, "replayed twice"
+
+
 def test_respawn_budget_still_holds(env):
     m = env["make"]()
     m.start()
