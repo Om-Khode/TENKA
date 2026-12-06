@@ -56,7 +56,10 @@ def read_element(element, *, limit: int, uia) -> tuple[str, str]:
         text = span.GetText(limit * 4)
     except Exception as e:  # noqa: BLE001 -- type only: a message can quote text
         return f"error:{type(e).__name__}", ""
-    text = " ".join(text.split())[-limit:]
+    # Spaces collapsed within each line; line breaks kept, so a secret that
+    # sits on a line of its own can still be told apart from the rest.
+    lines = (" ".join(line.split()) for line in text.splitlines())
+    text = "\n".join(line for line in lines if line)[-limit:]
     return ("ok", text) if text else ("empty", "")
 
 

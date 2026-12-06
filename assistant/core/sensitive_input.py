@@ -52,6 +52,16 @@ def masked(text: str) -> str:
     return PLACEHOLDER if text and looks_secret(text) else text
 
 
+def masked_lines(text: str) -> str:
+    """`text` with each line a detector recognises replaced by the
+    placeholder. For text read off the screen, where a secret is often one
+    line among others (a saved key file: a title, the key, a warning)."""
+    if not text:
+        return text
+    return "\n".join(masked(line.strip()) if line.strip() else line
+                     for line in text.split("\n"))
+
+
 def is_sensitive(text: str, principal: "str | None") -> bool:
     return armed_for(principal) or looks_secret(text)
 

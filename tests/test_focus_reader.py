@@ -118,7 +118,9 @@ def test_missing_pattern_or_caret(pattern, status):
 
 
 def test_whitespace_is_collapsed_and_blank_is_empty():
-    assert read(element("a    \r\n\n   b  ")) == ("ok", "a b")
+    # Line breaks are kept (blank lines dropped): a secret on a line of its
+    # own must still be recognisable as one.
+    assert read(element("a    \r\n\n   b  ")) == ("ok", "a\nb")
     assert read(element("   \r\n   ")) == ("empty", "")
 
 

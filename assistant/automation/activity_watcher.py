@@ -157,8 +157,9 @@ class ActivityWatcher:
             logger.info("[ACTIVITY] nothing read from %s: %s", got.app, got.status)
             return
         # A recognisable secret (a recovery phrase, a device token) becomes
-        # the placeholder -- too short to send -- before the pattern redaction.
-        excerpt = redact_secrets_strict(sensitive_input.masked(got.text))
+        # the placeholder before the pattern redaction -- line by line, since
+        # it may be one line among others (a saved key file).
+        excerpt = redact_secrets_strict(sensitive_input.masked_lines(got.text))
         route = _route(got.app, got.window_app)
         if route == "off":
             return

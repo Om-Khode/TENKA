@@ -273,6 +273,63 @@ def test_a_secret_shaped_excerpt_is_masked_before_redaction(rig, monkeypatch):
     assert rig.asks == [] and "winner" not in repr(seen)
 
 
+class _TextElement:
+    """A focused text control holding `text`, caret at its end, read through
+    the real `read_element`. No UI Automation."""
+    CurrentIsPassword = False
+
+    def __init__(self, text):
+        self.text = text
+
+    def GetCurrentPattern(self, _id):
+        return self
+
+    def QueryInterface(self, _iface):
+        return self
+
+    DocumentRange = object()
+
+    def GetSelection(self):
+        owner = self
+
+        class _Selection:
+            Length = 1
+
+            def GetElement(self, _i):
+                return owner
+        return _Selection()
+
+    def Clone(self):
+        return self
+
+    def MoveEndpointByUnit(self, *_):
+        pass
+
+    def CompareEndpoints(self, *_):
+        return 0
+
+    def GetText(self, _n):
+        return self.text
+
+
+def test_a_recovery_file_open_in_an_editor_reaches_the_model_without_the_key(rig):
+    from assistant.automation import focus_reader
+    from assistant.io.backup import phrase_shape  # noqa: F401 -- registers
+    from assistant.io.overlay import secret_file
+    phrase = ("legal winner thank year wave sausage worth useful legal winner "
+              "thank yellow")
+    file_text = secret_file.recovery_file_text(phrase).replace("\n", "\r\n")
+    status, excerpt = focus_reader.read_element(
+        _TextElement(file_text), limit=600, uia=focus_reader._Constants)
+    assert status == "ok" and "winner" in excerpt, "control: the key was read"
+    rig.watcher._reader = lambda **kw: FocusText("ok", "someapp", excerpt, "someapp")
+    trigger(rig)
+    assert len(rig.asks) == 1, "the rest of the file still counts as activity"
+    sent = rig.asks[0][0]
+    assert "winner" not in sent and "yellow" not in sent
+    assert secret_file.RECOVERY_FILE_HEADER in sent
+
+
 def test_excerpt_is_redacted_before_the_model(rig, monkeypatch):
     monkeypatch.setattr(aw, "redact_secrets_strict", lambda t: "clean replacement text here")
     trigger(rig)
