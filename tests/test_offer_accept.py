@@ -13,6 +13,7 @@ the real one, and that test fakes what the real one reads.
 
 Run with:  py -3.11 -m pytest tests/test_offer_accept.py -v
 """
+import asyncio
 import inspect
 import os
 import pathlib
@@ -31,7 +32,9 @@ if str(_ROOT / "tests") not in sys.path:
     sys.path.insert(0, str(_ROOT / "tests"))
 
 from assistant.core.capabilities import Capability  # noqa: E402
-from assistant.core.offer import BACKOFF_BASE_SECS, Offer, OfferLedger  # noqa: E402
+from assistant.core.offer import (  # noqa: E402
+    BACKOFF_BASE_SECS, REPLAY_MARKER, Offer, OfferLedger,
+)
 from assistant.core.principal import LOCAL_PRINCIPAL  # noqa: E402
 
 # The 6a.5 harness: one real turn through main.py with only the edges stubbed.
@@ -109,14 +112,25 @@ def env(monkeypatch):
     monkeypatch.setattr(main_mod._task_store, "begin", lambda *a, **k: None)
     monkeypatch.setattr(main_mod._task_store, "finish", lambda *a, **k: None)
 
-    async def _no_ingest(*a, **k):
-        return None
-    monkeypatch.setattr(knowledge_graph, "ingest_turn", _no_ingest)
+    # Everything that learns from a turn, recorded: a replayed turn's words
+    # are the model's, so none of these may see them as the user's.
+    learned: list[tuple[str, str]] = []
+
+    async def _ingest(text, *a, **k):
+        learned.append(("kg", text))
+    monkeypatch.setattr(knowledge_graph, "ingest_turn", _ingest)
+
+    async def _extract_facts(text, *a, **k):
+        learned.append(("facts", text))
+        return []
+    monkeypatch.setattr(main_mod.llm, "extract_facts", _extract_facts)
     monkeypatch.setattr(personality, "increment_conversation_count", lambda: 0)
     monkeypatch.setattr(personality, "get_metadata", lambda k: None)
     monkeypatch.setattr(personality, "set_metadata", lambda k, v: None)
-    monkeypatch.setattr(personality, "process_turn", lambda *a, **k: None)
-    monkeypatch.setattr(preferences, "check_for_corrections", lambda *a, **k: None)
+    monkeypatch.setattr(personality, "process_turn",
+                        lambda text, *a, **k: learned.append(("personality", text)))
+    monkeypatch.setattr(preferences, "check_for_corrections",
+                        lambda text, *a, **k: learned.append(("preferences", text)))
     monkeypatch.setattr(memory, "get_recent", lambda *a, **k: [])
     monkeypatch.setattr(file_manager, "is_protected_path", lambda p: False)
 
@@ -126,7 +140,7 @@ def env(monkeypatch):
     e = _Env()
     e.act, e.main, e.clock, e.ledger = act, main_mod, clock, ledger
     e.detected, e.routes, e.dispatched = detected, routes, dispatched
-    e.passthrough, e.ran_code = passthrough, ran_code
+    e.passthrough, e.ran_code, e.learned = passthrough, ran_code, learned
 
     def arm(action_text: str = ACTION, *, age: float = 0.0, ttl: float = 120.0):
         offer = Offer(KIND, "Want me to open your notes?", action_text,
@@ -171,7 +185,9 @@ async def test_yes_from_owner_runs_one_turn_with_action_text(turn, env):
     assert [d["intent"] for d in env.dispatched] == ["computer_task"], (
         f"expected exactly one dispatch of the action: {env.dispatched}")
     assert env.dispatched[0]["params"]["goal"] == ACTION
-    assert ACTION in _saved_user_inputs(run), "the replayed turn was not recorded"
+    assert f"{REPLAY_MARKER} {ACTION}" in _saved_user_inputs(run), (
+        f"the replayed turn was not recorded as one: {_saved_user_inputs(run)}")
+    assert ACTION not in _saved_user_inputs(run), "stored as if the user said it"
     assert not env.act.pending_offer.active, "the offer is still armed"
     assert env.ledger.allowed(KIND, 3), "an accept must not silence the kind"
 
@@ -370,3 +386,56 @@ async def test_accept_does_not_use_local_grants(turn, env):
     for forbidden in ("LOCAL_GRANTS", "set_grants", "run_turn",
                       "run_local_intent", "execute(", "execute_code_task"):
         assert forbidden not in src, f"handle_pending_offer mentions {forbidden}"
+
+
+# ─── Fix round 2: a replayed turn is marked and teaches nothing ─────────────
+
+def _small_talk_edges(monkeypatch, env):
+    """The conversational path, with its model and audio edges faked. Small
+    talk is where facts are extracted, so it is the path to test that on."""
+    from assistant import knowledge_graph
+    from assistant.io.audio import streaming
+    env.routes[ACTION] = ("small_talk", {})
+
+    async def _messages():
+        return [], None
+    monkeypatch.setattr(env.main, "_build_conversation_messages", _messages)
+    monkeypatch.setattr(env.main, "_build_facts_context", lambda: "")
+    monkeypatch.setattr(knowledge_graph, "build_kg_context", lambda t: None)
+
+    async def _stream(*a, **k):
+        for chunk in ("[neutral] ", "Sure."):
+            yield chunk
+    monkeypatch.setattr(env.main.llm, "stream_for_small_talk", _stream)
+
+    async def _speak_streaming(tokens, bridge=None, emotion="neutral"):
+        return True, "".join([t async for t in tokens])
+    monkeypatch.setattr(streaming, "speak_streaming", _speak_streaming)
+
+
+@pytest.mark.asyncio
+async def test_a_replayed_turn_teaches_nothing(turn, env, monkeypatch):
+    _small_talk_edges(monkeypatch, env)
+    env.arm()
+
+    run = await turn("yes", _local_grants(), source="chat")
+    await asyncio.sleep(0)  # let fire-and-forget KG ingestion run
+
+    assert env.detected == ["yes", ACTION], "control: the offer was accepted"
+    assert f"{REPLAY_MARKER} {ACTION}" in _saved_user_inputs(run)
+    taught = [(k, t) for k, t in env.learned if ACTION in (t or "")]
+    assert taught == [], f"learned from the model's words as the user's: {taught}"
+
+
+@pytest.mark.asyncio
+async def test_the_same_words_typed_by_the_user_still_teach(turn, env, monkeypatch):
+    """Control for the test above: the fakes do record, and an ordinary turn
+    is unchanged -- unmarked, and learned from."""
+    _small_talk_edges(monkeypatch, env)
+
+    run = await turn(ACTION, _local_grants(), source="chat")
+    await asyncio.sleep(0)  # let fire-and-forget KG ingestion run
+
+    assert ACTION in _saved_user_inputs(run)
+    kinds = {k for k, t in env.learned if t == ACTION}
+    assert kinds == {"kg", "facts", "personality", "preferences"}, env.learned

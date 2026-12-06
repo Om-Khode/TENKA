@@ -170,3 +170,62 @@ def test_accept_before_ttl_clears_it_and_resets_the_streak():
     clock.t += 61
     assert led.allowed("k", 5), "an accepted offer was later counted as ignored"
     assert led._streak["k"] == 0
+
+
+# ─── Fix round 2: no slash commands, one count under concurrency ────────────
+
+def test_an_action_that_is_a_slash_command_makes_no_offer():
+    for action in ("/studio revoke all", "  /set x", "\n/reset"):
+        assert make_offer("k", "t", action, context_app="", now=0, ttl_secs=1) is None, action
+    ok = make_offer("k", "t", "remind me at 5 / 6", context_app="", now=0, ttl_secs=1)
+    assert ok is not None and ok.action_text == "remind me at 5 / 6"
+
+
+class _StallingDict(dict):
+    """`items()` holds the first caller until a second caller arrives (or a
+    short timeout), so two unlocked sweeps both snapshot the same expired
+    entry before either removes it. With the ledger locked, the second caller
+    never reaches `items()` while the first is inside, and the wait times out."""
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        import threading
+        self._calls = 0
+        self._second = threading.Event()
+
+    def items(self):
+        self._calls += 1
+        snapshot = list(super().items())  # what the caller is about to act on
+        if self._calls == 1:
+            self._second.wait(0.5)
+        else:
+            self._second.set()
+        return snapshot
+
+
+def test_two_concurrent_sweeps_count_one_ignore():
+    import threading
+    clock, led = _ledger()
+    led.record_delivered(_offer())
+    led._open = _StallingDict(led._open)
+    clock.t += 61
+    errors = []
+
+    def sweep():
+        try:
+            led.allowed("k", 5)
+        except Exception as e:  # noqa: BLE001 -- the failure being tested for
+            errors.append(e)
+
+    threads = [threading.Thread(target=sweep) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(5)
+    assert errors == [], f"a concurrent sweep raised: {errors!r}"
+    assert led._streak["k"] == 1, "two sweeps counted the same ignore twice"
+
+
+def test_the_shared_state_timeout_is_the_pending_states():
+    import assistant.actions as act
+    assert act.pending_offer.timeout == offer_mod.OFFER_STATE_TIMEOUT_SECS

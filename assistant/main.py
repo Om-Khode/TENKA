@@ -61,7 +61,7 @@ from . import knowledge_graph
 from datetime import datetime as _dt
 from .core.abort import abort
 from .core.capabilities import Capability
-from .core.offer import Replay
+from .core.offer import REPLAY_MARKER, Replay
 from .core.redact import redact_secrets
 from .core import sensitive_input
 from .io.backup import phrase_shape as _phrase_shape  # noqa: F401 -- registers the detector
@@ -1567,7 +1567,8 @@ async def process_text_from_queue(source: str, transcription: str, bridge: Unity
         # An accepted offer: the same turn again, now with the offered text,
         # under the authority already installed -- never a fresh install, and
         # never more than once.
-        again = await _turn_pipeline(source, result.text, bridge, None)
+        again = await _turn_pipeline(source, result.text, bridge, None,
+                                     replayed=True)
         if isinstance(again, Replay):
             logger.warning("[OFFER] A replayed turn asked to replay again; dropped")
             return None
@@ -1584,7 +1585,7 @@ async def process_text_from_queue(source: str, transcription: str, bridge: Unity
 
 
 async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
-                         stt_ms: int | None = None):
+                         stt_ms: int | None = None, replayed: bool = False):
     """
     Run Intent → Policy → Action/LLM → TTS → Unity animations
 
@@ -1624,6 +1625,12 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
     _sensitive = sensitive_input.is_sensitive(
         transcription, _actions_module.current_principal.get())
     _recorded = sensitive_input.PLACEHOLDER if _sensitive else transcription
+    # `replayed`: this pass runs an accepted offer's action text. The words are
+    # the model's, so the stored row is marked and never reads as user voice,
+    # and nothing below learns from them (facts, the graph, personality,
+    # preference corrections). Every check still runs as on any other turn.
+    if replayed and not _sensitive:
+        _recorded = f"{REPLAY_MARKER} {transcription}"
     _tracker = _telemetry.TurnTracker(
         session_id=session_mod.get_current_session_id(),
         input_modality="voice" if source == "stt" else "text",
@@ -1876,7 +1883,7 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                 # this is the record that id's re-read actually needs --
                 # matching how the pending-handler chain below saves a
                 # turn, not a new mechanism.
-                memory.save_turn(transcription, "slash_command", response,
+                memory.save_turn(_recorded, "slash_command", response,
                                  session_mod.get_current_session_id())
             else:
                 # Depth behind the source check above, not a replacement for
@@ -2416,7 +2423,7 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                     return
 
                 memory.save_turn(
-                    transcription, mem_intent, resp,
+                    _recorded, mem_intent, resp,
                     session_mod.get_current_session_id(),
                 )
                 pending_handled = True
@@ -2495,7 +2502,7 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                 # Keyed on the allow-list rather than `== "studio"`, so a
                 # transport added later records its refusals instead of
                 # silently dropping them and speaking them here.
-                memory.save_turn(transcription, intent_result.intent,
+                memory.save_turn(_recorded, intent_result.intent,
                                  policy.safe_response,
                                  session_mod.get_current_session_id())
             else:
@@ -2852,7 +2859,7 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                 )
             try:
                 conv_row_id = memory.save_turn(
-                    user_input=transcription,
+                    user_input=_recorded,
                     intent=intent_result.intent,
                     response=clean_response,
                     session_id=session_id,
@@ -2872,6 +2879,8 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
             # replies (web_search, set_reminder, code_executor, store_memory,
             # planner, ...) get skipped — they produce ephemeral output that
             # pollutes the graph.
+            if replayed:
+                return
             try:
                 asyncio.create_task(knowledge_graph.ingest_turn(
                     transcription, "user_msg",
@@ -2916,7 +2925,8 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
         # Only on conversational intents — no point extracting from tool commands
         # Deferred for streaming path — runs after speak_streaming returns
         _facts_extracted = False
-        if not _use_streaming and intent_result.intent in ("small_talk", "unknown"):
+        if (not _use_streaming and not replayed
+                and intent_result.intent in ("small_talk", "unknown")):
             try:
                 _facts_extracted = await _extract_and_store_facts(transcription) > 0
             except Exception as e:
@@ -2939,6 +2949,8 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
             if _personality_noted:
                 return
             _personality_noted = True
+            if replayed:
+                return
             logger.info("[PERSONALITY] Turn noted (facts_extracted=%s)",
                         facts_extracted)
             try:
@@ -2954,9 +2966,10 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
 
         # Instant preference learning from explicit corrections
         try:
-            preferences.check_for_corrections(
-                transcription, intent_result.intent, intent_result.params
-            )
+            if not replayed:
+                preferences.check_for_corrections(
+                    transcription, intent_result.intent, intent_result.params
+                )
         except Exception as e:
             logger.debug(f"Correction check failed (non-critical): {e}")
 
@@ -3045,8 +3058,9 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                 # Deferred fact extraction — runs after audio finishes
                 _streamed_facts = 0
                 try:
-                    _streamed_facts = await _extract_and_store_facts(
-                        transcription)
+                    if not replayed:
+                        _streamed_facts = await _extract_and_store_facts(
+                            transcription)
                 except Exception as e:
                     logger.debug(f"Fact extraction failed (non-critical): {e}")
                 # ...and only now can personality be told what this turn
@@ -3290,6 +3304,11 @@ def _quiet_signals() -> tuple[bool, bool, bool, bool]:
             pending_registry.any_active())
 
 
+def offer_prompt(offer) -> str:
+    """The one line an offer is shown or spoken as."""
+    return f"{offer.text} Say yes and I'll: {offer.action_text}"
+
+
 async def deliver_offer(offer, *, now: float, signals, snapshot,
                         speak, show) -> bool:
     """Show one unsolicited offer as a yes/no question, if this is still the
@@ -3328,11 +3347,14 @@ async def deliver_offer(offer, *, now: float, signals, snapshot,
     with ui_bus.turn():
         if not try_arm(state, offer, principal=_actions_module.LOCAL_PRINCIPAL):
             return False
+        # What she says AND exactly what "yes" will run, in one line: a "yes"
+        # may never consent to text other than the text that is replayed.
+        line = offer_prompt(offer)
         try:
             if voice:
-                await speak(offer.text)
+                await speak(line)
             else:
-                show(offer.text)
+                show(line)
         except Exception as e:  # noqa: BLE001 -- the drain loop must survive
             logger.warning("[PROACTIVE] Offer not delivered: %s", type(e).__name__)
             try_clear(state, principal=_actions_module.LOCAL_PRINCIPAL)

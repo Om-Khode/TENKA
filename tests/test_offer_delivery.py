@@ -42,6 +42,13 @@ def offer(text="Want me to remind you about the report at 5?", *,
     return Offer("deadline", text, action, app, composed_at, ttl)
 
 
+def shown(o):
+    """The one line a person sees or hears for an offer: what she says AND
+    exactly what "yes" will run. Spelled out here, not imported, so a change
+    to the template is a change to this test."""
+    return f"{o.text} Say yes and I'll: {o.action_text}"
+
+
 def snap(app=APP):
     return WorldState(app=app, activity="writing", topic=None, guess=None,
                       since=0.0, observed_at=0.0)
@@ -189,7 +196,7 @@ async def test_open_gate_offer_through_the_drain_is_shown_and_armed(
     await main._drain_proactive_queue(bridge=None)
     assert actions.pending_offer.payload is o
     assert actions.pending_offer.owned_by(LOCAL_PRINCIPAL)
-    assert [e["text"] for e in events if e["type"] == "reply"] == [o.text]
+    assert [e["text"] for e in events if e["type"] == "reply"] == [shown(o)]
     confirms = [e for e in events if e["type"] == "confirm"]
     assert len(confirms) == 1 and confirms[0]["answers"] == ["yes", "no"]
     assert _drain_queue() == []
@@ -244,7 +251,7 @@ async def test_delivery_arms_before_show(events):
     calls = Calls()
     o = offer()
     assert await deliver(o, calls) is True
-    assert calls.log == [("show", o.text, True)], "armed before it was shown"
+    assert calls.log == [("show", shown(o), True)], "armed before it was shown"
     assert actions.pending_offer.payload is o
     assert actions.pending_offer.principal == LOCAL_PRINCIPAL
     assert proactive.ledger.seen(o)
@@ -266,7 +273,7 @@ async def test_the_card_is_published_with_the_shown_reply(events):
     kinds = [e["type"] for e in events]
     assert kinds.index("reply") < kinds.index("confirm")
     confirm = next(e for e in events if e["type"] == "confirm")
-    assert confirm["prompt"] == o.text and confirm["answers"] == ["yes", "no"]
+    assert confirm["prompt"] == shown(o) and confirm["answers"] == ["yes", "no"]
 
 
 @pytest.mark.asyncio
@@ -298,7 +305,7 @@ async def test_missing_notch_does_not_raise_and_still_arms_or_disarms_consistent
     o = offer()
     calls = Calls(show_raises=RuntimeError("no notch"))
     assert await deliver(o, calls) is False
-    assert calls.log == [("show", o.text, True)]
+    assert calls.log == [("show", shown(o), True)]
     assert not actions.pending_offer.active, "a failure after arming disarms"
     assert not proactive.ledger.seen(o), "an undelivered offer is not counted"
 
@@ -429,3 +436,22 @@ def test_the_gate_can_open_end_to_end_with_a_running_watcher(monkeypatch):
         if watcher is not None:
             watcher.stop()
         world.register(None)
+
+
+# ─── Fix round 2: consent shows what runs ───────────────────────────────────
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("voice", [False, True])
+async def test_every_delivery_path_names_the_action_verbatim(monkeypatch, voice):
+    """"Yes" replays `action_text`, so the person must have been shown or told
+    exactly that text -- on the notch-only path and the spoken one alike."""
+    o = offer("Want a hand with the report?",
+              action="delete the report draft and email Sam")
+    if voice:
+        monkeypatch.setattr(main, "_last_voice_turn_ts", NOW - 5)
+    calls = Calls()
+    assert await deliver(o, calls) is True
+    assert len(calls.log) == 1 and calls.log[0][0] == ("speak" if voice else "show")
+    said = calls.log[0][1]
+    assert said == shown(o)
+    assert o.action_text in said and o.text in said
