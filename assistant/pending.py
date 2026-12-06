@@ -31,7 +31,9 @@ import logging
 import time
 from typing import Generic, Optional, TypeVar
 
-from .core.principal import current_principal
+from .core import sensitive_input as _sensitive_input
+from .core.principal import LOCAL_PRINCIPAL, current_principal
+from .io.ui_bus import ui_bus as _ui_bus
 
 logger = logging.getLogger(__name__)
 
@@ -75,13 +77,27 @@ AMBIENT_PRINCIPAL = _AmbientPrincipal()
 class PendingState(Generic[T]):
     """Single multi-turn interaction state."""
 
-    def __init__(self, name: str, timeout: float):
+    def __init__(self, name: str, timeout: float,
+                 sensitive_input: bool = False,
+                 answers: "tuple[str, ...] | None" = None):
         self.name = name
+        # What the notch's buttons may send to answer this question -- the
+        # same text the keyboard would. `None`: no card. Only a genuine
+        # yes/confirm question declares any; a question whose answer is a
+        # name, a path or a pasted value is answered by typing.
+        self.answers = tuple(answers) if answers is not None else None
+        # The answer is a secret: while armed it is never logged or stored.
+        self.sensitive_input = sensitive_input
+        if sensitive_input:
+            _sensitive_input.register(self)
         self.timeout = timeout
         self._payload: Optional[T] = None
         self._ts: float = 0.0
         self._principal: Optional[str] = None
         self._foreign_attempts: int = 0
+        # Bumped on every arm: a card names the question, not the state, so
+        # a button pressed on a replaced card cannot answer its successor.
+        self._arm_seq: int = 0
 
     def set(self, payload: T, *,
             principal: "Optional[str] | _AmbientPrincipal" = AMBIENT_PRINCIPAL,
@@ -114,6 +130,41 @@ class PendingState(Generic[T]):
                            if isinstance(principal, _AmbientPrincipal)
                            else principal)
         self._foreign_attempts = 0
+        previous_card = self.card_id
+        self._arm_seq += 1
+        # Ends the card of the question this one replaces -- a confirmation,
+        # or a private card its handler opened under this id -- before the
+        # new one is announced. A no-op if none was shown.
+        _ui_bus.close_card(previous_card, "replaced")
+        self._announce()
+
+    # ─── The notch's confirmation card ───────────────────────────────────
+    # Announced here, where every arm and every end passes, rather than at
+    # the ~18 arming sites. Only a question that declares `answers` and that
+    # the person at this machine owns gets a card: a device's question is the
+    # device's to answer, and a secret's answer is never typed into a card --
+    # it gets `ask_secret`.
+
+    @property
+    def card_id(self) -> str:
+        """The card of the question armed now: `pending:<name>:<arm>`."""
+        return f"pending:{self.name}:{self._arm_seq}"
+
+    def _has_card(self) -> bool:
+        return self.answers is not None and not self.sensitive_input
+
+    def _announce(self) -> None:
+        # A question armed by anyone else gets no card; `set` has already
+        # closed the card of the one it replaced.
+        if self._has_card() and self._principal == LOCAL_PRINCIPAL:
+            _ui_bus.arm_confirm(self.card_id, self.answers)
+
+    def reask(self) -> None:
+        """Its handler answered and the question is still open: the reply
+        about to be given is its new prompt. Called by the dispatch loop."""
+        if (self._has_card() and self.active
+                and self.owned_by(LOCAL_PRINCIPAL)):
+            _ui_bus.reask_confirm(self.card_id, self.answers)
 
     def touch(self) -> None:
         """Reset the timeout without changing the payload (for re-prompts).
@@ -127,10 +178,14 @@ class PendingState(Generic[T]):
 
     def clear(self) -> None:
         """End the pending state."""
+        self._end("closed")
+
+    def _end(self, reason: str) -> None:
         self._payload = None
         self._ts = 0.0
         self._principal = None
         self._foreign_attempts = 0
+        _ui_bus.close_card(self.card_id, reason)
 
     def note_foreign_attempt(self) -> None:
         """Somebody who does not own this state just tried to answer it.
@@ -176,7 +231,7 @@ class PendingState(Generic[T]):
         if self._payload is None:
             return None
         if time.time() - self._ts > self.timeout:
-            self.clear()
+            self._end("expired")
             return None
         return self._payload
 
@@ -219,6 +274,18 @@ class PendingState(Generic[T]):
         if self._payload is None:
             return 0.0
         return time.time() - self._ts
+
+
+# ─── Whose question is it ────────────────────────────────────────────────
+
+def asked_here(state: "PendingState") -> bool:
+    """Is `state` an open question to the person at this machine?
+
+    What decides whether something meant only for this screen -- a private
+    card, a pairing code -- may be produced for it at all. A device's
+    question is answered from the device, and its secret is not this
+    machine's to show."""
+    return state.active and state.owned_by(LOCAL_PRINCIPAL)
 
 
 # ─── Arming without clobbering another principal's open question ─────────
@@ -389,6 +456,26 @@ class PendingRegistry:
 
     def names(self) -> list[str]:
         return list(self._states.keys())
+
+    def close_expired_cards(self) -> int:
+        """Close the notch card of every question past its timeout.
+
+        Expiry is otherwise lazy -- a state ends when something reads it -- so
+        without this a card would offer buttons for a question that has
+        already lapsed. Covers confirmations and the private cards a handler
+        opens under its state's `card_id` (a secret waiting to be saved, a
+        hidden input), which is why no state is skipped: `close_card_if` is a
+        no-op for a card that is not open. Safe from any thread: it reads
+        `age` and never clears the state itself (the next read does, and its
+        `close_card` is then a no-op). Returns how many cards it closed.
+        """
+        closed = 0
+        for state in list(self._states.values()):
+            if _ui_bus.close_card_if(
+                    state.card_id, "expired",
+                    lambda s=state: s.age > s.timeout):
+                closed += 1
+        return closed
 
 
 # Module-level singleton — the shared registry every PendingState joins.

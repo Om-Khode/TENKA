@@ -32,6 +32,14 @@ _CANCEL_RE = re.compile(r"\b(cancel|never\s*mind|nevermind|forget it|stop|abort)
 _NEGATION_RE = re.compile(r"\b(no|not|don'?t|dont|nope|haven'?t|havent|nah|yet)\b")
 
 
+def _is_cancel(text: str) -> bool:
+    """A request to stop -- not a phrase that happens to hold such a word.
+    "cancel" is itself on the recovery wordlist."""
+    from ..io.backup.phrase_shape import looks_like_recovery_phrase
+    return (not looks_like_recovery_phrase(text)
+            and bool(_CANCEL_RE.search(text.strip().lower())))
+
+
 async def handle_pending_backup_confirm_phrase(text: str, bridge=None) -> str | None:
     import assistant.actions as _act
 
@@ -47,8 +55,8 @@ async def handle_pending_backup_confirm_phrase(text: str, bridge=None) -> str | 
     if not is_yes:
         _act.pending_backup_confirm_phrase.touch()
         return (
-            "Take your time — write the phrase down somewhere safe, then say "
-            "'saved it' when you're ready to continue."
+            "Take your time — save or write the phrase down somewhere safe, "
+            "then press Done or say 'saved it' when you're ready to continue."
         )
 
     # Only now is the key cached: until the user confirms, an abandoned or
@@ -105,8 +113,8 @@ async def handle_pending_backup_oauth(text: str, bridge=None) -> str | None:
             _act.pending_backup_oauth.payload["step"] = "client_id"
             return "Great — please paste your Google OAuth app's client ID."
         elif is_no:
-            import webbrowser
-            webbrowser.open("https://console.cloud.google.com/apis/credentials")
+            from .pending_handlers import open_setup_page
+            open_setup_page("https://console.cloud.google.com/apis/credentials")
             _act.pending_backup_oauth.payload["step"] = "client_id"
             return (
                 "I've opened the Google Cloud credentials page. Create an OAuth "
@@ -139,8 +147,8 @@ async def handle_pending_backup_oauth(text: str, bridge=None) -> str | None:
             _act.pending_backup_oauth.clear()
             return "Something went wrong building the authorization URL. Please try again."
 
-        import webbrowser
-        webbrowser.open(setup_url)
+        from .pending_handlers import open_setup_page
+        open_setup_page(setup_url)
         _act.pending_backup_oauth.payload["step"] = "auth_code"
         return (
             "I've opened the authorization page. Log in, approve access, then "
@@ -220,7 +228,7 @@ async def handle_pending_backup_unlock_phrase(text: str, bridge=None) -> str | N
     if not _act.pending_backup_unlock_phrase.active:
         return None
 
-    if _CANCEL_RE.search(text.strip().lower()):
+    if _is_cancel(text):
         _act.pending_backup_unlock_phrase.clear()
         return "Okay, backup stays locked for now."
 
@@ -248,7 +256,7 @@ async def handle_pending_backup_restore_phrase(text: str, bridge=None) -> str | 
     if not _act.pending_backup_restore_phrase.active:
         return None
 
-    if _CANCEL_RE.search(text.strip().lower()):
+    if _is_cancel(text):
         _act.pending_backup_restore_phrase.clear()
         return "Okay, nothing was restored."
 

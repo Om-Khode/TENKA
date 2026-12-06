@@ -138,7 +138,7 @@ The wake-word model file is `assistant/models/<assistant_name>.onnx` — default
 
 | Var | Layer | Default | Purpose |
 |---|---|---|---|
-| `CAMERA_ENABLED` | env + runtime | `true` | Master switch for camera + face recognition. Off saves CPU and improves privacy. **Restart required**. |
+| `CAMERA_ENABLED` | env + runtime | `true` | Master switch for camera + face recognition. Off saves CPU and improves privacy. `/set` applies at once; from Studio only turning it off does, turning it on waits for a restart. |
 | `CAMERA_INDEX` | env | `0` | Which camera to use if you have multiple. |
 | `CAMERA_MAX_WIDTH` | env | `1280` | Frame width cap. Lower = less CPU. |
 | `FACE_RECOGNITION_TOLERANCE` | env + runtime | `0.5` | Match strictness (0.4 strict — 0.6 loose). Lower = fewer false positives but more rejections of you on bad lighting. |
@@ -171,6 +171,17 @@ Voiceprint storage: `~/TENKA/memory/voiceprint.npz`.
 | `KNOWLEDGE_APPROVAL_MODE` | env | `immediate` | Code-executor service-knowledge approval flow. `immediate` asks right after the successful retry; `deferred` asks on the next unrelated interaction (less intrusive). |
 
 Both kill-switches accept `false`, `0`, or `no` to disable. See `assistant/knowledge_graph.py` and knowledge-graph spec for details.
+
+---
+
+## Notch
+
+The notch window reads both; its quick settings change them too. `overlay_enabled` (a preference) turns the notch off altogether.
+
+| Var | Layer | Default | Purpose |
+|---|---|---|---|
+| `NOTCH_POSITION` | env + runtime | `top_center` | Where the notch sits: `top_left`, `top_center` or `top_right`. |
+| `NOTCH_AUTOHIDE` | env + runtime | `false` | Shrink the notch to a thin handle at the top edge while there is nothing to show. (A full-screen window in front hides it either way, unless TENKA is acting or something is waiting for you.) |
 
 ---
 
@@ -222,7 +233,7 @@ These can only be changed with `/set <name> <value>` from inside TENKA. They liv
 | Name | Default | Purpose |
 |---|---|---|
 | `assistant_name` | `TENKA` | Display / wake / persona name. **Restart required** — wake-word model path is derived from this. |
-| `unity_enabled` | `true` | Unity avatar frontend. Off = terminal-only mode: STT/TTS/wake word work, avatar commands no-op. **Restart required**. |
+| `unity_enabled` | `false` | The optional Unity avatar and its TCP bridge ([UNITY_PROTOCOL.md](./UNITY_PROTOCOL.md)). Off = no avatar; the notch, STT/TTS and wake word all work. `UNITY_ENABLED` in `.env` also sets it; a stored value wins. **Restart required**. |
 | `personality` | `warm_honest` | Active personality base. Options: `warm_honest`, `tsundere`, `minimal`. Applied immediately, no restart. |
 | `listen_to_everyone` | `false` | Disables speaker verification. Same as the spoken phrase "listen to everyone". |
 | `push_to_talk_key` | `v` | Recording trigger. Single char or pynput key name (`home`, `f1`, etc.). **Restart required**. |

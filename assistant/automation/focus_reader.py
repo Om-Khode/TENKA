@@ -56,7 +56,10 @@ def read_element(element, *, limit: int, uia) -> tuple[str, str]:
         text = span.GetText(limit * 4)
     except Exception as e:  # noqa: BLE001 -- type only: a message can quote text
         return f"error:{type(e).__name__}", ""
-    text = " ".join(text.split())[-limit:]
+    # Spaces collapsed within each line; line breaks kept, so a secret that
+    # sits on a line of its own can still be told apart from the rest.
+    lines = (" ".join(line.split()) for line in text.splitlines())
+    text = "\n".join(line for line in lines if line)[-limit:]
     return ("ok", text) if text else ("empty", "")
 
 
@@ -105,15 +108,20 @@ def read_focused_control(
     get_focused: Callable = _get_focused,
     process_name: Callable[[int], str] = _process_name,
     foreground_name: Callable[[], str] = _foreground_name,
+    skip_pid: Callable[[int], bool] = lambda pid: False,
 ) -> FocusText:
     """`allowed(app)` is asked before the control's content is touched, for the
     process of the element about to be read and for the foreground window's.
     Focus can move after a trigger, and some apps render through a host process,
-    so the app the user configured may be either one."""
+    so the app the user configured may be either one. `skip_pid(pid)` refuses
+    an element by its process id before anything else is asked of it."""
     app = window = ""
     try:
         element, uia = get_focused()
-        app = process_name(element.CurrentProcessId)
+        pid = element.CurrentProcessId
+        if skip_pid(pid):
+            return FocusText("own_process", "", "")
+        app = process_name(pid)
         window = foreground_name()
         if not app or not window or not allowed(app) or not allowed(window):
             return FocusText("not_allowed", app, "", window)

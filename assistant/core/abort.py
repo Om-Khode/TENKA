@@ -42,7 +42,7 @@ class AbortController:
             return self._reason
 
     def request_abort(self, reason: str = "user") -> None:
-        # Subscribers (e.g. stop_streaming + STOPPED pill) fire on EVERY call,
+        # Subscribers (e.g. stop_streaming + the STOPPED status) fire on EVERY call,
         # even when already aborted. The flag itself is idempotent (first reason
         # wins) so handler-loop semantics don't change — but a second ESC press
         # after a stale abort (e.g. user aborted a planner task, then said
@@ -62,12 +62,30 @@ class AbortController:
             except Exception as e:
                 logger.warning("[abort] subscriber raised: %s", e)
 
+    def interrupt(self, reason: str = "user") -> None:
+        """Run the subscribers (stop speech, show Stopped) without latching
+        the flag. For a stop pressed while nothing is acting: a latched flag
+        would be read by the next task that checks it without resetting."""
+        with self._lock:
+            subs = list(self._subscribers)
+        logger.info("[abort] interrupt: %s", reason)
+        for cb in subs:
+            try:
+                cb(reason)
+            except Exception as e:
+                logger.warning("[abort] subscriber raised: %s", e)
+
     def reset(self) -> None:
         with self._lock:
             self._aborted = False
             self._reason = None
             self._last_reset_ts = time.time()
         logger.debug("[abort] reset")
+
+    def has_tasks(self) -> bool:
+        """Is any task registered -- something that will read the flag?"""
+        with self._lock:
+            return bool(self._tasks)
 
     def register_task(self, task_id: str) -> None:
         with self._lock:

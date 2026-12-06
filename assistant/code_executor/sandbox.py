@@ -134,10 +134,30 @@ _TIER2_ALLOWED_MODULES: frozenset[str] = frozenset({
 # correct across Python versions.
 _STDLIB_MODULE_NAMES: frozenset[str] = frozenset(sys.stdlib_module_names)
 
+# ─── Host-only packages ──────────────────────────────────────────────────────
+# Top-level import names TENKA installs for its own host process, not for the
+# scripts it generates. They share the interpreter Tier 2 spawns, so "installed"
+# would otherwise read as "admitted" under the third-party rule above.
+#
+# Refused at every tier, before any allow-list is consulted, and compared
+# case-insensitively. Data, not code: a new host-only package is a new row.
+# Add a name only when generated code never legitimately needs it — a package a
+# capability's generated scripts already use does not belong here.
+_HOST_ONLY_PACKAGES: frozenset[str] = frozenset({
+    "pyside6",      # the notch window's GUI toolkit (assistant/io/overlay)
+    "shiboken6",    # PySide6's binding runtime, importable on its own
+})
+
+
+def _is_host_only(name: str) -> bool:
+    return name.split(".")[0].strip().casefold() in _HOST_ONLY_PACKAGES
+
 
 def _import_violation(name: str, tier: int) -> str | None:
     """Return a BLOCKED message if `name` may not be imported at `tier`."""
     top = name.split(".")[0]
+    if _is_host_only(name):
+        return f"BLOCKED: import of '{top}' not allowed — host-only package"
     if tier == 1:
         if top in _BANNED_IMPORTS_TIER1:
             return f"BLOCKED: import of '{top}' not allowed in Tier 1"
@@ -257,6 +277,11 @@ def _regex_imported_names(code: str) -> list[str]:
 _BANNED_CALL_ATTR_RE = re.compile(
     r'\b(?:' + '|'.join(sorted(_BANNED_CALL_ATTRS)) + r')\s*\(')
 
+# The fallback matches any whole-word mention of a host-only name.
+_HOST_ONLY_NAME_RE = re.compile(
+    r'\b(?:' + '|'.join(sorted(map(re.escape, _HOST_ONLY_PACKAGES))) + r')\b',
+    re.IGNORECASE) if _HOST_ONLY_PACKAGES else None
+
 
 def _regex_scan_fallback(code: str, tier: int) -> str | None:
     """Fallback regex scan for code with syntax errors."""
@@ -264,6 +289,10 @@ def _regex_scan_fallback(code: str, tier: int) -> str | None:
         violation = _import_violation(name, tier)
         if violation:
             return violation
+    host_only = _HOST_ONLY_NAME_RE.search(code) if _HOST_ONLY_NAME_RE else None
+    if host_only:
+        return (f"BLOCKED: import of '{host_only.group(0)}' not allowed — "
+                f"host-only package")
     if _BANNED_CALL_ATTR_RE.search(code):
         return "BLOCKED: unsafe code detected — process spawning"
 

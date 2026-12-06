@@ -13,6 +13,7 @@ Created by **Om Khode**. Licensed under [Apache 2.0](./LICENSE).
 ## What TENKA does
 
 - **Talks back to you.** Wake-word ("TENKA") or push-to-talk, then full streaming voice replies via Kokoro TTS. An optional anime-style vocal voice mode (pitch shift, EQ, tremolo) is included.
+- **Lives in a notch.** A small window at the top of the screen shows what she is doing, holds the chat (type or talk), asks before anything destructive, keeps a Stop button in reach while she acts, and has quick settings. It stays out of screenshots and out of the way of full-screen apps.
 - **Acts on your desktop.** Books tickets, fills forms, plays music, controls apps — through three escalating tiers (browser → native UI → vision fallback). No app-specific code.
 - **Remembers conversations.** A real knowledge graph (entities, facts, relationships, commitments) backed by SQLite + FAISS. Survives restarts.
 - **Has a personality.** Three swappable bases (warm-honest, tsundere, …) with per-axis modifiers. Nightly self-reflection updates traits from how you actually interact.
@@ -45,7 +46,7 @@ The full list of ~40 intents — grouped by category with descriptions — lives
 | Python 3.11.9 | Other versions untested. `pyenv-win` recommended. |
 | ~4 GB RAM | At rest. The Whisper model and embeddings are the heavy hitters. |
 | GPU optional | NVIDIA helps Kokoro TTS. A GTX 1650 is enough. CPU works for everything else. |
-| Microphone | Required for voice. Terminal-only mode also works without one. |
+| Microphone | Required for voice. Typing in the notch or the console works without one. |
 
 A Gemini API key is recommended but not required — TENKA will degrade gracefully through Groq → Cerebras → Ollama.
 
@@ -141,9 +142,9 @@ Every chain is defensive: any provider can be down or missing a key and TENKA ke
 
 ## Frontends
 
-TENKA is just the brain. It exposes a TCP wire protocol (JSON over ports 7777/7778) and runs fine in terminal-only mode out of the box — subtitles echo to the console, voice still works.
+**The notch** is TENKA's own window and needs nothing else: it starts with TENKA (a child process, `assistant/io/overlay/`) and talks to it over a private pipe, no network port. Turn it off with the `overlay_enabled` preference. If it cannot start (for example PySide6 is missing), TENKA says so on the console and keeps running — voice and the console still work.
 
-Any frontend can connect. The reference implementation is the **Mate Engine** Unity avatar project (VRM model + animations + subtitles), shipped and licensed separately. To run terminal-only, set `UNITY_ENABLED=false` in `.env`.
+**The Unity avatar is optional and not actively developed.** It is off by default; set `UNITY_ENABLED=true` in `.env` (or `/set unity_enabled true`) to open its TCP bridge on ports 7777/7778. The reference implementation is the **Mate Engine** Unity avatar project (VRM model + animations + subtitles), shipped and licensed separately. Any other frontend can speak the same protocol: see **[UNITY_PROTOCOL.md](./UNITY_PROTOCOL.md)**.
 
 A messaging bridge listens on port 7780 (HTTP) for adapter integrations (e.g. WhatsApp).
 

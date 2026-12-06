@@ -30,7 +30,8 @@ class Rig:
             self.store, reader=self.read, ask=self.ask,
             clock=lambda: self.now, synthetic=lambda: self.synthetic)
 
-    def read(self, *, limit, allowed):
+    def read(self, *, limit, allowed, skip_pid):
+        self.skip_pid = skip_pid
         if not allowed(self.app):
             return FocusText("not_allowed", self.app, "")
         self.reads += 1
@@ -200,6 +201,149 @@ def test_unreadable_control_asks_nothing(rig):
     rig.status = "protected"
     trigger(rig)
     assert rig.asks == []
+
+
+# ─── TENKA's own windows and recognisable secrets ───────────────────────────
+
+class _Element:
+    """A focused element in some process. Its text is asked for only through
+    `read_element`, which the reader reaches only past every refusal."""
+    def __init__(self, pid):
+        self.CurrentProcessId = pid
+        self.CurrentIsPassword = False
+
+
+def _fake_desktop(pid, read):
+    """`read_focused_control` with the desktop replaced: no window is read."""
+    import functools
+    from assistant.automation import focus_reader
+
+    def element_text(element, *, limit, uia):
+        read.append(element.CurrentProcessId)
+        return "ok", EXCERPT
+    return functools.partial(
+        focus_reader.read_focused_control,
+        get_focused=lambda: (_Element(pid), None),
+        process_name=lambda p: "someapp", foreground_name=lambda: "someapp"),         element_text
+
+
+@pytest.mark.parametrize("pid,reads", [("self", 0), ("other", 1)])
+def test_tenkas_own_process_is_never_read(rig, monkeypatch, pid, reads):
+    import os
+    from assistant.automation import focus_reader
+    read = []
+    reader, element_text = _fake_desktop(
+        os.getpid() if pid == "self" else os.getpid() + 100_000, read)
+    monkeypatch.setattr(focus_reader, "read_element", element_text)
+    rig.watcher._reader = reader
+    trigger(rig)
+    assert len(read) == reads and len(rig.asks) == reads
+
+
+def test_a_process_tenka_started_counts_as_its_own():
+    import os
+    import subprocess
+    import sys
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+    try:
+        assert aw._own_process(child.pid)
+    finally:
+        child.kill()
+        child.wait()
+    assert aw._own_process(os.getpid())
+    assert not aw._own_process(os.getppid()), "control: our parent is not ours"
+
+
+def test_the_watcher_hands_the_reader_its_own_process_check(rig):
+    trigger(rig)
+    assert rig.skip_pid is aw._own_process
+
+
+def test_a_secret_shaped_excerpt_is_masked_before_redaction(rig, monkeypatch):
+    from assistant.io.backup import phrase_shape  # noqa: F401 -- registers
+    phrase = ("legal winner thank year wave sausage worth useful legal winner "
+              "thank yellow")
+    seen = []
+    monkeypatch.setattr(aw, "redact_secrets_strict",
+                        lambda t: seen.append(t) or t)
+    rig.watcher._reader = lambda **kw: FocusText("ok", "someapp", phrase, "someapp")
+    trigger(rig)
+    assert rig.asks == [] and "winner" not in repr(seen)
+
+
+class _TextElement:
+    """A focused text control holding `text`, caret at its end, read through
+    the real `read_element`. No UI Automation."""
+    CurrentIsPassword = False
+
+    def __init__(self, text):
+        self.text = text
+
+    def GetCurrentPattern(self, _id):
+        return self
+
+    def QueryInterface(self, _iface):
+        return self
+
+    DocumentRange = object()
+
+    def GetSelection(self):
+        owner = self
+
+        class _Selection:
+            Length = 1
+
+            def GetElement(self, _i):
+                return owner
+        return _Selection()
+
+    def Clone(self):
+        return self
+
+    def MoveEndpointByUnit(self, *_):
+        pass
+
+    def CompareEndpoints(self, *_):
+        return 0
+
+    def GetText(self, _n):
+        return self.text
+
+
+def test_a_recovery_file_open_in_an_editor_reaches_the_model_without_the_key(rig):
+    from assistant.automation import focus_reader
+    from assistant.io.backup import phrase_shape  # noqa: F401 -- registers
+    from assistant.io.overlay import secret_file
+    phrase = ("legal winner thank year wave sausage worth useful legal winner "
+              "thank yellow")
+    file_text = secret_file.recovery_file_text(phrase).replace("\n", "\r\n")
+    status, excerpt = focus_reader.read_element(
+        _TextElement(file_text), limit=600, uia=focus_reader._Constants)
+    assert status == "ok" and "winner" in excerpt, "control: the key was read"
+    rig.watcher._reader = lambda **kw: FocusText("ok", "someapp", excerpt, "someapp")
+    trigger(rig)
+    assert len(rig.asks) == 1, "the rest of the file still counts as activity"
+    sent = rig.asks[0][0]
+    assert "winner" not in sent and "yellow" not in sent
+    assert secret_file.RECOVERY_FILE_HEADER in sent
+
+
+@pytest.mark.parametrize("per_line", [6, 3])
+def test_a_phrase_wrapped_over_several_lines_is_masked(rig, per_line):
+    from assistant.automation import focus_reader
+    from assistant.io.backup import phrase_shape  # noqa: F401 -- registers
+    words = ("legal winner thank year wave sausage worth useful legal winner "
+             "thank yellow").split()
+    wrapped = "\r\n".join(" ".join(words[i:i + per_line])
+                          for i in range(0, len(words), per_line))
+    status, excerpt = focus_reader.read_element(
+        _TextElement(wrapped), limit=600, uia=focus_reader._Constants)
+    assert status == "ok" and excerpt.count("\n") == 12 // per_line - 1
+    rig.watcher._reader = lambda **kw: FocusText("ok", "someapp", excerpt, "someapp")
+    trigger(rig)
+    assert all("winner" not in a[0] for a in rig.asks), "the phrase reached the model"
 
 
 def test_excerpt_is_redacted_before_the_model(rig, monkeypatch):

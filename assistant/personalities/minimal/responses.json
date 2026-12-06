@@ -38,6 +38,9 @@
   "msg_empty": [
     "Empty message."
   ],
+  "msg_send_reprompt": [
+    "Send '{preview}' to {name}? Yes or no."
+  ],
   "msg_read_prompt": [
     "Read it? Yes or no."
   ],

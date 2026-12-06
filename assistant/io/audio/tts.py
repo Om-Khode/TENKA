@@ -35,6 +35,26 @@ _current_voice: str = ""
 _pipeline = None
 
 
+def voice_and_speed(emotion: str) -> tuple[str, float]:
+    """The Kokoro voice and speed for one emotion, scaled by `tts_speed`."""
+    # Clamped: /set does not range-check, and Kokoro cannot synthesise at 0.
+    rate = min(2.0, max(0.5, config.TTS_SPEED))
+    if config.VOCAL_VOICE_ENABLED:
+        # Single voicepack, all emotion expression via post-processing
+        profile = config.EMOTION_VOICE_PROFILES.get(
+            emotion, config.EMOTION_VOICE_PROFILES["neutral"]
+        )
+        # Shifting up N semitones by resampling shortens audio by 2^(N/12),
+        # so synthesise that much slower to compensate.
+        pitch_factor = 2 ** (profile["pitch"] / 12.0)
+        return config.VOCAL_VOICE_BASE, profile["speed"] * rate / pitch_factor
+    # Legacy: emotion-based voicepack swapping
+    voice, speed = config.LEGACY_EMOTION_VOICE_MAP.get(
+        emotion, (config.TTS_VOICE, 1.0)
+    )
+    return voice, speed * rate
+
+
 def init_tts() -> bool:
     """
     Eagerly initialize the Kokoro TTS pipeline at startup.
@@ -84,10 +104,30 @@ def init_tts() -> bool:
             "[tts] Kokoro initialization failed: %s",
             describe_import_failure(e, "kokoro", "torch"),
         )
+        _notice_mute()
         return False
     except Exception as e:
         logger.error(f"[tts] Kokoro initialization failed: {e}")
+        _notice_mute()
         return False
+
+
+_mute_noticed = False
+
+
+def _notice_mute() -> None:
+    """Tell the person once that she has no voice; the log says why."""
+    global _mute_noticed
+    if _mute_noticed:
+        return
+    _mute_noticed = True
+    try:
+        from ..ui_bus import ui_bus
+        ui_bus.notice("attention", "Voice unavailable",
+                      "Speech could not start. Replies are shown here; "
+                      "the log has the cause.")
+    except Exception as e:
+        logger.warning("[tts] notice not published: %s", type(e).__name__)
 
 
 def _format_for_tts(text: str) -> str:
@@ -248,6 +288,19 @@ def process_vocal_voice(audio: np.ndarray, sr: int, emotion: str = "neutral") ->
     return audio.astype(np.float32)
 
 
+def _publish_reply(text: str) -> None:
+    """Put one whole reply on the UI bus. Never raises into speech."""
+    try:
+        import re
+        import uuid
+        from ..ui_bus import ui_bus
+        # A leading emotion tag is a voice instruction, not something she said.
+        ui_bus.reply(re.sub(r'^\s*\[[\w]+\]\s*', '', text), uuid.uuid4().hex,
+                     final=True)
+    except Exception as e:
+        logger.warning("[tts] reply not published: %s", type(e).__name__)
+
+
 async def speak(text: str, bridge=None, emotion: str = "neutral") -> bool:
     """
     Convert text to speech and play it through the speakers.
@@ -261,6 +314,11 @@ async def speak(text: str, bridge=None, emotion: str = "neutral") -> bool:
     Returns:
         True if audio was played successfully, False otherwise.
     """
+    # Shown before it is spoken, and whether or not it can be: a reply the
+    # speaker cannot play is still a reply, and the notch is where it is read.
+    # The written text, not the speech-shaped one below.
+    _publish_reply(text)
+
     text = _format_for_tts(text)
     text = _preprocess_for_speech(text)
 
@@ -286,10 +344,10 @@ async def speak(text: str, bridge=None, emotion: str = "neutral") -> bool:
     # debug.log. Same shape as routes/pairing.py and intent.py.
     logger.info(f"Speaking: {redact_secrets(text)!r}")
 
-    # surface "Speaking" in the status pill — set RIGHT BEFORE the
-    # audio actually plays (not at function entry) so the pill appears
+    # surface "Speaking" in the notch status — set RIGHT BEFORE the
+    # audio actually plays (not at function entry) so the status appears
     # coincident with the sound. Setting it before Kokoro synthesis would
-    # leave the pill visible during the 1-2s of silent generation.
+    # leave Speaking showing during the 1-2s of silent generation.
     _status_bus = None
     _StatusPhase = None
     try:
@@ -309,25 +367,7 @@ async def speak(text: str, bridge=None, emotion: str = "neutral") -> bool:
         # ─── Voice + speed selection ──────────────────────────────────────
         global _current_voice
 
-        if config.VOCAL_VOICE_ENABLED:
-            # Single voicepack, all emotion expression via post-processing
-            voice = config.VOCAL_VOICE_BASE
-
-            profile = config.EMOTION_VOICE_PROFILES.get(
-                emotion, config.EMOTION_VOICE_PROFILES["neutral"]
-            )
-
-            # Kokoro speed = emotion_speed / pitch_factor
-            # - emotion_speed: emotional pacing (happy=1.15x faster, sad=0.85x slower)
-            # - pitch_factor: compensates for duration shortening from resample pitch shift
-            #   (shifting up by N semitones shortens audio by factor 2^(N/12))
-            pitch_factor = 2 ** (profile["pitch"] / 12.0)
-            speed = profile["speed"] / pitch_factor
-        else:
-            # Legacy: emotion-based voicepack swapping
-            voice, speed = config.LEGACY_EMOTION_VOICE_MAP.get(
-                emotion, (config.TTS_VOICE, config.TTS_SPEED)
-            )
+        voice, speed = voice_and_speed(emotion)
 
         if _current_voice != voice:
             logger.info(f"[tts] Voice: {voice}, vocal_mode: {config.VOCAL_VOICE_ENABLED}")
@@ -360,7 +400,7 @@ async def speak(text: str, bridge=None, emotion: str = "neutral") -> bool:
             await bridge.send_command("set_talking", value=True)
             await bridge.send_command("show_subtitle", text=text)
 
-        # show Speaking pill NOW (synthesis is done, audio about to play)
+        # show Speaking NOW (synthesis is done, audio about to play)
         if _status_bus is not None:
             try: _status_bus.set(_StatusPhase.SPEAKING, detail=text[:48])
             except Exception: pass
@@ -382,8 +422,8 @@ async def speak(text: str, bridge=None, emotion: str = "neutral") -> bool:
         if bridge:
             await bridge.send_command("set_talking", value=False)
 
-        # clear Speaking pill — overlay's Done flash takes care of the
-        # brief "completed" UX before the pill hides.
+        # clear Speaking — the notch's Done flash takes care of the
+        # brief "completed" UX.
         if _status_bus is not None:
             try: _status_bus.set(_StatusPhase.IDLE)
             except Exception: pass

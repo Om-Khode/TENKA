@@ -23,6 +23,7 @@ import numpy as np
 import sounddevice as sd
 
 from ... import config
+from ...core import sensitive_input
 
 logger = logging.getLogger("stt")
 
@@ -45,6 +46,15 @@ def _get_faster_whisper_model():
     return _fw_model
 
 
+def _publish_mic(on: bool) -> None:
+    """Tell the notch whether the microphone is recording. Never raises."""
+    try:
+        from ..ui_bus import ui_bus
+        ui_bus.mic_state(on)
+    except Exception as e:
+        logger.warning("[MIC] publishing mic state raised %s", type(e).__name__)
+
+
 class Recorder:
     """
     Simple microphone recorder using sounddevice.
@@ -55,6 +65,9 @@ class Recorder:
         self._frames: list[np.ndarray] = []
         self._stream: sd.InputStream | None = None
         self.is_recording = False
+        # Bumped on every start, so a caller can tell the recording it
+        # started from one somebody else started after it.
+        self.session = 0
 
     def start(self):
         """Start recording from the default microphone."""
@@ -77,9 +90,11 @@ class Recorder:
             callback=callback,
         )
         self._stream.start()
+        self.session += 1
         self.is_recording = True
+        _publish_mic(True)
         logger.info("[MIC] Recording started")
-        # surface "Listening" in the status pill while mic is open.
+        # surface "Listening" in the notch status while mic is open.
         try:
             from assistant.io.status_broadcaster import status, StatusPhase
             status.set(StatusPhase.LISTENING, detail="")
@@ -99,6 +114,7 @@ class Recorder:
         self._stream.close()
         self._stream = None
         self.is_recording = False
+        _publish_mic(False)
 
         if not self._frames:
             logger.warning("No audio frames captured")
@@ -108,7 +124,7 @@ class Recorder:
         audio = np.concatenate(self._frames, axis=0).flatten()
         duration = len(audio) / config.RECORD_SAMPLE_RATE
         logger.info(f"[MIC] Recording stopped — {duration:.1f}s, {len(audio)} samples")
-        # clear the Listening pill — THINKING will fire next via the
+        # clear the Listening status — THINKING will fire next via the
         # intent classifier path. (LISTENING → IDLE is NOT counted as
         # substantive so the Done flash will not fire on a no-op mic open.)
         try:
@@ -182,7 +198,7 @@ def _transcribe_whisper_cpp(audio: np.ndarray) -> str:
 
         result = resp.json()
         text = result.get("text", "").strip()
-        logger.info(f"whisper.cpp result: \"{text}\"")
+        logger.info(f"whisper.cpp result: \"{sensitive_input.loggable(text)}\"")
         return text
 
     except requests.ConnectionError:
@@ -211,7 +227,7 @@ def _transcribe_faster_whisper(audio: np.ndarray) -> str:
     )
 
     text = " ".join(seg.text for seg in segments).strip()
-    logger.info(f"faster-whisper result: \"{text}\"")
+    logger.info(f"faster-whisper result: \"{sensitive_input.loggable(text)}\"")
     return text
 
 

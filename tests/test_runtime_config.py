@@ -333,7 +333,7 @@ class TestExpandedRegistry(unittest.TestCase):
     def test_needs_restart_flags(self):
         reg = self.cfg.RUNTIME_SETTINGS_REGISTRY
         # Restart-required by design
-        for key in ("vocal_casual_language", "wake_word_enabled", "camera_enabled",
+        for key in ("vocal_casual_language", "wake_word_enabled",
                     "proactive_enabled", "proactive_interval_minutes"):
             self.assertTrue(reg[key]["needs_restart"],
                             f"{key} should be needs_restart")
@@ -344,7 +344,8 @@ class TestExpandedRegistry(unittest.TestCase):
                     "proactive_idle_threshold_minutes",
                     "messaging_notify_debounce", "messaging_suppress_window",
                     "incoming_read_threshold", "followup_timer",
-                    "wake_word_sensitivity", "listen_to_everyone"):
+                    "wake_word_sensitivity", "listen_to_everyone",
+                    "camera_enabled", "notch_position", "notch_autohide"):
             self.assertFalse(reg[key]["needs_restart"],
                              f"{key} should NOT be needs_restart")
 
@@ -378,11 +379,11 @@ class TestExpandedRegistry(unittest.TestCase):
     def test_config_shows_restart_marker(self):
         out = self.cmds.handle("/config")
         # Restart-required rows have 'R' as the second marker char
-        self.assertRegex(out, r"\s+R camera_enabled")
+        self.assertRegex(out, r"\s+R proactive_enabled")
         self.assertRegex(out, r"\s+R vocal_casual_language")
 
     def test_one_setting_shows_restart_note(self):
-        out = self.cmds.handle("/config camera_enabled")
+        out = self.cmds.handle("/config proactive_enabled")
         self.assertIn("restart", out.lower())
 
     def test_one_setting_no_restart_note_when_live(self):
@@ -390,7 +391,7 @@ class TestExpandedRegistry(unittest.TestCase):
         self.assertNotIn("restart", out.lower())
 
     def test_set_restart_message(self):
-        out = self.cmds.handle("/set camera_enabled false")
+        out = self.cmds.handle("/set proactive_enabled false")
         self.assertIn("Restart required", out)
 
     def test_set_no_restart_message_when_live(self):
@@ -682,11 +683,11 @@ class TestChatInputCompleter(unittest.TestCase):
         self.assertEqual(completions, [])
 
     def test_restart_flag_in_meta(self):
-        # Find camera_enabled in completions for "/config "
+        # Find proactive_enabled in completions for "/config "
         pairs = self._completions("/config ")
-        camera = [m for t, m in pairs if t == "camera_enabled"]
-        self.assertTrue(camera, "camera_enabled missing")
-        self.assertIn("[R]", camera[0])
+        proactive = [m for t, m in pairs if t == "proactive_enabled"]
+        self.assertTrue(proactive, "proactive_enabled missing")
+        self.assertIn("[R]", proactive[0])
 
     def test_live_setting_no_restart_flag(self):
         pairs = self._completions("/config ")

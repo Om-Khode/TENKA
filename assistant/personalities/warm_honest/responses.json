@@ -64,6 +64,10 @@
     "It's blank — no content in the message.",
     "Empty message. Not much I can do with that."
   ],
+  "msg_send_reprompt": [
+    "Just to check: should I send '{preview}' to {name}? Yes or no.",
+    "Send '{preview}' to {name}? Just say yes or no."
+  ],
   "msg_read_prompt": [
     "Want me to read it? Yes or no.",
     "Should I read that for you?",

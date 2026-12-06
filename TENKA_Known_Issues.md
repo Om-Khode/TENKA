@@ -1933,3 +1933,94 @@ removes one way to reach the hazard and none of the hazard.
 long enough that the only way to stop it is the abort key is a reply that puts
 users on the most dangerous path in the system. The project rule -- TTS under
 120 characters -- is not about politeness.
+
+---
+
+## KI-46: The notch mic button can read off while the microphone is recording
+
+**Priority:** Low
+**Effort:** Small
+**Discovered:** 2026-12-06, final review of the notch build
+
+**Symptom:** The notch's mic button follows the state published by the main listening loop. Follow-up listening, the wake word and meeting recording open the microphone without publishing that state, so the button can show off while audio is being captured.
+
+**Root cause:** `mic_state` is published from one place. The other paths that open the microphone were added before the notch and were not given the same call.
+
+**Shape of a fix:** publish the state from each path that opens or closes the microphone, through the same helper, so the button reflects the device and not one code path.
+
+---
+
+## KI-47: Planner vision frames are written to `debug_captures`
+
+**Priority:** Medium
+**Effort:** Small
+**Discovered:** 2026-12-06, final review of the notch build
+
+**Symptom:** Screen frames the planner sends to a vision model are also saved to disk under `debug_captures`. A frame can contain whatever was on screen at the time.
+
+**Root cause:** The save was added as a debugging aid and is not tied to a debug switch.
+
+**Shape of a fix:** save only when an explicit debug setting is on, and keep the folder out of anything that is synced, backed up or shared.
+
+---
+
+## KI-48: The browser extension's setup token is returned as an ordinary reply
+
+**Priority:** Medium
+**Effort:** Small
+**Discovered:** 2026-12-06, final review of the notch build (predates it)
+
+**Symptom:** When the user asks for the extension's setup token, it comes back through the normal reply path, so it is shown in chat and can reach the places a reply reaches.
+
+**Root cause:** The notch's private card was built for the recovery key, the Studio token, pairing codes and the WhatsApp QR. The extension token was not moved onto it.
+
+**Shape of a fix:** show it on a private card, with the same save and copy options and the same exclusion from logs, history and prompts.
+
+---
+
+## KI-49: Messages from the optional Unity avatar enter as local chat
+
+**Priority:** Low
+**Effort:** Medium
+**Discovered:** 2026-12-06, final review of the notch build (predates it)
+
+**Symptom:** A `chat_message` from the Unity avatar is treated as typed at this computer, with the authority that carries.
+
+**Root cause:** Unity predates the principal model and was never given a principal of its own. It is off by default now, which limits who is exposed, not what it can do once on.
+
+**Shape of a fix:** give the Unity connection its own principal with the capabilities it needs, and nothing more.
+
+---
+
+## KI-50: Generated code can read a secret the user copied from a private card
+
+**Priority:** Low
+**Effort:** Medium
+**Discovered:** 2026-12-06, final review of the notch build
+
+**Symptom:** The notch's Copy action puts a secret on the clipboard and clears it on Done or when the card closes. If the card stays open, the secret stays on the clipboard, and code the code executor generates can read the clipboard.
+
+**Root cause:** TENKA's own clipboard reads and procedure replays mask secret-shaped text. Reads made by generated code do not go through that masking.
+
+**Shape of a fix:** route clipboard reads from generated code through the same masking, and clear a copied secret after a short timeout.
+
+---
+
+## KI-51: Backup's Google app setup cannot be cancelled and saves any text as the client ID
+
+**Priority:** Medium
+**Effort:** Small
+**Discovered:** 2026-12-06, live test of the notch build (the code predates it)
+
+**Symptom:** During Google Drive backup setup, TENKA asks for the OAuth client ID and then the client secret. At those two steps:
+
+- Saying or typing "cancel" does not cancel. It is answered with "That doesn't look like a valid client ID" (or secret), every time. Any other text gets the same answer, so the only way out is to wait for the pending state to time out.
+- Any text of eight or more characters is accepted and saved as the credential. A question typed there ("i don't have the id. where to get it from?") was stored as the client ID, and TENKA moved on to ask for the secret.
+
+**Root cause:** The `client_id` and `client_secret` steps in `actions/backup_pending.py` check only length. The recovery-phrase handlers in the same file call `_is_cancel`; these two steps do not. The setup question "where do I get it?" has no answer either.
+
+**Shape of a fix:** treat a cancel request the same way at every step of the flow, and answer a "where do I find it" question with the setup page and steps instead of storing it. Accept only a value shaped like a Google client ID or secret. Neither belongs in the model's reach: both steps are answered with credentials, so keep the existing rule that pending answers never reach intent classification or logs.
+
+---
+
+**Addendum to KI-44 — seen again in ordinary use, 2026-12-06.** ESC was held while a spoken reply was playing (the one-shot TTS path). `debug.log` ends on `[abort] requested: esc_hold (repeat)` with no traceback and no shutdown line, and the console showed "Press any key to continue". An earlier ESC hold with nothing playing did not kill the process. That matches the cross-thread `sd.stop()` hazard KI-44 describes, so it raises the odds that KI-44 is the cause, but it is still unproven.

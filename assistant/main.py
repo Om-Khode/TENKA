@@ -2,10 +2,12 @@
 main.py — Entry point for the TENKA Voice Assistant.
 
 This is the pipeline orchestrator that ties everything together:
-  1. Starts the TCP bridge (for Unity communication)
-  2. Listens for events from Unity OR keyboard input
+  1. Starts the notch (overlay_manager) and, if `unity_enabled`, the TCP
+     bridge for the optional Unity avatar
+  2. Listens for input: the notch, the wake word, push-to-talk, the console
   3. Runs the pipeline: STT → Intent → Policy → Action/LLM → TTS
-  4. Sends animation/expression commands back to Unity
+  4. Publishes what happens to the notch (ui_bus, status) and, if the
+     avatar is connected, sends it animation/expression commands
 
 Run with:
     python -m assistant.main
@@ -60,9 +62,15 @@ from datetime import datetime as _dt
 from .core.abort import abort
 from .core.capabilities import Capability
 from .core.redact import redact_secrets
+from .core import sensitive_input
+from .io.backup import phrase_shape as _phrase_shape  # noqa: F401 -- registers the detector
+from .io.api import token_shape as _token_shape  # noqa: F401 -- registers the detector
 from .io.esc_monitor import esc_monitor
 from .io.status_broadcaster import status, StatusPhase
+from .io.ui_bus import ui_bus
 from .overlay_manager import overlay_manager
+from .notch_control import NotchControl, StudioStatus
+from .quick_settings import default_quick_settings
 from .io.audio.streaming import stop_streaming
 
 # ─── Logging Setup ────────────────────────────────────────────────────────────
@@ -321,6 +329,9 @@ _studio_vault: "TokenVault | None" = None
 # too -- a second local variable in a different function's scope can't do
 # that -- so it lives here instead of riding the return value.
 
+STUDIO_TOKEN_CARD = "studio_token"
+"""The notch card that shows a newly issued Studio token until Done."""
+
 _studio_pair_store: "PairCodeStore | None" = None
 # Same reachability need as `_studio_vault`, for a stronger reason:
 # `PairCodeStore` is deliberately in-memory only (pairing.py's docstring --
@@ -456,6 +467,7 @@ async def _start_studio_daemon() -> "asyncio.Task | None":
     (e.g. forcing serve() to fail) without booting the assistant.
     """
     global _studio_dispatch, _studio_vault, _studio_pair_store, _studio_transports
+    global _studio_has_pages
     try:
         from .actions.studio_runtime import build_studio_runtime
         from .io.api.events import EventHub
@@ -497,6 +509,12 @@ async def _start_studio_daemon() -> "asyncio.Task | None":
             logger.info("[API] Studio device token issued -- printed to "
                         "the console once, not logged.")
             print(f"\n  TENKA Studio token: {_studio_token}\n")
+            # And on the notch's private card, with Copy: replayed to a
+            # notch that starts later, until Done. Never a reply or a log.
+            ui_bus.secret(
+                STUDIO_TOKEN_CARD, "studio_token", "Studio device token",
+                _studio_token, [],
+                note="Shown once. Copy it into Studio's connect screen.")
 
         # hub is built, but NOT subscribed to status_broadcaster yet:
         # StatusBroadcaster.subscribe() has no matching unsubscribe, so a
@@ -534,6 +552,7 @@ async def _start_studio_daemon() -> "asyncio.Task | None":
         # undo it in, because the assignment that would need undoing simply
         # has not happened yet.
         _pair_store = PairCodeStore()
+        _ui_bundle = _resolve_studio_ui()
         _studio_task = serve_studio_api(
             build_studio_runtime(_studio_dispatch),
             _studio_vault,
@@ -545,7 +564,7 @@ async def _start_studio_daemon() -> "asyncio.Task | None":
             # *before* serve() so an unreadable bundle is one WARNING and a
             # UI-less daemon, never a daemon that failed to start: the API is
             # the product and the pages are a convenience.
-            ui_bundle=_resolve_studio_ui(),
+            ui_bundle=_ui_bundle,
             pair_store=_pair_store,
             # Same argument as `ui_bundle` above, for the same reason: the
             # vendored dom_query.js lives under `automation/` and `io/api` may
@@ -559,6 +578,7 @@ async def _start_studio_daemon() -> "asyncio.Task | None":
             extension_digest=_resolve_dom_query_digest(),
         )
         _studio_pair_store = _pair_store
+        _studio_has_pages = _ui_bundle is not None
         # `TransportManager` cannot be threaded through `serve_studio_api()`
         # the way `hub` and `pair_store` are: it needs the app that call
         # builds, so it can only be constructed once that call has already
@@ -619,6 +639,30 @@ async def _start_studio_daemon() -> "asyncio.Task | None":
             f"[API] Studio daemon failed to start (non-critical): {redact_secrets(str(e))}"
         )
         return None
+
+
+# Whether the daemon last started has a Studio build mounted at `/`.
+_studio_has_pages = False
+
+
+def _notch_studio_status() -> StudioStatus | None:
+    """The Studio daemon as the notch's "All settings" sees it: serving now,
+    at the port its local listener really bound, or None. A finished task is
+    not serving, whatever handles are still set."""
+    from .io.api.server import current_listeners
+    if _studio_pair_store is None:
+        return None
+    listeners = current_listeners()
+    if listeners is None:
+        return None
+    task, sock = listeners.tasks.get("local"), listeners.sockets.get("local")
+    if task is None or task.done() or sock is None:
+        return None
+    try:
+        port = int(sock.getsockname()[1])
+    except (OSError, IndexError, TypeError, ValueError):
+        return None
+    return StudioStatus(url=f"http://127.0.0.1:{port}/", pages=_studio_has_pages)
 
 
 async def _stop_studio_daemon(task: "asyncio.Task | None") -> None:
@@ -776,10 +820,11 @@ async def _drain_and_announce_notifications(bridge: UnityBridge):
 
         logger.info(f"[NOTIFY] {announcement}")
 
-        # Speak the announcement
-        await tts.speak(announcement, bridge, emotion="neutral")
-
         # Set pending state so user can say "read it"
+        #
+        # Armed *before* the announcement is spoken: the notch's card for a
+        # question is published with the reply that asks it (`io/ui_bus.py`),
+        # so the reply has to come after the arm, as it does inside a turn.
         #
         # `principal=` is stated, not inherited: this runs on the notification
         # poller's own task with no turn around it, so `current_principal` is
@@ -791,6 +836,9 @@ async def _drain_and_announce_notifications(bridge: UnityBridge):
         msgs.append(batch)
         _actions.pending_incoming_messages.set(
             msgs, principal=_actions.LOCAL_PRINCIPAL)
+
+        # Speak the announcement
+        await tts.speak(announcement, bridge, emotion="neutral")
 
     # Keep only the most recent 5 batches to prevent unbounded growth
     msgs = _actions.pending_incoming_messages.payload
@@ -1263,6 +1311,21 @@ without it becoming the next finding.
 """
 
 
+def _with_foreign_notice(state, label: str, principal: "str | None",
+                         resp: str) -> str:
+    """The owner's answer, plus word that somebody else reached for her
+    question. Drains the count, so she is told once; only the local principal
+    is told (see the dispatch loop for why)."""
+    foreign = state.take_foreign_attempts()
+    if foreign:
+        logger.warning(
+            f"[{label}] {foreign} foreign answer attempt(s) "
+            f"while this state was armed")
+        if principal == _actions_module.LOCAL_PRINCIPAL:
+            resp = f"{resp} {_FOREIGN_ATTEMPT_NOTICE}"
+    return resp
+
+
 # ─── What a caller hears when a control skipped this turn ────────────────
 _SECURITY_SKIP_FALLBACK = (
     "I'm not sure what you're asking. Could you try rephrasing that?"
@@ -1482,13 +1545,16 @@ async def process_text_from_queue(source: str, transcription: str, bridge: Unity
     """
     from .brain.turn import run_turn as _run_turn
 
-    return await _run_turn(
-        grants=frozenset() if grants is None else grants,
-        principal=principal,
-        raise_context=raise_context,
-        work=lambda: _turn_pipeline(source, transcription, bridge, stt_ms),
-        label=f"pipeline:{source}",
-    )
+    # A question armed in this turn is asked by this turn's reply or not at
+    # all; it may not borrow another turn's (`UiBus.turn`).
+    with ui_bus.turn():
+        return await _run_turn(
+            grants=frozenset() if grants is None else grants,
+            principal=principal,
+            raise_context=raise_context,
+            work=lambda: _turn_pipeline(source, transcription, bridge, stt_ms),
+            label=f"pipeline:{source}",
+        )
 
 
 async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
@@ -1525,10 +1591,17 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
     """
     global _turn_counter
     from . import session as session_mod
+    # Is this message a secret -- either the answer to a question that asked
+    # for one, or recognisably one on its own? Asked before anything can record
+    # it. `_recorded` is the only spelling of the text that may be logged or
+    # stored.
+    _sensitive = sensitive_input.is_sensitive(
+        transcription, _actions_module.current_principal.get())
+    _recorded = sensitive_input.PLACEHOLDER if _sensitive else transcription
     _tracker = _telemetry.TurnTracker(
         session_id=session_mod.get_current_session_id(),
         input_modality="voice" if source == "stt" else "text",
-        transcript=transcription,
+        transcript=_recorded,
     )
     _tracker.latency_stt_ms = stt_ms
     _tracker_token = _telemetry.set_current_tracker(_tracker)
@@ -1619,7 +1692,7 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
             refuses non-local sources itself as well; this is the near half of
             that pair.
             """
-            memory.save_turn(transcription, mem_intent, text,
+            memory.save_turn(_recorded, mem_intent, text,
                              session_mod.get_current_session_id())
             if source in _LOCAL_SOURCES:
                 await tts.speak(text, bridge, emotion=emotion)
@@ -1647,6 +1720,71 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
         # `PendingState.owned_by` and core/principal.py.
         _principal = _actions_module.current_principal.get()
 
+        # ─── A secret takes none of the ordinary pipeline ────────────────
+        # Everything below either records the text or hands it to something
+        # that does: the log, the subtitle, procedure and shortcut matching,
+        # the intent model (off this machine), the topic tracker, the other
+        # pending handlers. So this turn goes to the handler that asked, if the
+        # caller has one open, and nowhere else. It ends here either way.
+        if _sensitive:
+            logger.info(f"Input ({source}): {sensitive_input.PLACEHOLDER}")
+            if source in _LOCAL_SOURCES:
+                ui_bus.user_said(sensitive_input.PLACEHOLDER)
+            _publish_turn_status(source, StatusPhase.THINKING)
+            await bridge.send_command(
+                "show_subtitle", text=f"You: {sensitive_input.PLACEHOLDER}")
+            resp, mem_intent = None, "unknown"
+            for handler, label, row_intent, needs_bridge, required, state \
+                    in _PENDING_HANDLERS:
+                if not (state.sensitive_input and state.active
+                        and state.owned_by(_principal)):
+                    continue
+                # Refused rather than skipped: the caller armed this state, so
+                # there is nothing to disclose, and a skip would fall through.
+                if await _gate(required, "sensitive_input", row_intent):
+                    return
+                mem_intent = row_intent
+                resp = await (handler(transcription, bridge) if needs_bridge
+                              else handler(transcription))
+                if resp is not None:
+                    resp = _with_foreign_notice(state, label, _principal, resp)
+                    _tracker.action_dispatched = f"pending_{label.lower()}"
+                break
+            answered = resp is not None
+            if not answered:
+                resp = (
+                    "That looks like a recovery phrase. Say 'unlock backup' "
+                    "or 'restore backup' first."
+                    if sensitive_input.looks_secret(transcription)
+                    else "That question expired. Ask me again.")
+            _tracker.intent_detected = mem_intent
+            _tracker.action_outcome = "success" if answered else "skipped"
+            if source in _LOCAL_SOURCES:
+                await tts.speak(resp, bridge, emotion="neutral")
+            # A restore has already closed the database; see the pending chain.
+            from .core import shutdown_signal
+            if shutdown_signal.is_requested():
+                await _finish_turn(bridge, source)
+                _shutdown_event.set()
+                return
+            memory.save_turn(_recorded, mem_intent, resp,
+                             session_mod.get_current_session_id())
+            from .brain import plan_runner as _plan_runner
+            # A plan waits on an answer, so only a handled one resumes it.
+            if answered and _plan_runner.has_suspended_plan():
+                # One lock for the whole resumed plan, so it does not drop
+                # and retake between steps.
+                with ui_bus.acting():
+                    resumed = await _plan_runner.resume(resp)
+                if resumed:
+                    _, resumed = llm.parse_emotion_tag(resumed)
+                    if source in _LOCAL_SOURCES:
+                        await tts.speak(resumed, bridge, emotion="neutral")
+                    memory.save_turn("[plan resumed]", "planner", resumed,
+                                     session_mod.get_current_session_id())
+            await _finish_turn(bridge, source)
+            return
+
         # `!r`, not hand-written quotes. A newline in the text used to end the
         # log line and start a second one that an operator grepping debug.log
         # after an incident would read as a real entry -- attacker-authored
@@ -1658,6 +1796,10 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
             logger.info(f'Transcription (STT): {redact_secrets(transcription)!r}')
         else:
             logger.info(f'Transcription (Chat): {redact_secrets(transcription)!r}')
+        # What was said or typed here, shown in the notch. A remote caller's
+        # message is not shown as though someone at this machine sent it.
+        if source in _LOCAL_SOURCES:
+            ui_bus.user_said(transcription)
 
         # The turn has begun. See _publish_turn_status: this is a no-op for
         # every local source, and for "studio" it is the frame that replaces
@@ -1726,7 +1868,14 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                 response = slash_commands.handle(transcription)
                 outcome = "success"
             if source == "chat":
+                # Printed for the console, published for the notch -- once,
+                # in full. Voice speaks the first line, and speech publishes
+                # what it speaks, so voice is not published here as well. A
+                # response that carries something for the console only (a
+                # live pair code) says so instead of carrying it.
                 print(response)
+                ui_bus.reply(slash_commands.notch_text(response),
+                             f"slash-{_time.monotonic_ns()}")
             elif source in _LOCAL_SOURCES:
                 # Speak a short confirmation only (full help text would be a
                 # wall of speech). Truncate and keep the first line.
@@ -2183,13 +2332,10 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                 # capability skip above refuses to make, pointed the other
                 # way. The counter is still drained for every owner, and the
                 # WARNING below is the record for all of them.
-                _foreign = state.take_foreign_attempts()
-                if _foreign:
-                    logger.warning(
-                        f"[{label}] {_foreign} foreign answer attempt(s) "
-                        f"while this state was armed")
-                    if _principal == _actions_module.LOCAL_PRINCIPAL:
-                        resp = f"{resp} {_FOREIGN_ATTEMPT_NOTICE}"
+                resp = _with_foreign_notice(state, label, _principal, resp)
+                # Still open after its handler answered: the reply below is
+                # the question as it stands now, and updates the notch card.
+                state.reask()
                 parsed_emotion, _ = llm.parse_emotion_tag(resp)
                 if parsed_emotion is None:
                     # Pending responses are hardcoded strings — infer emotion cheaply
@@ -2244,7 +2390,8 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
             from .brain import plan_runner as _plan_runner
             if _plan_runner.has_suspended_plan():
                 logger.info("[PLANNER] Resuming suspended plan after interaction")
-                resume_result = await _plan_runner.resume(pending_response)
+                with ui_bus.acting():
+                    resume_result = await _plan_runner.resume(pending_response)
                 if resume_result:
                     parsed_emotion, clean_result = llm.parse_emotion_tag(resume_result)
                     if source in _LOCAL_SOURCES:
@@ -2521,15 +2668,19 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
             _abort.register_task(_plan_task_id)
             _status.set(_StatusPhase.THINKING, detail=str(_plan_goal)[:40])
             try:
-                response_text = await _plan_runner.run(
-                    _plan_goal,
-                    llm_func=_planner_llm_text,
-                    speak=_plan_speak,
-                    progress=_plan_progress,
-                    bridge=bridge,
-                    params=intent_result.params,
-                    llm_response=transcription,
-                )
+                # One lock for the whole plan. Each step's dispatch would take
+                # it anyway, but would drop it between steps -- and the notch
+                # would briefly accept input in the middle of a plan.
+                with ui_bus.acting():
+                    response_text = await _plan_runner.run(
+                        _plan_goal,
+                        llm_func=_planner_llm_text,
+                        speak=_plan_speak,
+                        progress=_plan_progress,
+                        bridge=bridge,
+                        params=intent_result.params,
+                        llm_response=transcription,
+                    )
                 if response_text is None:
                     # Not a multi-step goal after all. Fall back to the
                     # ordinary route rather than inventing an answer.
@@ -3078,6 +3229,62 @@ _compression_cache: dict | None = None
 _RECOMPRESS_INTERVAL = 5
 
 
+def _drop_compression_cache() -> None:
+    """A summary written in the old personality's voice is not reused."""
+    global _compression_cache
+    _compression_cache = None
+
+
+# For the local UI only: it writes `local_only` settings, so it is never handed
+# to a remote surface.
+quick_settings = default_quick_settings(
+    on_personality_switched=_drop_compression_cache)
+
+# The bridge the notch's mic button records through, set once `async_main`
+# has built it. Until then the button does nothing.
+_notch_bridge: "UnityBridge | None" = None
+
+
+def _ready_lines(*, wake_word: bool, talk_key: str, avatar: bool) -> list[str]:
+    """What the console says once TENKA is ready: only the ways in that are
+    actually on. The notch is not claimed here -- it may still be starting,
+    or fail to; `overlay_manager` says so when the notch itself is ready."""
+    ways = []
+    if wake_word:
+        ways.append("say the wake word")
+    ways.append(f"press {talk_key.upper()} to talk")
+    said = ", ".join(ways[:-1]) + (", or " if len(ways) > 1 else "") + ways[-1]
+    lines = [f"Ready! {said[:1].upper()}{said[1:]}.",
+             "You can also type a message here and press Enter."]
+    if avatar:
+        lines.append("The Unity avatar can connect now (optional).")
+    return lines
+
+
+async def _notch_mic(on: bool) -> None:
+    """The notch's mic button: the same start and stop as Unity's push-to-talk
+    (`on_unity_event`'s `start_listening` / `stop_listening`), not a copy."""
+    bridge = _notch_bridge
+    if bridge is None:
+        return
+    await on_unity_event(
+        {"event": "start_listening" if on else "stop_listening"}, bridge)
+
+
+def _notch_recording_session() -> "int | None":
+    """The recording in progress, by `recorder.session`; `None` if none."""
+    return recorder.session if recorder.is_recording else None
+
+
+def _notch_discard_recording(session: int) -> None:
+    """Stop recording `session` without transcribing it -- no pipeline, no
+    turn. Another recording running by now is left alone."""
+    if recorder.is_recording and recorder.session == session:
+        recorder.stop()
+        status.set(StatusPhase.IDLE)
+        logger.info("[MIC] notch recording discarded")
+
+
 def _get_personality_switch_ts() -> str | None:
     """Return the timestamp of the last personality switch, or None."""
     try:
@@ -3304,21 +3511,21 @@ async def on_unity_event(event: dict, bridge: UnityBridge):
     elif event_name == "chat_message":
         text = event.get("text", "")
         if text.strip():
-            logger.debug(f"Adding chat message to input queue: {text}")
+            logger.debug("Adding chat message to input queue: "
+                         f"{sensitive_input.loggable(text)}")
             _input_queue.put(("chat", text.strip()))
 
     else:
         logger.debug(f"Unknown event: {event_name}")
 
 
-# ─── Keyboard Listener (fallback when Unity not connected) ───────────────────
+# ─── Keyboard Listener (push-to-talk from the terminal) ─────────────────────
 
 
 async def keyboard_listener(bridge: UnityBridge):
     """
     Listen for the V key press in the terminal.
     Press V once to start recording, press V again to stop and process.
-    This is for testing without Unity running.
     """
     global _is_processing
 
@@ -3465,9 +3672,11 @@ async def _follow_up_listen() -> tuple[str, int | None]:
     if not text:
         return "", None
     if text.lower().rstrip(" .,!?") in _WHISPER_HALLUCINATIONS:
-        logger.debug(f"[FOLLOWUP] Hallucination filtered: '{text}'")
+        logger.debug("[FOLLOWUP] Hallucination filtered: "
+                     f"'{sensitive_input.loggable(text)}'")
         return "", None
-    logger.info(f"[FOLLOWUP] Heard: '{text}' (stt={_stt_ms}ms)")
+    logger.info(f"[FOLLOWUP] Heard: '{sensitive_input.loggable(text)}' "
+                f"(stt={_stt_ms}ms)")
     return text, _stt_ms
 
 
@@ -3570,7 +3779,7 @@ async def _on_wake_word_detected(bridge: UnityBridge):
 
 async def async_main():
     """Main async entry point."""
-    global _wake_listener, _session_resume_context
+    global _wake_listener, _session_resume_context, _notch_bridge
 
     logger.info("=" * 60)
     logger.info("  TENKA — Voice Assistant (Python)")
@@ -3766,10 +3975,20 @@ async def async_main():
     abort.on_abort(lambda _reason: asyncio.run_coroutine_threadsafe(
         stop_streaming(), _overlay_loop
     ))
-    # Surface a red "Stopped" pill the moment ESC fires so the user gets
-    # immediate visual confirmation (overlay auto-hides after ~1.2s).
+    # Flash "Stopped" in the notch the moment ESC fires so the user gets
+    # immediate visual confirmation (it shows for ~1.2s).
     abort.on_abort(lambda _reason: status.set(StatusPhase.STOPPED))
     esc_monitor.start()
+    # Before `start`, so the child's first `ready` already has a handler.
+    _notch_control = NotchControl(
+        _input_queue, _overlay_loop, _notch_mic, quick_settings,
+        recording_session=_notch_recording_session,
+        discard_recording=_notch_discard_recording,
+        studio_status=_notch_studio_status)
+    overlay_manager.set_handler(_notch_control.handle)
+    # Rows and prefs changed by /set, Studio or voice reach an open notch.
+    _overlay_loop.call_soon(_notch_control.watch)
+    overlay_manager.set_on_gone(_notch_control.child_gone)
     overlay_manager.start()
     status.set(StatusPhase.IDLE)
 
@@ -3895,8 +4114,9 @@ async def async_main():
     # during model loading, overriding the module-level settings above.
     _silence_third_party_loggers()
 
-    # Create the bridge — terminal-only mode swaps in a no-op stub.
+    # Create the bridge — with the avatar off (the default) a no-op stub.
     bridge = UnityBridge() if config.UNITY_ENABLED else NullBridge()
+    _notch_bridge = bridge
 
     # Set up the event callback — wraps on_unity_event to pass bridge
     async def event_handler(event):
@@ -3926,8 +4146,10 @@ async def async_main():
         pass
 
     logger.info("")
-    logger.info("Ready! Waiting for Unity to connect, say the wake word, or press V to talk...")
-    logger.info("Or type a message in the console and hit Enter.")
+    for line in _ready_lines(wake_word=config.WAKE_WORD_ENABLED,
+                             talk_key=config.PUSH_TO_TALK_KEY,
+                             avatar=config.UNITY_ENABLED):
+        logger.info(line)
     logger.info("")
 
     # Start the chat thread
@@ -3958,6 +4180,7 @@ async def async_main():
                     # Don't interrupt active recording
                     if not recording.is_active():
                         logger.info(f"[FILE] Delivering background search result")
+                        ui_bus.notice("done", "File search finished", search_result)
                         from .personalities import get_active_loader as _get_loader
                         if _get_loader().get_emotion_mode() == "neutral":
                             emotion = "neutral"

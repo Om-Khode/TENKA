@@ -286,6 +286,19 @@ async def run_procedure(proc: dict, original_text: str) -> str:
 
 
 async def run_procedure_detailed(proc: dict, original_text: str) -> ProcedureResult:
+    """Run a stored procedure while the notch is locked.
+
+    A procedure types and clicks on its own -- it never passes through
+    `actions.execute()`, which is where every other dispatch takes the lock --
+    so the lock is taken here, for every caller: the replay branch, the
+    scheduler, and whichever comes next.
+    """
+    from .io.ui_bus import ui_bus
+    with ui_bus.acting():
+        return await _run_procedure_steps(proc, original_text)
+
+
+async def _run_procedure_steps(proc: dict, original_text: str) -> ProcedureResult:
     """
     Execute a stored procedure step by step.
 
@@ -541,9 +554,12 @@ def _extract_user_input(text: str, trigger: str) -> str:
 
 
 def _get_clipboard() -> str:
+    """The clipboard for `{clipboard}` -- masked if it holds something
+    recognisably secret, so a procedure cannot type or log it."""
     try:
         import pyperclip
-        return pyperclip.paste() or ""
+        from .core.sensitive_input import masked
+        return masked(pyperclip.paste() or "")
     except Exception as e:
         logger.debug(f"[PROC] Clipboard paste failed: {e}")
         return ""

@@ -195,13 +195,20 @@ async def handle_cancel_reminder(params: dict, llm_response: str, bridge=None) -
 
 @tool_registry.decorator("hide_avatar")
 async def handle_hide_avatar(params: dict, llm_response: str, bridge=None) -> str:
-    if bridge:
-        await bridge.send_command("hide_avatar")
+    if not getattr(bridge, "unity_connected", False):
+        return NO_AVATAR
+    await bridge.send_command("hide_avatar")
     return "Okay, I'll hide for now!"
+
+
+# The avatar is an optional add-on (config.UNITY_ENABLED, off by default);
+# without it connected, hiding or showing it would be a claim, not an act.
+NO_AVATAR = "The avatar isn't running, so there's nothing to hide or show."
 
 
 @tool_registry.decorator("show_avatar")
 async def handle_show_avatar(params: dict, llm_response: str, bridge=None) -> str:
-    if bridge:
-        await bridge.send_command("show_avatar")
+    if not getattr(bridge, "unity_connected", False):
+        return NO_AVATAR
+    await bridge.send_command("show_avatar")
     return "I'm back!"
