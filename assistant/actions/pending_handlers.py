@@ -1,6 +1,7 @@
 """Pending state handlers: device auth, OAuth, messaging, knowledge approval."""
 
 import logging
+import re
 
 from .responses import personality_say
 
@@ -624,3 +625,70 @@ async def handle_pending_knowledge_approval(text: str, bridge=None) -> str | Non
     else:
         _act.pending_knowledge_approval.clear()
         return None
+
+
+# ─── Answering a proactive offer ─────────────────────────────────────────
+# Whole-utterance sets, never a prefix or substring: an accept runs an action
+# nobody typed, so "good morning", "right" or "sure, and also open my files"
+# must not be one. Anything in neither set is an ignore.
+_OFFER_ACCEPT = frozenset({
+    "yes", "yeah", "yep", "yup", "sure", "ok", "okay", "please do", "do it",
+    "go ahead", "yes please", "sure do", "go for it",
+    # Not "yeah sure": as often a sarcastic refusal as a yes.
+    "ok do it", "okay do it",
+})
+_OFFER_DECLINE = frozenset({
+    "no", "nope", "no thanks", "not now", "cancel", "never mind", "stop",
+})
+
+
+def _answer_words(text: str) -> str:
+    """Lowercased, punctuation turned to spaces, whitespace collapsed:
+    "Yes, please." -> "yes please". Speech-to-text punctuates inside an
+    answer; the match against the sets stays whole-utterance."""
+    return " ".join(re.sub(r"[,.!?;:]", " ", text.lower()).split())
+
+
+async def handle_pending_offer(text: str):
+    """Answer an unsolicited offer: "yes" replays its action as this turn.
+
+    Accepting executes nothing here. It returns `Replay(action_text)` and the
+    dispatch loop runs the turn again with that text, under the answerer's own
+    grants and principal, so every check the action would meet if typed
+    applies unchanged (spec section 3). `action_text` is model-written: it is
+    an utterance for the router, never a handler or intent name.
+
+    Every outcome ends the question. Yes is an accept; no is a decline, with a
+    short reply; anything else is an ignore and returns None so the turn
+    proceeds with its own text. A late answer is left to the ledger, which
+    counts an offer unanswered past its TTL itself.
+    """
+    import time
+    import assistant.actions as _act
+    from .. import proactive
+    from ..core.offer import Replay
+
+    offer = _act.pending_offer.payload
+    if offer is None:
+        return None
+    _act.pending_offer.clear()
+
+    if time.time() - offer.composed_at > offer.ttl_secs:
+        # Not recorded here: the ledger counts an offer unanswered past its
+        # TTL itself (`OfferLedger._sweep_unanswered`), and may already have.
+        logger.info(f"[OFFER] Late answer, ignored ({offer.kind})")
+        return None
+
+    words = _answer_words(text)
+
+    if words in _OFFER_ACCEPT:
+        logger.info(f"[OFFER] Accepted ({offer.kind})")
+        proactive.ledger.record_outcome(offer.kind, True)
+        return Replay(offer.action_text)
+    if words in _OFFER_DECLINE:
+        logger.info(f"[OFFER] Declined ({offer.kind})")
+        proactive.ledger.record_outcome(offer.kind, False)
+        return "Alright, I'll leave it."
+    logger.info(f"[OFFER] Not an answer, counted as ignored ({offer.kind})")
+    proactive.ledger.record_outcome(offer.kind, False)
+    return None

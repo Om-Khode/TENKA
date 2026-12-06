@@ -27,6 +27,8 @@ import time
 from datetime import datetime
 from typing import Optional
 
+from .core.offer import REPLAY_MARKER
+
 # Keep logger name for log continuity
 logger = logging.getLogger("proactive")
 
@@ -421,8 +423,12 @@ def _gather_reflection_context(memory_module) -> str:
             ts = turn.get("timestamp", "")
             if since and ts < since:
                 continue
+            user = turn.get("user_input", "") or ""
+            # A replayed offer is the analyzer's words, not the user's voice:
+            # learning a preference from it would feed her own suggestion back.
+            if user.startswith(REPLAY_MARKER):
+                continue
             intent = turn.get("intent", "")
-            user = turn.get("user_input", "")
             response = turn.get("response", "")[:100]
             lines.append(f"[{ts[:16]}] ({intent}) User: {user} → {_assistant_name}: {response}")
 

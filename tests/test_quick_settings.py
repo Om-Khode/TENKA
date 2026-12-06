@@ -367,11 +367,15 @@ def test_a_running_nudge_analyzer_honours_off(monkeypatch, enabled, passes):
 
     loaded = []
     monkeypatch.setattr(config, "PROACTIVE_ENABLED", enabled)
-    monkeypatch.setattr(proactive, "_last_nudge_time", 0.0)
+    from assistant.core.activity import WorldState
+    from assistant.core.quiet_gate import QuietSignals
+    monkeypatch.setattr(proactive, "gather_signals",
+                        lambda: QuietSignals(False, False, False, False, 60.0, False))
+    monkeypatch.setattr(proactive.world, "snapshot",
+                        lambda: WorldState("a", "other", None, None, 0.0, 0.0))
     monkeypatch.setattr(proactive, "_load_recent_turns",
                         lambda memory: loaded.append(1) or [])
     monkeypatch.setattr(proactive, "_load_recent_facts", lambda memory: [])
-    monkeypatch.setattr(proactive, "_check_idle", lambda *a: None)
     proactive._run_analysis()
     assert len(loaded) == passes
 

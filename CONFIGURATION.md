@@ -189,12 +189,16 @@ The notch window reads both; its quick settings change them too. `overlay_enable
 
 Unprompted reflection / suggestion. Off by default for new users; turn on once you trust TENKA's timing.
 
+Unsolicited offers ("Say yes and I'll: …") need **both** `PROACTIVE_ENABLED` and activity awareness (`ACTIVITY_ENABLED`, off by default). With activity awareness off, no offer is ever made; reminders and alerts are unaffected.
+
 | Var | Layer | Default | Purpose |
 |---|---|---|---|
-| `PROACTIVE_ENABLED` | env + runtime | `true` | Master switch. **Restart required**. |
-| `PROACTIVE_MODE` | env + runtime | `always` | `always` fires immediately when ready; `idle_only` waits until TENKA is not processing a request. |
+| `PROACTIVE_ENABLED` | env + runtime | `true` | Master switch. Offers also need `ACTIVITY_ENABLED`. **Restart required**. |
+| `PROACTIVE_MODE` | env + runtime | `always` | Requested announcements (reminders, monitor alerts) only: `always` fires immediately; `idle_only` waits until TENKA is not processing a request. Unsolicited offers ignore it — they are always held to a quiet moment. |
 | `PROACTIVE_INTERVAL_MINUTES` | env + runtime | `30` | How often the background analyzer re-runs. **Restart required**. |
-| `PROACTIVE_IDLE_THRESHOLD_MINUTES` | env + runtime | `10` | Silence required before an idle nudge fires (when `PROACTIVE_MODE=idle_only`). |
+| `PROACTIVE_DAILY_OFFERS` | runtime | `3` | Most unsolicited offers per day, `0`–`20`. `0` = never offer. Needs `PROACTIVE_ENABLED` and `ACTIVITY_ENABLED`. |
+| `PROACTIVE_OFFER_TTL_SECS` | runtime | `120` | Seconds an offer stays open for a "yes". Effectively capped at `120`, the offer question's own timeout. |
+| `PROACTIVE_VOICE_WINDOW_SECS` | runtime | `300` | Seconds after your last voice command during which an offer is spoken aloud; otherwise it is only shown on the notch. |
 
 ---
 

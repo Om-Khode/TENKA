@@ -63,6 +63,7 @@ from .pending_handlers import (
     handle_pending_device_auth, handle_pending_oauth_setup,
     handle_pending_messaging_disambig, handle_pending_messaging_send,
     handle_pending_incoming_message, handle_pending_knowledge_approval,
+    handle_pending_offer,
 )
 from .backup import handle_manage_backup
 from .backup_pending import (
@@ -113,6 +114,13 @@ pending_backup_unlock_phrase = pending_registry.register(PendingState("backup_un
                                                          sensitive_input=True))
 pending_backup_restore_phrase = pending_registry.register(PendingState("backup_restore_phrase", timeout=60.0,
                                                          sensitive_input=True))
+# An unsolicited proactive offer awaiting yes/no. The state's own timeout is a
+# ceiling; the offer's TTL counts from when it was composed and is clamped to
+# the same constant (core/offer.py).
+from ..core.offer import OFFER_STATE_TIMEOUT_SECS as _OFFER_STATE_TIMEOUT_SECS
+pending_offer = pending_registry.register(PendingState("proactive_offer",
+                                          timeout=_OFFER_STATE_TIMEOUT_SECS,
+                                          answers=("yes", "no")))
 
 _destructive_disclosed: bool = False
 

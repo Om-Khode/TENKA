@@ -61,6 +61,7 @@ from . import knowledge_graph
 from datetime import datetime as _dt
 from .core.abort import abort
 from .core.capabilities import Capability
+from .core.offer import REPLAY_MARKER, Replay, offer_prompt
 from .core.redact import redact_secrets
 from .core import sensitive_input
 from .io.backup import phrase_shape as _phrase_shape  # noqa: F401 -- registers the detector
@@ -68,6 +69,7 @@ from .io.api import token_shape as _token_shape  # noqa: F401 -- registers the d
 from .io.esc_monitor import esc_monitor
 from .io.status_broadcaster import status, StatusPhase
 from .io.ui_bus import ui_bus
+from .io.ui_bus import _scrub as _notch_scrub  # what the notch would show
 from .overlay_manager import overlay_manager
 from .notch_control import NotchControl, StudioStatus
 from .quick_settings import default_quick_settings
@@ -796,9 +798,12 @@ async def _drain_and_announce_notifications(bridge: UnityBridge):
         return
 
     # Step 4: Check if we should defer (active pending states or recording)
-    from .pending import pending_registry
+    from .pending import pending_registry, try_clear
+    # An open offer does not hold a requested announcement back: deferred, the
+    # batch would be evicted (above) before the offer's question closed.
     has_pending = (
-        pending_registry.any_active(exclude={"incoming_messages", "teaching_session"})
+        pending_registry.any_active(
+            exclude={"incoming_messages", "teaching_session", "proactive_offer"})
         or recording.is_active()
     )
     if has_pending:
@@ -807,6 +812,19 @@ async def _drain_and_announce_notifications(bridge: UnityBridge):
 
     # Step 5: Announce each ready batch
     from . import actions as _actions
+
+    # The newest question wins. An open offer outlives the 30 s message
+    # question, so a "yes" meant for "read it" would otherwise fall through to
+    # the offer and replay its action; and the message card may replace the
+    # offer's on the notch, leaving it armed but unseen. Closed here, once,
+    # before anything is spoken, and counted as ignored (`record_outcome`
+    # pops the ledger's open entry, so its sweep cannot count it again).
+    _open_offer = _actions.pending_offer.payload
+    if _open_offer is not None and try_clear(
+            _actions.pending_offer, principal=_actions.LOCAL_PRINCIPAL):
+        proactive.ledger.record_outcome(_open_offer.kind, False)
+        logger.info(f"[OFFER] Closed by a message announcement ({_open_offer.kind})")
+
     for key in ready_keys:
         batch = _notification_debounce_buffer.pop(key)
         sender_name = batch["sender_name"]
@@ -1206,6 +1224,12 @@ on exactly that reasoning.
 #   KNOWLEDGE              — approves storing a fact → CHAT_SEND, matching
 #                            `store_memory`.
 #   MONITOR / BACKUP       — `manage_monitor` / `manage_backup` → EXECUTE.
+#   OFFER                  — answers a proactive offer. Its only effect is to
+#                            replay the offer's `action_text` as this turn
+#                            (`Replay`), which dispatch then charges for what
+#                            the action costs. So the row decides only who may
+#                            say "yes" → CHAT_SEND: the lowest capability that
+#                            still excludes a device that cannot talk to her.
 #
 # The sixth column is the PendingState the handler reads, and it exists so the
 # dispatch loop can ask *who armed this* before it lets a caller answer it
@@ -1243,7 +1267,7 @@ from .actions import (
     handle_pending_incoming_message, handle_pending_knowledge_approval,
     handle_pending_monitor_disambig, handle_pending_backup_confirm_phrase,
     handle_pending_backup_oauth, handle_pending_backup_unlock_phrase,
-    handle_pending_backup_restore_phrase,
+    handle_pending_backup_restore_phrase, handle_pending_offer,
 )
 from .actions import (
     pending_destructive as _s_destructive,
@@ -1261,6 +1285,7 @@ from .actions import (
     pending_backup_oauth as _s_backup_oauth,
     pending_backup_unlock_phrase as _s_backup_unlock_phrase,
     pending_backup_restore_phrase as _s_backup_restore_phrase,
+    pending_offer as _s_offer,
 )
 
 _PENDING_HANDLERS = [
@@ -1279,6 +1304,7 @@ _PENDING_HANDLERS = [
     (handle_pending_backup_oauth,       "BACKUP",       "manage_backup",      False, Capability.EXECUTE,        _s_backup_oauth),
     (handle_pending_backup_unlock_phrase, "BACKUP",     "manage_backup",      False, Capability.EXECUTE,        _s_backup_unlock_phrase),
     (handle_pending_backup_restore_phrase, "BACKUP",    "manage_backup",      False, Capability.EXECUTE,        _s_backup_restore_phrase),
+    (handle_pending_offer,              "OFFER",        "proactive_offer",    False, Capability.CHAT_SEND,      _s_offer),
 ]
 
 
@@ -1545,20 +1571,38 @@ async def process_text_from_queue(source: str, transcription: str, bridge: Unity
     """
     from .brain.turn import run_turn as _run_turn
 
+    global _last_voice_turn_ts
+    if source == "stt":
+        _last_voice_turn_ts = _time.time()
+
     # A question armed in this turn is asked by this turn's reply or not at
     # all; it may not borrow another turn's (`UiBus.turn`).
+    async def _work():
+        result = await _turn_pipeline(source, transcription, bridge, stt_ms)
+        if not isinstance(result, Replay):
+            return result
+        # An accepted offer: the same turn again, now with the offered text,
+        # under the authority already installed -- never a fresh install, and
+        # never more than once.
+        again = await _turn_pipeline(source, result.text, bridge, None,
+                                     replayed=True)
+        if isinstance(again, Replay):
+            logger.warning("[OFFER] A replayed turn asked to replay again; dropped")
+            return None
+        return again
+
     with ui_bus.turn():
         return await _run_turn(
             grants=frozenset() if grants is None else grants,
             principal=principal,
             raise_context=raise_context,
-            work=lambda: _turn_pipeline(source, transcription, bridge, stt_ms),
+            work=_work,
             label=f"pipeline:{source}",
         )
 
 
 async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
-                         stt_ms: int | None = None):
+                         stt_ms: int | None = None, replayed: bool = False):
     """
     Run Intent → Policy → Action/LLM → TTS → Unity animations
 
@@ -1598,6 +1642,12 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
     _sensitive = sensitive_input.is_sensitive(
         transcription, _actions_module.current_principal.get())
     _recorded = sensitive_input.PLACEHOLDER if _sensitive else transcription
+    # `replayed`: this pass runs an accepted offer's action text. The words are
+    # the model's, so the stored row is marked and never reads as user voice,
+    # and nothing below learns from them (facts, the graph, personality,
+    # preference corrections). Every check still runs as on any other turn.
+    if replayed and not _sensitive:
+        _recorded = f"{REPLAY_MARKER} {transcription}"
     _tracker = _telemetry.TurnTracker(
         session_id=session_mod.get_current_session_id(),
         input_modality="voice" if source == "stt" else "text",
@@ -1850,7 +1900,7 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                 # this is the record that id's re-read actually needs --
                 # matching how the pending-handler chain below saves a
                 # turn, not a new mechanism.
-                memory.save_turn(transcription, "slash_command", response,
+                memory.save_turn(_recorded, "slash_command", response,
                                  session_mod.get_current_session_id())
             else:
                 # Depth behind the source check above, not a replacement for
@@ -2314,6 +2364,19 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                 resp = await handler(transcription, bridge)
             else:
                 resp = await handler(transcription)
+            if isinstance(resp, Replay):
+                # The answer was "do it": this turn becomes the offered
+                # action. Not handled here -- intent, fast paths and the
+                # topic tracker above all read the answer's text, so the turn
+                # is run again from the top with `resp.text` by
+                # `process_text_from_queue`, inside the same `run_turn`: the
+                # answerer's grants and principal, nothing installed anew.
+                # The text is model-written and is only ever an utterance.
+                logger.info(f"[{label}] Accepted: replaying its action as this turn")
+                _tracker.intent_detected = f"pending_{label.lower()}"
+                _tracker.action_dispatched = f"pending_{label.lower()}"
+                _tracker.action_outcome = "success"
+                return resp
             if resp is not None:
                 logger.info(f"[{label}] Handled pending state")
                 # The owner is answering, so this is where she finds out that
@@ -2377,7 +2440,7 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                     return
 
                 memory.save_turn(
-                    transcription, mem_intent, resp,
+                    _recorded, mem_intent, resp,
                     session_mod.get_current_session_id(),
                 )
                 pending_handled = True
@@ -2456,7 +2519,7 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                 # Keyed on the allow-list rather than `== "studio"`, so a
                 # transport added later records its refusals instead of
                 # silently dropping them and speaking them here.
-                memory.save_turn(transcription, intent_result.intent,
+                memory.save_turn(_recorded, intent_result.intent,
                                  policy.safe_response,
                                  session_mod.get_current_session_id())
             else:
@@ -2813,7 +2876,7 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                 )
             try:
                 conv_row_id = memory.save_turn(
-                    user_input=transcription,
+                    user_input=_recorded,
                     intent=intent_result.intent,
                     response=clean_response,
                     session_id=session_id,
@@ -2833,6 +2896,8 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
             # replies (web_search, set_reminder, code_executor, store_memory,
             # planner, ...) get skipped — they produce ephemeral output that
             # pollutes the graph.
+            if replayed:
+                return
             try:
                 asyncio.create_task(knowledge_graph.ingest_turn(
                     transcription, "user_msg",
@@ -2877,7 +2942,8 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
         # Only on conversational intents — no point extracting from tool commands
         # Deferred for streaming path — runs after speak_streaming returns
         _facts_extracted = False
-        if not _use_streaming and intent_result.intent in ("small_talk", "unknown"):
+        if (not _use_streaming and not replayed
+                and intent_result.intent in ("small_talk", "unknown")):
             try:
                 _facts_extracted = await _extract_and_store_facts(transcription) > 0
             except Exception as e:
@@ -2900,6 +2966,8 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
             if _personality_noted:
                 return
             _personality_noted = True
+            if replayed:
+                return
             logger.info("[PERSONALITY] Turn noted (facts_extracted=%s)",
                         facts_extracted)
             try:
@@ -2915,9 +2983,10 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
 
         # Instant preference learning from explicit corrections
         try:
-            preferences.check_for_corrections(
-                transcription, intent_result.intent, intent_result.params
-            )
+            if not replayed:
+                preferences.check_for_corrections(
+                    transcription, intent_result.intent, intent_result.params
+                )
         except Exception as e:
             logger.debug(f"Correction check failed (non-critical): {e}")
 
@@ -3006,8 +3075,9 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                 # Deferred fact extraction — runs after audio finishes
                 _streamed_facts = 0
                 try:
-                    _streamed_facts = await _extract_and_store_facts(
-                        transcription)
+                    if not replayed:
+                        _streamed_facts = await _extract_and_store_facts(
+                            transcription)
                 except Exception as e:
                     logger.debug(f"Fact extraction failed (non-critical): {e}")
                 # ...and only now can personality be told what this turn
@@ -3228,6 +3298,145 @@ async def _process_one_queued_item(item: tuple, bridge: UnityBridge) -> None:
 
 # Flag to track recording state
 _is_processing = False
+
+
+# ─── Proactive offers ────────────────────────────────────────────────────────
+# A requested item (a reminder, a monitor's message: a `str`) is delivered by
+# the drain exactly as it always was. An unsolicited `Offer` passes the quiet
+# gate here, once, and is dropped rather than re-queued when it cannot go.
+
+# When the last voice turn began (time.time()); `None` if none this session.
+# An offer is spoken only if the person was recently talking to her.
+_last_voice_turn_ts: float | None = None
+
+
+def _quiet_signals() -> tuple[bool, bool, bool, bool]:
+    """(processing, speaking, recording, pending_active), as the quiet gate
+    reads them. Registered with `proactive` at startup."""
+    from .io.audio.streaming import is_speaking as streaming_speaking
+    from .pending import pending_registry
+    return (bool(_is_processing),
+            bool(tts.is_speaking() or streaming_speaking()),
+            # A long-form recording session never sets `is_recording`.
+            bool(recorder.is_recording or recording.is_active()),
+            pending_registry.any_active())
+
+
+async def deliver_offer(offer, *, now: float, signals, snapshot,
+                        speak, show) -> bool:
+    """Show one unsolicited offer as a yes/no question, if this is still the
+    moment for it. False, with nothing changed, when it is not.
+
+    Refused when: the gate is closed, the offer outlived its TTL, nothing is
+    observed or the person is in a different app, or an offer is already
+    waiting. Otherwise the question is armed *before* it is shown -- the card
+    is published with the reply that asks it -- owned by the person at this
+    machine. Spoken only after a recent voice turn; speech publishes what it
+    speaks to the notch, so a spoken offer is not shown a second time. If
+    showing or speaking fails, the question is disarmed and nothing is
+    counted. Never raises.
+    """
+    from .core.quiet_gate import may_interrupt
+    from .pending import try_arm, try_clear
+
+    state = _actions_module.pending_offer
+    if not may_interrupt(signals):
+        logger.info("[PROACTIVE] Offer dropped: not a quiet moment")
+        return False
+    if now - offer.composed_at > offer.ttl_secs:
+        logger.info("[PROACTIVE] Offer dropped: stale")
+        return False
+    if snapshot is None or snapshot.app != offer.context_app:
+        logger.info("[PROACTIVE] Offer dropped: context changed")
+        return False
+    if state.active:
+        logger.info("[PROACTIVE] Offer dropped: another offer is waiting")
+        return False
+    # Re-read at delivery, not trusted from composition: the budget may have
+    # run out, or this kind been declined, while the offer sat in the queue.
+    if not proactive.ledger.allowed(offer.kind, config.PROACTIVE_DAILY_OFFERS):
+        logger.info("[PROACTIVE] Offer dropped: kind silenced or budget spent")
+        return False
+    # What "yes" consents to must be exactly what is shown. The notch masks a
+    # line it takes for a secret, while "yes" would replay the raw text, so a
+    # line the notch would alter is not offered at all. The notch's own scrub
+    # decides, so the two cannot drift.
+    line = offer_prompt(offer)
+    if _notch_scrub(line, answer=False) != line:
+        logger.info("[PROACTIVE] Offer dropped: the notch would not show it as-is")
+        return False
+
+    voice = (_last_voice_turn_ts is not None
+             and now - _last_voice_turn_ts <= config.PROACTIVE_VOICE_WINDOW_SECS)
+    # Its own turn, so a question armed and never asked cannot attach to a
+    # later, unrelated reply (`UiBus.turn`).
+    with ui_bus.turn():
+        if not try_arm(state, offer, principal=_actions_module.LOCAL_PRINCIPAL):
+            return False
+        # What "yes" will run AND what she says, in one line (`offer_prompt`):
+        # a "yes" may never consent to text other than the text replayed.
+        try:
+            if voice:
+                await speak(line)
+            else:
+                show(line)
+        except Exception as e:  # noqa: BLE001 -- the drain loop must survive
+            logger.warning("[PROACTIVE] Offer not delivered: %s", type(e).__name__)
+            try_clear(state, principal=_actions_module.LOCAL_PRINCIPAL)
+            return False
+    proactive.ledger.record_delivered(offer)
+    logger.info("[PROACTIVE] Offered (%s): %s", offer.kind, offer.text[:80])
+    return True
+
+
+async def _deliver_queued_offer(offer, bridge) -> None:
+    """The drain's side of `deliver_offer`: live signals, live snapshot."""
+    from .brain import world as _world
+    try:
+        await deliver_offer(
+            offer, now=_time.time(), signals=proactive.gather_signals(),
+            snapshot=_world.snapshot(),
+            speak=lambda text: tts.speak(text, bridge, emotion="neutral"),
+            show=lambda text: ui_bus.reply(text, f"offer-{_time.monotonic_ns()}"))
+    except Exception as e:  # noqa: BLE001 -- never take the main loop down
+        logger.warning("[PROACTIVE] Offer delivery failed: %s", type(e).__name__)
+
+
+async def _drain_proactive_queue(bridge) -> None:
+    """Take one item off the proactive queue. Called from the main loop."""
+    from .core.offer import Offer
+    from . import session as session_mod
+    try:
+        item = proactive.get_queue().get_nowait()
+        if isinstance(item, Offer):
+            # Never re-queued: an offer that cannot go now is not wanted later.
+            await _deliver_queued_offer(item, bridge)
+            return
+        if isinstance(item, tuple):
+            nudge, emotion = item
+        else:
+            nudge, emotion = item, None
+        from .io.audio.streaming import is_speaking as streaming_speaking
+        tts_busy = tts.is_speaking() or streaming_speaking()
+        if (config.PROACTIVE_MODE == "always"
+                or (not _is_processing and not tts_busy
+                    and not recorder.is_recording)):
+            logger.info(f"[MONITOR] Delivering: {nudge[:80]}")
+            if emotion is None:
+                from .personalities import get_active_loader as _get_loader2
+                if _get_loader2().get_emotion_mode() == "neutral":
+                    emotion = "neutral"
+                else:
+                    emotion = await llm.classify_emotion(nudge)
+            await tts.speak(nudge, bridge, emotion=emotion)
+            memory.save_turn(
+                "[proactive]", "proactive", nudge,
+                session_mod.get_current_session_id(),
+            )
+        else:
+            proactive.get_queue().put(item)
+    except queue.Empty:
+        pass
 
 
 _compression_cache: dict | None = None
@@ -3997,6 +4206,8 @@ async def async_main():
     overlay_manager.start()
     status.set(StatusPhase.IDLE)
 
+    # Before the analyzer: without a source, its quiet gate reads "busy".
+    proactive.register_signal_source(_quiet_signals)
     proactive.start_analyzer()
 
     # Initialize reminders
@@ -4203,34 +4414,9 @@ async def async_main():
                 except queue.Empty:
                     pass
 
-                # Drain proactive nudges — defer if user is active or TTS is playing
-                try:
-                    item = proactive.get_queue().get_nowait()
-                    if isinstance(item, tuple):
-                        nudge, emotion = item
-                    else:
-                        nudge, emotion = item, None
-                    from .io.audio.streaming import is_speaking as streaming_speaking
-                    tts_busy = tts.is_speaking() or streaming_speaking()
-                    if (config.PROACTIVE_MODE == "always"
-                            or (not _is_processing and not tts_busy
-                                and not recorder.is_recording)):
-                        logger.info(f"[MONITOR] Delivering: {nudge[:80]}")
-                        if emotion is None:
-                            from .personalities import get_active_loader as _get_loader2
-                            if _get_loader2().get_emotion_mode() == "neutral":
-                                emotion = "neutral"
-                            else:
-                                emotion = await llm.classify_emotion(nudge)
-                        await tts.speak(nudge, bridge, emotion=emotion)
-                        memory.save_turn(
-                            "[proactive]", "proactive", nudge,
-                            session_mod.get_current_session_id(),
-                        )
-                    else:
-                        proactive.get_queue().put(item)
-                except queue.Empty:
-                    pass
+                # Drain proactive nudges — a requested one defers if the user
+                # is active or TTS is playing; an offer is delivered or dropped
+                await _drain_proactive_queue(bridge)
 
                 # Drain and announce incoming message notifications
                 try:

@@ -92,6 +92,7 @@ class ActivityWatcher:
         self._lock = threading.Lock()
         self._keys = 0
         self._last_key = 0.0
+        self._seen_key = False
         self._focus_at: float | None = None
         self._last_call: float | None = None  # last time a model was asked
         self._held = False                    # a trigger waiting for the gap
@@ -109,6 +110,14 @@ class ActivityWatcher:
         with self._lock:
             self._keys += 1
             self._last_key = self._clock()
+            self._seen_key = True
+
+    def seconds_since_input(self) -> float | None:
+        """Age of the last real key, whichever key it was; `None` before any."""
+        with self._lock:
+            if not self._seen_key:
+                return None
+            return self._clock() - self._last_key
 
     def note_focus_change(self) -> None:
         with self._lock:
@@ -225,6 +234,9 @@ class ActivityWatcher:
             self.tick()
 
     def stop(self) -> None:
+        global _running
+        if _running is self:
+            _running = None
         self._stop.set()
         self._held = False
         if self._listener is not None:
@@ -241,6 +253,11 @@ class ActivityWatcher:
 
 # ─── Wiring ──────────────────────────────────────────────────────────────────
 
+# The watcher `start_if_enabled` started, until it stops. What the provider
+# reads the keyboard clock from.
+_running = None
+
+
 class ActivityProvider:
     """The summary as `brain.world` reads it."""
 
@@ -248,9 +265,15 @@ class ActivityProvider:
         return activity_store.get(now=time.monotonic(),
                                   expiry_secs=config.ACTIVITY_EXPIRY_SECS)
 
+    def seconds_since_input(self) -> float | None:
+        """The running watcher's keyboard clock; `None` when none is running."""
+        fn = getattr(_running, "seconds_since_input", None)
+        return fn() if fn is not None else None
+
 
 def start_if_enabled(bus, *, factory: Callable = ActivityWatcher):
     """A running watcher, or `None` when the feature is off or cannot start."""
+    global _running
     if not config.ACTIVITY_ENABLED:
         return None
     try:
@@ -259,4 +282,5 @@ def start_if_enabled(bus, *, factory: Callable = ActivityWatcher):
     except Exception as e:  # noqa: BLE001 -- optional; never stops startup
         logger.warning("[ACTIVITY] could not start: %s", e)
         return None
+    _running = watcher
     return watcher
