@@ -799,8 +799,11 @@ async def _drain_and_announce_notifications(bridge: UnityBridge):
 
     # Step 4: Check if we should defer (active pending states or recording)
     from .pending import pending_registry
+    # An open offer does not hold a requested announcement back: deferred, the
+    # batch would be evicted (above) before the offer's question closed.
     has_pending = (
-        pending_registry.any_active(exclude={"incoming_messages", "teaching_session"})
+        pending_registry.any_active(
+            exclude={"incoming_messages", "teaching_session", "proactive_offer"})
         or recording.is_active()
     )
     if has_pending:
@@ -3301,7 +3304,8 @@ def _quiet_signals() -> tuple[bool, bool, bool, bool]:
     from .pending import pending_registry
     return (bool(_is_processing),
             bool(tts.is_speaking() or streaming_speaking()),
-            bool(recorder.is_recording),
+            # A long-form recording session never sets `is_recording`.
+            bool(recorder.is_recording or recording.is_active()),
             pending_registry.any_active())
 
 
@@ -3334,6 +3338,11 @@ async def deliver_offer(offer, *, now: float, signals, snapshot,
         return False
     if state.active:
         logger.info("[PROACTIVE] Offer dropped: another offer is waiting")
+        return False
+    # Re-read at delivery, not trusted from composition: the budget may have
+    # run out, or this kind been declined, while the offer sat in the queue.
+    if not proactive.ledger.allowed(offer.kind, config.PROACTIVE_DAILY_OFFERS):
+        logger.info("[PROACTIVE] Offer dropped: kind silenced or budget spent")
         return False
     # What "yes" consents to must be exactly what is shown. The notch masks a
     # line it takes for a secret, while "yes" would replay the raw text, so a

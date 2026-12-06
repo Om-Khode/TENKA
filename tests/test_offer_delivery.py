@@ -358,7 +358,12 @@ def test_the_signal_source_reads_the_live_flags(monkeypatch):
     monkeypatch.setattr(streaming, "is_speaking", lambda: False)
     monkeypatch.setattr(main, "_is_processing", False)
     monkeypatch.setattr(main.recorder, "is_recording", False, raising=False)
+    monkeypatch.setattr(main.recording, "is_active", lambda: False)
     assert main._quiet_signals() == (False, False, False, False)
+    # A long-form recording session never sets `recorder.is_recording`.
+    monkeypatch.setattr(main.recording, "is_active", lambda: True)
+    assert main._quiet_signals()[2] is True, "a recording session reads as quiet"
+    monkeypatch.setattr(main.recording, "is_active", lambda: False)
     monkeypatch.setattr(main, "_is_processing", True)
     assert main._quiet_signals()[0] is True
     monkeypatch.setattr(main, "_is_processing", False)
@@ -455,6 +460,59 @@ async def test_every_delivery_path_names_the_action_verbatim(monkeypatch, voice)
     said = calls.log[0][1]
     assert said == shown(o)
     assert o.action_text in said and o.text in said
+
+
+# ─── Final review: the ledger at delivery, and the message flusher ──────────
+
+@pytest.mark.asyncio
+async def test_a_silenced_kind_is_dropped_at_delivery(monkeypatch):
+    monkeypatch.setattr(config, "PROACTIVE_DAILY_OFFERS", 3)
+    proactive.ledger.record_outcome("deadline", False)
+    calls = Calls()
+    assert await deliver(offer(), calls) is False
+    assert calls.log == [] and not actions.pending_offer.active
+    assert not proactive.ledger.seen(offer())
+    # Control: another kind on the same ledger is delivered.
+    other = Offer("pattern", "Again?", "open my notes", APP, NOW - 10, 900.0)
+    assert await deliver(other, calls) is True
+
+
+@pytest.mark.asyncio
+async def test_the_daily_budget_is_rechecked_at_delivery(monkeypatch):
+    monkeypatch.setattr(config, "PROACTIVE_DAILY_OFFERS", 2)
+    calls = Calls()
+    for i in range(2):
+        assert await deliver(offer(f"Offer {i}?", action=f"do thing {i}"), calls)
+        actions.pending_offer.clear()
+    over = offer("One more?", action="do thing 3")
+    assert await deliver(over, calls) is False, "delivered past the daily budget"
+    assert len(calls.log) == 2 and not actions.pending_offer.active
+    assert not proactive.ledger.seen(over)
+
+
+@pytest.mark.asyncio
+async def test_a_ready_message_batch_is_announced_while_an_offer_is_open(
+        drain_fakes, monkeypatch):
+    """An open offer must not hold a requested announcement back: deferred,
+    the batch is evicted before the offer's question closes, and lost."""
+    fake_tts, _ = drain_fakes
+    monkeypatch.setattr(config, "MESSAGING_NOTIFY_DEBOUNCE", 1.0, raising=False)
+    monkeypatch.setattr(main.recording, "is_active", lambda: False)
+    monkeypatch.setattr(main.messaging_bridge, "drain_notifications", lambda: [])
+    monkeypatch.setattr(main, "_notification_debounce_buffer", {
+        ("chatapp", "s1"): {"sender_name": "Sam", "messages": [{"text": "hi"}],
+                            "first_seen": time.time() - 5, "chat_type": "private",
+                            "service": "chatapp"}})
+    actions.pending_incoming_messages.clear()
+    actions.pending_offer.set(offer(), principal=LOCAL_PRINCIPAL)
+    try:
+        await main._drain_and_announce_notifications(None)
+        assert [t for t, _ in fake_tts.spoken] == [
+            "You got a Chatapp message from Sam."], "the batch was held back"
+        assert main._notification_debounce_buffer == {}
+        assert actions.pending_offer.active, "the offer is left as it was"
+    finally:
+        actions.pending_incoming_messages.clear()
 
 
 # ─── Fix round 3: a line the notch would alter is never offered ─────────────
