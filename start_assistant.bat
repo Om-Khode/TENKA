@@ -17,7 +17,8 @@ REM ─────────────────────────�
 
 cd /d "%~dp0"
 
-REM Load .env if present.
+:run
+REM Load .env if present. (Re-run on every restart, so edits to it are picked up.)
 REM
 REM This was a bare `set "%%a=%%b"`, which trims nothing and strips nothing.
 REM A line written `KEY = "value"` -- legal-looking, and how most people write
@@ -65,6 +66,14 @@ echo  ╚═══════════════════════�
 echo.
 
 python -m assistant.main
+
+REM Exit code 75 = TENKA asked to be restarted (core/shutdown_signal.py
+REM RESTART_EXIT_CODE). Any other code falls through to the normal handling.
+if %errorlevel%==75 (
+    echo.
+    echo  Restarting...
+    goto :run
+)
 
 if errorlevel 1 (
     echo.

@@ -343,7 +343,7 @@ TOP PRIORITY RULES (read first — these settle the common edge cases):
 13. "schedule X" / "every N minutes check X" / "daily at X" → manage_schedule (time-based, cron). "remind me X" → set_reminder (one-time alert). "when X happens do Y" / "skip songs that..." / "notify me when..." / "watch for..." → manage_monitor (event-driven, reacts to OS events like media changes or window focus).
 16. Questions about **TENKA herself** → self_knowledge: what she can do, which model, what she is doing, her limits, "how do you do X", "what do you use for X", "is there an intent for X", "do you have a way to X". NOT small_talk — small_talk makes the model invent these, confidently and sometimes correctly, which is worse. Questions about the world stay web_search/small_talk.
 17. Asking about a capability vs using it: "can you open notepad" is an instruction → computer_task. "do you have a way to open apps" is a question → self_knowledge. Test: would doing it satisfy them, or are they waiting for an answer? If torn, prefer the ordinary intent.
-15. "shut down" / "exit" / "quit" / "close yourself" / "go to sleep" addressed to YOU → shutdown (you exit; the machine keeps running). "shut down the computer / PC / laptop" → code_executor (the machine powers off). Read who the object is — these are different actions and one of them is not undoable.
+15. "shut down" / "exit" / "quit" / "close yourself" / "go to sleep" addressed to YOU → shutdown (you exit; the machine keeps running). "restart yourself" / "restart TENKA" → shutdown with restart=true. "shut down the computer / PC / laptop" and "restart the computer" → code_executor (the machine powers off or reboots). Read who the object is — these are different actions and one of them is not undoable.
 14. "back up my data" / "enable cloud backup" / "unlock backup" / "when was my last backup" / "restore from backup" → manage_backup. Distinct from manage_schedule (time-based recurring tasks) and manage_monitor (event-driven) — this is specifically about TENKA's own data durability.
 
 Intent catalog (intent | params | when to use):
@@ -383,7 +383,7 @@ forget_voice        | {}              | delete saved voiceprint
 store_memory        | content         | "remember my/the X is Y" — storing a fact (NOT meet_face, NOT reminder)
 forget_memory       | content         | "forget about X" / "delete memory of X" — removing a stored fact (NOT forget_face/forget_voice)
 browser_extension_setup | mode        | set up / check / undo the browser extension (setup/status/preview/undo)
-shutdown            | {}              | YOU exit ("shut down", "exit", "quit", "close yourself") — not the machine
+shutdown            | restart?        | YOU exit ("shut down", "exit", "quit", "close yourself") — not the machine. "restart yourself" / "restart TENKA" → restart=true (you exit and relaunch). Never for "restart the computer" or "restart <app>"
 self_knowledge      | query           | questions about TENKA HERSELF: what she can do, which model she is using, what she is doing now, her own limits
 unknown             | {}              | truly unintelligible/empty input ONLY
 

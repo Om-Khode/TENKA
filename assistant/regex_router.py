@@ -43,6 +43,13 @@ _SHUTDOWN_PHRASES = frozenset({
     "close the assistant", "close assistant",
 })
 
+# Bare phrases only, on purpose: "restart the computer" and "restart <app>"
+# are not in this set, so they still reach the classifier (machine / app).
+_RESTART_PHRASES = frozenset({
+    "restart", "restart yourself", "restart tenka", "restart the assistant",
+    "restart assistant", "reboot yourself", "reboot tenka",
+})
+
 # Words that block "open/launch/start {X}" → computer_task.
 # These indicate file/link/navigation contexts or intent keywords
 # that have their own dedicated handlers.
@@ -503,6 +510,9 @@ def pre_route(text: str) -> IntentResult | None:
 
     if tl_norm in _SHUTDOWN_PHRASES:
         return IntentResult(intent="shutdown", response=t, params={})
+
+    if tl_norm in _RESTART_PHRASES:
+        return IntentResult(intent="shutdown", response=t, params={"restart": True})
 
     # try manifest phrase before URL/play/app routing. Placed AFTER
     # the safety-critical exact-phrase sets above (shutdown/hide/show/etc.)

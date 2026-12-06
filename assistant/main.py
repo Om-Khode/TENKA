@@ -2218,7 +2218,12 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                 return
             _tracker.action_dispatched = "shutdown"
             _tracker.action_outcome = "success"
-            await _respond("Shutting down. See you later!", "shutdown", "happy")
+            from .core import shutdown_signal
+            if (intent_result.params or {}).get("restart") is True:
+                shutdown_signal.request(restart=True)
+                await _respond("Restarting. Back in a moment.", "shutdown", "happy")
+            else:
+                await _respond("Shutting down. See you later!", "shutdown", "happy")
             _shutdown_event.set()
             return
 
@@ -4396,8 +4401,10 @@ def main():
     # Force-exit: the daemon chat-input thread blocks on input() and
     # keeps the process alive; subprocess __del__ triggers "Event loop
     # is closed" errors during GC. All cleanup ran in async_main's
-    # finally block, so it's safe to terminate immediately.
-    os._exit(0)
+    # finally block, so it's safe to terminate immediately. A restart exits
+    # with RESTART_EXIT_CODE; start_assistant.bat relaunches on exactly that.
+    from .core import shutdown_signal
+    os._exit(shutdown_signal.exit_code())
 
 
 if __name__ == "__main__":
