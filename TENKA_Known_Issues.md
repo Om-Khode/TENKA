@@ -2003,3 +2003,24 @@ users on the most dangerous path in the system. The project rule -- TTS under
 **Root cause:** TENKA's own clipboard reads and procedure replays mask secret-shaped text. Reads made by generated code do not go through that masking.
 
 **Shape of a fix:** route clipboard reads from generated code through the same masking, and clear a copied secret after a short timeout.
+
+---
+
+## KI-51: Backup's Google app setup cannot be cancelled and saves any text as the client ID
+
+**Priority:** Medium
+**Effort:** Small
+**Discovered:** 2026-12-06, live test of the notch build (the code predates it)
+
+**Symptom:** During Google Drive backup setup, TENKA asks for the OAuth client ID and then the client secret. At those two steps:
+
+- Saying or typing "cancel" does not cancel. It is answered with "That doesn't look like a valid client ID" (or secret), every time. Any other text gets the same answer, so the only way out is to wait for the pending state to time out.
+- Any text of eight or more characters is accepted and saved as the credential. A question typed there ("i don't have the id. where to get it from?") was stored as the client ID, and TENKA moved on to ask for the secret.
+
+**Root cause:** The `client_id` and `client_secret` steps in `actions/backup_pending.py` check only length. The recovery-phrase handlers in the same file call `_is_cancel`; these two steps do not. The setup question "where do I get it?" has no answer either.
+
+**Shape of a fix:** treat a cancel request the same way at every step of the flow, and answer a "where do I find it" question with the setup page and steps instead of storing it. Accept only a value shaped like a Google client ID or secret. Neither belongs in the model's reach: both steps are answered with credentials, so keep the existing rule that pending answers never reach intent classification or logs.
+
+---
+
+**Addendum to KI-44 — seen again in ordinary use, 2026-12-06.** ESC was held while a spoken reply was playing (the one-shot TTS path). `debug.log` ends on `[abort] requested: esc_hold (repeat)` with no traceback and no shutdown line, and the console showed "Press any key to continue". An earlier ESC hold with nothing playing did not kill the process. That matches the cross-thread `sd.stop()` hazard KI-44 describes, so it raises the odds that KI-44 is the cause, but it is still unproven.
