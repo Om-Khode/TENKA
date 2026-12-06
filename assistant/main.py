@@ -61,6 +61,7 @@ from . import knowledge_graph
 from datetime import datetime as _dt
 from .core.abort import abort
 from .core.capabilities import Capability
+from .core.offer import Replay
 from .core.redact import redact_secrets
 from .core import sensitive_input
 from .io.backup import phrase_shape as _phrase_shape  # noqa: F401 -- registers the detector
@@ -1206,6 +1207,12 @@ on exactly that reasoning.
 #   KNOWLEDGE              — approves storing a fact → CHAT_SEND, matching
 #                            `store_memory`.
 #   MONITOR / BACKUP       — `manage_monitor` / `manage_backup` → EXECUTE.
+#   OFFER                  — answers a proactive offer. Its only effect is to
+#                            replay the offer's `action_text` as this turn
+#                            (`Replay`), which dispatch then charges for what
+#                            the action costs. So the row decides only who may
+#                            say "yes" → CHAT_SEND: the lowest capability that
+#                            still excludes a device that cannot talk to her.
 #
 # The sixth column is the PendingState the handler reads, and it exists so the
 # dispatch loop can ask *who armed this* before it lets a caller answer it
@@ -1243,7 +1250,7 @@ from .actions import (
     handle_pending_incoming_message, handle_pending_knowledge_approval,
     handle_pending_monitor_disambig, handle_pending_backup_confirm_phrase,
     handle_pending_backup_oauth, handle_pending_backup_unlock_phrase,
-    handle_pending_backup_restore_phrase,
+    handle_pending_backup_restore_phrase, handle_pending_offer,
 )
 from .actions import (
     pending_destructive as _s_destructive,
@@ -1261,6 +1268,7 @@ from .actions import (
     pending_backup_oauth as _s_backup_oauth,
     pending_backup_unlock_phrase as _s_backup_unlock_phrase,
     pending_backup_restore_phrase as _s_backup_restore_phrase,
+    pending_offer as _s_offer,
 )
 
 _PENDING_HANDLERS = [
@@ -1279,6 +1287,7 @@ _PENDING_HANDLERS = [
     (handle_pending_backup_oauth,       "BACKUP",       "manage_backup",      False, Capability.EXECUTE,        _s_backup_oauth),
     (handle_pending_backup_unlock_phrase, "BACKUP",     "manage_backup",      False, Capability.EXECUTE,        _s_backup_unlock_phrase),
     (handle_pending_backup_restore_phrase, "BACKUP",    "manage_backup",      False, Capability.EXECUTE,        _s_backup_restore_phrase),
+    (handle_pending_offer,              "OFFER",        "proactive_offer",    False, Capability.CHAT_SEND,      _s_offer),
 ]
 
 
@@ -1551,12 +1560,25 @@ async def process_text_from_queue(source: str, transcription: str, bridge: Unity
 
     # A question armed in this turn is asked by this turn's reply or not at
     # all; it may not borrow another turn's (`UiBus.turn`).
+    async def _work():
+        result = await _turn_pipeline(source, transcription, bridge, stt_ms)
+        if not isinstance(result, Replay):
+            return result
+        # An accepted offer: the same turn again, now with the offered text,
+        # under the authority already installed -- never a fresh install, and
+        # never more than once.
+        again = await _turn_pipeline(source, result.text, bridge, None)
+        if isinstance(again, Replay):
+            logger.warning("[OFFER] A replayed turn asked to replay again; dropped")
+            return None
+        return again
+
     with ui_bus.turn():
         return await _run_turn(
             grants=frozenset() if grants is None else grants,
             principal=principal,
             raise_context=raise_context,
-            work=lambda: _turn_pipeline(source, transcription, bridge, stt_ms),
+            work=_work,
             label=f"pipeline:{source}",
         )
 
@@ -2318,6 +2340,19 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                 resp = await handler(transcription, bridge)
             else:
                 resp = await handler(transcription)
+            if isinstance(resp, Replay):
+                # The answer was "do it": this turn becomes the offered
+                # action. Not handled here -- intent, fast paths and the
+                # topic tracker above all read the answer's text, so the turn
+                # is run again from the top with `resp.text` by
+                # `process_text_from_queue`, inside the same `run_turn`: the
+                # answerer's grants and principal, nothing installed anew.
+                # The text is model-written and is only ever an utterance.
+                logger.info(f"[{label}] Accepted: replaying its action as this turn")
+                _tracker.intent_detected = f"pending_{label.lower()}"
+                _tracker.action_dispatched = f"pending_{label.lower()}"
+                _tracker.action_outcome = "success"
+                return resp
             if resp is not None:
                 logger.info(f"[{label}] Handled pending state")
                 # The owner is answering, so this is where she finds out that

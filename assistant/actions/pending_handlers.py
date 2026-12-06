@@ -624,3 +624,64 @@ async def handle_pending_knowledge_approval(text: str, bridge=None) -> str | Non
     else:
         _act.pending_knowledge_approval.clear()
         return None
+
+
+# ─── Answering a proactive offer ─────────────────────────────────────────
+# Declining words beyond the teaching list: an offer is a suggestion, and
+# "not now" / "cancel" are how people turn one down.
+_OFFER_DECLINE_EXTRA = ("cancel", "not now", "never mind", "nevermind", "skip")
+
+
+def _answer_words(text: str) -> str:
+    """Lowercased, punctuation dropped, whitespace collapsed: "Yes." -> "yes"."""
+    import re
+    return " ".join(re.sub(r"[^\w\s']", " ", text.lower()).split())
+
+
+async def handle_pending_offer(text: str):
+    """Answer an unsolicited offer: "yes" replays its action as this turn.
+
+    Accepting executes nothing here. It returns `Replay(action_text)` and the
+    dispatch loop runs the turn again with that text, under the answerer's own
+    grants and principal, so every check the action would meet if typed
+    applies unchanged (spec section 3). `action_text` is model-written: it is
+    an utterance for the router, never a handler or intent name.
+
+    Every outcome ends the question and is counted on the ledger: yes is an
+    accept; no is a decline, with a short reply; a late answer or anything
+    else is an ignore, and returns None so the turn proceeds with its own text.
+    """
+    import time
+    import assistant.actions as _act
+    from .. import proactive
+    from ..core.offer import Replay
+    # The word-anchored yes/no lists the teaching answer site uses; substring
+    # matching would read "know" as "no" and "book" as "ok".
+    from .teaching import _TEACH_NO, _TEACH_YES
+
+    offer = _act.pending_offer.payload
+    if offer is None:
+        return None
+    _act.pending_offer.clear()
+
+    if time.time() - offer.composed_at > offer.ttl_secs:
+        logger.info(f"[OFFER] Late answer, counted as ignored ({offer.kind})")
+        proactive.ledger.record_outcome(offer.kind, False)
+        return None
+
+    words = _answer_words(text)
+
+    def _leads_with(options) -> bool:
+        return any(words == w or words.startswith(w + " ") for w in options)
+
+    if _leads_with(_TEACH_YES):
+        logger.info(f"[OFFER] Accepted ({offer.kind})")
+        proactive.ledger.record_outcome(offer.kind, True)
+        return Replay(offer.action_text)
+    if _leads_with(_TEACH_NO + _OFFER_DECLINE_EXTRA):
+        logger.info(f"[OFFER] Declined ({offer.kind})")
+        proactive.ledger.record_outcome(offer.kind, False)
+        return "Alright, I'll leave it."
+    logger.info(f"[OFFER] Not an answer, counted as ignored ({offer.kind})")
+    proactive.ledger.record_outcome(offer.kind, False)
+    return None

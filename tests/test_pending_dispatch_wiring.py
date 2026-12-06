@@ -96,6 +96,6 @@ def test_memory_intents_are_real_intents():
     from assistant import config
 
     extra = {"oauth_setup", "device_auth", "messaging_disambig", "messaging_send",
-             "incoming_message", "knowledge_approval"}
+             "incoming_message", "knowledge_approval", "proactive_offer"}
     for _handler, _label, mem_intent, _needs_bridge, _cap, _state in main_module._PENDING_HANDLERS:
         assert mem_intent in config.INTENTS or mem_intent in extra, mem_intent

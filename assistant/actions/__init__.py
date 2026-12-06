@@ -63,6 +63,7 @@ from .pending_handlers import (
     handle_pending_device_auth, handle_pending_oauth_setup,
     handle_pending_messaging_disambig, handle_pending_messaging_send,
     handle_pending_incoming_message, handle_pending_knowledge_approval,
+    handle_pending_offer,
 )
 from .backup import handle_manage_backup
 from .backup_pending import (
