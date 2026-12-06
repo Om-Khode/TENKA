@@ -2023,4 +2023,20 @@ users on the most dangerous path in the system. The project rule -- TTS under
 
 ---
 
+## KI-52: A reminder ignores "tomorrow" and is saved for the wrong day
+
+**Priority:** Medium
+**Effort:** Small
+**Discovered:** 2026-12-07, live test of proactive offers (the code predates it)
+
+**Symptom:** "the zebrafish report submission is at 6 PM tomorrow" was saved as a reminder for 6:00 PM, and TENKA answered "I'll remind you to zebrafish report submission today at 6:00 PM." Said at 01:23, the reminder fires that same evening, a day early. Any "tomorrow", weekday or date in the sentence is dropped; only the clock time survives. The reply also reads badly: the saved message is a noun phrase, so the template produces "remind you to zebrafish report submission".
+
+**Root cause:** The single-reminder prompt in `reminders.py` offers the model two shapes only: `offset` (minutes from now) and `absolute` (`HH:MM`). There is no way to say a date. For `absolute` the code builds today's date and rolls to tomorrow only if that clock time has already passed, so "6 PM tomorrow" said in the early morning lands on today.
+
+**Shape of a fix:** let the model return a day offset or a date alongside the clock time and apply it, rejecting a date in the past. Keep the message as an action phrase and word the confirmation so a noun phrase still reads well. The multi-time path above it may share the same gap and should be checked.
+
+**Seen with:** the proactive offers branch. A reminder set this way is also the reason an offer for the same deadline must stay suppressed: the user has a reminder, even though its day is wrong.
+
+---
+
 **Addendum to KI-44 — seen again in ordinary use, 2026-12-06.** ESC was held while a spoken reply was playing (the one-shot TTS path). `debug.log` ends on `[abort] requested: esc_hold (repeat)` with no traceback and no shutdown line, and the console showed "Press any key to continue". An earlier ESC hold with nothing playing did not kill the process. That matches the cross-thread `sd.stop()` hazard KI-44 describes, so it raises the odds that KI-44 is the cause, but it is still unproven.
