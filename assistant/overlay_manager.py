@@ -115,6 +115,7 @@ class OverlayManager:
         self._early: collections.deque[str] = collections.deque(maxlen=_EARLY_MAX)
         self._gen = 0                 # bumps per child; stale threads compare
         self._ready = False
+        self._announced = False       # the console was told the notch is up
         self._dead_gen = -1           # the child already reported dead
         self._last_status: dict | None = None
         self._dropped = 0
@@ -135,11 +136,6 @@ class OverlayManager:
         """Called, on the reader thread, with each valid message the child
         sends (including `ready`, after the replay has been queued)."""
         self._handler = handler
-
-    def is_running(self) -> bool:
-        """A notch child is up (or starting), and the manager has not given
-        up on it."""
-        return self._proc is not None and not self._silent_mode
 
     def set_on_gone(self, callback: "Callable[[], None] | None") -> None:
         """Called whenever a child is gone -- it died, was stopped, or is
@@ -403,6 +399,12 @@ class OverlayManager:
             if gen != self._gen:
                 return
             self._ready = True
+            if not self._announced:
+                # Said only once the notch itself is drawing, so the console
+                # never claims a notch that failed to start.
+                self._announced = True
+                logger.info("[overlay_mgr] The notch is ready at the top of "
+                            "the screen -- click it to type.")
             replay: list[dict] = []
             if self._last_status is not None:
                 replay.append(self._last_status)

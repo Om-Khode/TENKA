@@ -79,27 +79,34 @@ def _run_headless() -> int:
     return 0
 
 
-def _unavailable(reason: str) -> int:
-    """Say plainly on the console that there is no notch, and why, then
-    exit with `EXIT_UNAVAILABLE` so the manager does not try again."""
+_NO_QT_HINT = ("To get it back, install the requirements (PySide6-Essentials) "
+               "and restart TENKA.")
+_NO_WINDOW_HINT = ("The lines above say what failed; restart TENKA to try "
+                   "again.")
+
+
+def _unavailable(reason: str, hint: str) -> int:
+    """Say plainly on the console that there is no notch, why, and what to
+    do, then exit with `EXIT_UNAVAILABLE` so the manager does not try again."""
     print(f"[overlay] The notch cannot start: {reason}. TENKA keeps running "
-          f"without it -- use voice or type in this console. To get it back, "
-          f"install the requirements (PySide6-Essentials) and restart TENKA.",
+          f"without it -- use voice or type in this console. {hint}",
           file=sys.stderr, flush=True)
     return EXIT_UNAVAILABLE
 
 
 def _run_gui() -> int:
     """The Qt notch. If it cannot start, says so and exits; nothing is read
-    from stdin and nothing is said on the pipe first."""
+    from stdin and nothing is said on the pipe first. Only a missing Qt is
+    told to install it: a window that failed to load has Qt already."""
     try:
         from .host import NotchUnavailable, run_notch
     except ImportError as e:
-        return _unavailable(f"Qt could not be loaded ({type(e).__name__})")
+        return _unavailable(f"Qt could not be loaded ({type(e).__name__})",
+                            _NO_QT_HINT)
     try:
         return run_notch(_say)
     except NotchUnavailable as e:
-        return _unavailable(str(e))
+        return _unavailable(str(e), _NO_WINDOW_HINT)
 
 
 def main() -> int:

@@ -64,3 +64,47 @@ def test_esc_announces_stopped_for_the_notch_to_flash():
             for arg in node.args:
                 found |= _function_calls_status_set(arg, "STOPPED")
     assert found, "no abort subscriber sets StatusPhase.STOPPED"
+
+
+def _sets_phase(node: ast.AST, phase_name: str) -> bool:
+    """`node` contains `<anything>.set(<anything>.<phase_name>, ...)`."""
+    for sub in ast.walk(node):
+        if (isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute)
+                and sub.func.attr == "set"
+                and any(isinstance(a, ast.Attribute) and a.attr == phase_name
+                        for a in sub.args)):
+            return True
+    return False
+
+
+def test_a_plan_run_announces_thinking_then_idle_in_finally():
+    """`handle_planner` only writes a plan; main.py runs it. The status pair
+    it used to own lives around `plan_runner.run`: THINKING just before the
+    `try`, IDLE in its `finally`, so the notch never sticks on Thinking."""
+    tree = ast.parse(Path("assistant/main.py").read_text(encoding="utf-8"))
+
+    def calls_run(node):
+        return any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                   and n.func.attr == "run" and isinstance(n.func.value, ast.Name)
+                   and n.func.value.id == "_plan_runner" for n in ast.walk(node))
+
+    def innermost(t):
+        """No other `try` inside `t` wraps the call: the turn's outer `try`
+        is not the one this is about."""
+        return not any(isinstance(n, ast.Try) and n is not t
+                       and any(calls_run(b) for b in n.body) for n in ast.walk(t))
+
+    sites = []
+    for parent in ast.walk(tree):
+        for field in ("body", "orelse", "finalbody"):
+            block = getattr(parent, field, None)
+            if not isinstance(block, list):
+                continue
+            for i, stmt in enumerate(block):
+                if not isinstance(stmt, ast.Try):
+                    continue
+                if any(calls_run(b) for b in stmt.body) and innermost(stmt):
+                    sites.append((i > 0 and _sets_phase(block[i - 1], "THINKING"),
+                                  any(_sets_phase(f, "IDLE") for f in stmt.finalbody)))
+    assert sites, "no `try` around plan_runner.run found"
+    assert all(thinking and idle for thinking, idle in sites), sites

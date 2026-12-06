@@ -44,8 +44,9 @@ Rules this class holds, rather than the QML that calls it:
   the pill (`peek`) until the pointer has been away for `PEEK_HOLD_MS`.
 - **A full-screen window in front hides it** (`hidden`), unless TENKA is
   acting -- Stop stays in reach -- or a question, a private card or a
-  failure is waiting, or the person is using the notch. The host reports
-  the full-screen window (`set_covered`) and hides the window.
+  failure is waiting, the mic is open, or the person is using the notch.
+  The host reports the full-screen window (`set_covered`) and hides the
+  window.
 - **One event, shown once.** A notice and a reply carrying the same text
   within `DEDUPE_SECS` become one chat row and one card.
 - **Bounded.** The chat history keeps `MAX_MESSAGES` rows.
@@ -433,8 +434,10 @@ class NotchBridge(QObject):
     def _hidden(self) -> bool:
         """Out of the way of a full-screen window in front -- but never
         while TENKA acts (Stop must stay in reach), while a question, a
-        private card or a failure waits, or while the person is using it."""
-        if not self._covered or self._locked or self._focused or self._held:
+        private card or a failure waits, while the mic is open (so it can be
+        seen and closed), or while the person is using it."""
+        if (not self._covered or self._locked or self._mic_on or self._focused
+                or self._held):
             return False
         if self._mode == "expanded":
             return False

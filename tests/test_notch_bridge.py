@@ -613,6 +613,7 @@ def test_without_qt_the_child_says_so_and_exits_unavailable(monkeypatch, capsys)
     assert child._run_gui() == EXIT_UNAVAILABLE
     err = capsys.readouterr().err
     assert "The notch cannot start" in err and "TENKA keeps running" in err
+    assert "PySide6-Essentials" in err, "a missing Qt says what to install"
     assert said == [], "nothing is said on the pipe: no `ready`"
 
 
@@ -626,6 +627,8 @@ def test_a_window_that_will_not_load_says_why_and_exits_unavailable(monkeypatch,
     assert child._run_gui() == EXIT_UNAVAILABLE
     err = capsys.readouterr().err
     assert "did not load" in err and "TENKA keeps running" in err
+    assert "PySide6" not in err and "install" not in err, (
+        "Qt is installed: installing it is not the advice")
 
 
 def test_the_tk_pill_is_gone():
@@ -1395,3 +1398,94 @@ def test_full_screen_means_the_whole_monitor_and_no_title_bar():
 
 def test_the_real_full_screen_check_is_inert_off_windows(app):
     assert host_mod.Win32Fullscreen().in_front(1234) is False
+
+
+def test_an_open_mic_keeps_it_up_over_a_full_screen_window(notch):
+    b, win, host, _ = notch
+    _covered(host)
+    assert not win.isVisible()
+    b.apply(dict(type="mic_state", on=True))
+    pump()
+    assert win.isVisible(), "an open mic must be seen, and closable"
+    b.apply(dict(type="mic_state", on=False))
+    pump()
+    assert not win.isVisible()
+
+
+def test_a_maximised_window_drawing_its_own_title_bar_is_not_full_screen():
+    """With the taskbar auto-hidden, a maximised app with a custom title bar
+    covers the screen and has no WS_CAPTION -- but keeps its sizing frame."""
+    screen = (0, 0, 1920, 1080)
+    frame = host_mod._WS_THICKFRAME
+    assert not host_mod.covers_monitor((-8, -8, 1928, 1088), screen, frame, zoomed=True)
+    assert host_mod.covers_monitor((0, 0, 1920, 1080), screen, frame, zoomed=False), (
+        "a borderless full-screen window that is not maximised still counts")
+    assert host_mod.covers_monitor((0, 0, 1920, 1080), screen, 0, zoomed=True), (
+        "maximised with no frame at all is full screen")
+
+
+# ─── The real probe, against a fake user32 ───────────────────────────────────
+
+class FakeDisplayUser32:
+    """The Win32 calls `Win32Fullscreen` makes, answered from plain data. No
+    real window is read."""
+
+    OWN, APP, SHELL = 1, 10, 5
+
+    def __init__(self, **kw):
+        self.fg = kw.get("fg", self.APP)
+        self.cls = kw.get("cls", "AppWindow")
+        self.monitors = kw.get("monitors", {self.APP: 100, self.OWN: 100})
+        self.rect = kw.get("rect", (0, 0, 1920, 1080))
+        self.monitor_rect = (0, 0, 1920, 1080)
+        self.style = kw.get("style", 0)
+        self.zoomed = kw.get("zoomed", False)
+
+    def GetForegroundWindow(self): return self.fg
+    def GetShellWindow(self): return self.SHELL
+    def GetWindowLongW(self, hwnd, index): return self.style
+    def IsZoomed(self, hwnd): return self.zoomed
+
+    def GetClassNameW(self, hwnd, buf, size):
+        buf.value = self.cls
+        return len(self.cls)
+
+    def MonitorFromWindow(self, hwnd, flags):
+        return self.monitors.get(hwnd, 0)
+
+    @staticmethod
+    def _fill(rect, values):
+        rect.left, rect.top, rect.right, rect.bottom = values
+
+    def GetMonitorInfoW(self, monitor, ref):
+        self._fill(ref._obj.rcMonitor, self.monitor_rect)
+        return 1
+
+    def GetWindowRect(self, hwnd, ref):
+        self._fill(ref._obj, self.rect)
+        return 1
+
+
+def _probe(**kw):
+    return host_mod.Win32Fullscreen(user32=FakeDisplayUser32(**kw)).in_front(FakeDisplayUser32.OWN)
+
+
+def test_the_probe_sees_a_full_screen_app_on_our_monitor():
+    assert _probe() is True
+
+
+@pytest.mark.parametrize("case, kw", [
+    ("our own window", dict(fg=FakeDisplayUser32.OWN)),
+    # On our monitor, with an ordinary class: only the shell check refuses it.
+    ("the shell window", dict(fg=FakeDisplayUser32.SHELL, monitors={
+        FakeDisplayUser32.SHELL: 100, FakeDisplayUser32.OWN: 100})),
+    ("the desktop (Progman)", dict(cls="Progman")),
+    ("the desktop (WorkerW)", dict(cls="WorkerW")),
+    ("another monitor", dict(monitors={FakeDisplayUser32.APP: 200, FakeDisplayUser32.OWN: 100})),
+    ("a maximised custom-frame app", dict(style=host_mod._WS_THICKFRAME, zoomed=True)),
+    ("a window with a title bar", dict(style=host_mod._WS_CAPTION)),
+    ("a window smaller than the screen", dict(rect=(0, 0, 1920, 1040))),
+    ("no foreground window", dict(fg=0)),
+])
+def test_the_probe_ignores(case, kw):
+    assert _probe(**kw) is False, case

@@ -186,6 +186,44 @@ class TestUnityIsOptional(unittest.TestCase):
                     self.assertNotIn("unity_bridge", name, f"{path.name} imports it")
 
 
+def _ready_lines():
+    """main.py's `_ready_lines`, compiled on its own: importing main.py
+    would start far more than this needs."""
+    import ast
+    src = (Path(__file__).resolve().parent.parent / "assistant" / "main.py"
+           ).read_text(encoding="utf-8")
+    fn = [n for n in ast.parse(src).body
+          if isinstance(n, ast.FunctionDef) and n.name == "_ready_lines"]
+    assert len(fn) == 1
+    ns: dict = {}
+    exec(compile(ast.Module(body=fn, type_ignores=[]), "main.py", "exec"), ns)
+    return ns["_ready_lines"]
+
+
+class TestStartupText(unittest.TestCase):
+    """The console's ready line names only the ways in that are on."""
+
+    def test_no_unity_no_console_only_wording_and_no_notch_claim(self):
+        lines = _ready_lines()(wake_word=True, talk_key="v", avatar=False)
+        text = " ".join(lines)
+        self.assertTrue(lines[0].startswith("Ready! "))
+        self.assertIn("say the wake word", text.lower())
+        self.assertIn("press V to talk", text)
+        self.assertIn("type a message here", text)
+        self.assertNotIn("Unity", text)
+        self.assertNotIn("notch", text.lower(),
+                         "the notch may not be up yet; it announces itself")
+
+    def test_the_wake_word_is_not_offered_when_off(self):
+        text = " ".join(_ready_lines()(wake_word=False, talk_key="f8", avatar=False))
+        self.assertNotIn("wake word", text)
+        self.assertIn("Ready! Press F8 to talk.", text)
+
+    def test_the_avatar_is_mentioned_only_when_on(self):
+        lines = _ready_lines()(wake_word=False, talk_key="v", avatar=True)
+        self.assertTrue(any("Unity avatar" in line for line in lines))
+
+
 class TestAvatarCommandsWithoutTheAvatar(unittest.IsolatedAsyncioTestCase):
     """"Hide" and "show" claim nothing when no avatar is connected."""
 

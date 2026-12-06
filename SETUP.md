@@ -20,7 +20,7 @@ After install, jump to **[First launch](#first-launch)** and the **[Troubleshoot
 | **Disk** | ~3 GB free (Whisper model + Playwright Chromium + embedding model + Kokoro voices). |
 | **RAM** | 4 GB at rest, ~6 GB peak during STT inference. |
 | **GPU** | Optional. NVIDIA accelerates Kokoro TTS but isn't required. |
-| **Microphone** | Required for voice. Terminal-only mode works without one. |
+| **Microphone** | Required for voice. Typing in the notch or the console works without one. |
 | **Internet** | Required at install (model downloads + LLM API keys) and at runtime (cloud LLM providers). |
 
 ---
@@ -157,7 +157,7 @@ What to expect on the first run:
    - sentence-transformers all-MiniLM-L6-v2 (embeddings) — ~80 MB.
    These all happen lazily — the first launch is slow (~30–60 s extra); subsequent launches are fast.
 3. **Persistent data location.** Everything writes under `~/TENKA/`. Subdirs created automatically: `memory/`, `manifests/`, `Notes/`, `Sessions/`, `browser-cache/`.
-4. **The ready prompt.** Once you see a line starting `Ready!` that lists the ways in (the notch, the wake word if it is on, the push-to-talk key), TENKA is live. The notch appears at the top of the screen. If it cannot start, the console says why and TENKA carries on without it.
+4. **The ready prompt.** Once you see a line starting `Ready!` that lists the ways in (the wake word if it is on, the push-to-talk key), TENKA is live. The notch appears at the top of the screen, and the console says `The notch is ready` once it is drawing. If it cannot start, the console says why and TENKA carries on without it.
 
 ### Trying it out
 

@@ -1,12 +1,8 @@
 # Unity avatar protocol
 
-The Unity avatar is **optional and not actively developed**. TENKA's own window is the notch;
-the avatar is an add-on that shows the same conversation as a character. This page is the
-wire format, so an existing avatar keeps working and anyone can write another frontend.
-
-Source of truth: `assistant/io/unity_bridge.py` (the bridge), `on_unity_event` in
-`assistant/main.py` (events), and the `send_command` call sites. If this page and the code
-disagree, the code wins.
+The Unity avatar is **optional and not actively developed**. This page is the wire format
+for an avatar or any other frontend that wants to show TENKA as a character. If it and
+`assistant/io/unity_bridge.py` disagree, the code wins.
 
 ## Turning it on
 
@@ -24,9 +20,8 @@ TENKA is the **server** on two loopback TCP ports; the avatar connects as a clie
 | 7778 | `UNITY_EVENT_PORT` | avatar → TENKA: events |
 
 Every message is one JSON object, UTF-8, framed as a 4-byte big-endian unsigned length
-followed by that many bytes. A frame over 1,000,000 bytes closes the connection. A new
-connection on 7777 replaces the previous one. Nothing is acknowledged; a command sent while no
-avatar is connected is dropped.
+followed by that many bytes, at most 1,000,000. Nothing is acknowledged; a command sent
+while no avatar is connected is dropped.
 
 ## Commands (port 7777)
 
@@ -44,10 +39,6 @@ Each has an `action` field; the other fields are listed.
 | `hide_avatar` | — | "Hide" asked for |
 | `show_avatar` | — | "Show yourself" asked for |
 
-For turns at this computer, the words in `show_subtitle` and `show_thought` also reach the
-notch (chat, status, cards); the rest is decoration (expressions, animations, the keyboard
-prop). The avatar is never the only place something is shown to you.
-
 ## Events (port 7778)
 
 Each has an `event` field.
@@ -59,4 +50,4 @@ Each has an `event` field.
 | `avatar_clicked` | — | Plays `wave` |
 | `chat_message` | `text`: string | A typed message |
 
-Unknown events are ignored (logged at debug level).
+Unknown events are ignored.

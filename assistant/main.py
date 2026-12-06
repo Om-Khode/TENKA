@@ -3245,13 +3245,11 @@ quick_settings = default_quick_settings(
 _notch_bridge: "UnityBridge | None" = None
 
 
-def _ready_lines(*, notch: bool, wake_word: bool, talk_key: str,
-                 avatar: bool) -> list[str]:
+def _ready_lines(*, wake_word: bool, talk_key: str, avatar: bool) -> list[str]:
     """What the console says once TENKA is ready: only the ways in that are
-    actually on."""
+    actually on. The notch is not claimed here -- it may still be starting,
+    or fail to; `overlay_manager` says so when the notch itself is ready."""
     ways = []
-    if notch:
-        ways.append("type in the notch at the top of the screen")
     if wake_word:
         ways.append("say the wake word")
     ways.append(f"press {talk_key.upper()} to talk")
@@ -3977,8 +3975,8 @@ async def async_main():
     abort.on_abort(lambda _reason: asyncio.run_coroutine_threadsafe(
         stop_streaming(), _overlay_loop
     ))
-    # Surface a red "Stopped" pill the moment ESC fires so the user gets
-    # immediate visual confirmation (overlay auto-hides after ~1.2s).
+    # Flash "Stopped" in the notch the moment ESC fires so the user gets
+    # immediate visual confirmation (it shows for ~1.2s).
     abort.on_abort(lambda _reason: status.set(StatusPhase.STOPPED))
     esc_monitor.start()
     # Before `start`, so the child's first `ready` already has a handler.
@@ -4148,8 +4146,7 @@ async def async_main():
         pass
 
     logger.info("")
-    for line in _ready_lines(notch=overlay_manager.is_running(),
-                             wake_word=config.WAKE_WORD_ENABLED,
+    for line in _ready_lines(wake_word=config.WAKE_WORD_ENABLED,
                              talk_key=config.PUSH_TO_TALK_KEY,
                              avatar=config.UNITY_ENABLED):
         logger.info(line)

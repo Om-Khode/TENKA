@@ -809,3 +809,19 @@ def test_an_ordinary_crash_is_still_respawned(env):
     env["procs"][0]._exit(1)
     assert until(lambda: len(env["procs"]) == 2)
     assert not m._silent_mode
+
+
+def test_the_console_is_told_the_notch_is_up_only_when_it_says_ready(env, caplog):
+    """The startup text cannot know whether the notch will start, so the
+    manager says so itself, once, when the first child is drawing."""
+    m = env["make"]()
+    with caplog.at_level(logging.INFO, logger="overlay_manager"):
+        m.start()
+        time.sleep(0.1)
+        assert "notch is ready" not in caplog.text, "claimed before ready"
+        _ready(m, env["procs"][0])
+        assert "notch is ready" in caplog.text
+        env["procs"][0].crash()
+        assert until(lambda: len(env["procs"]) == 2)
+        _ready(m, env["procs"][1])
+    assert caplog.text.count("notch is ready") == 1, "said once, not per respawn"

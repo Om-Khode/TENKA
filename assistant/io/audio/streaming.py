@@ -250,7 +250,7 @@ async def _audio_player(
             if bridge:
                 await bridge.send_command("show_subtitle", text=text)
 
-            # refresh the Speaking pill detail with the current sentence.
+            # refresh the Speaking status detail with the current sentence.
             try:
                 from assistant.io.status_broadcaster import status as _status_bus, StatusPhase as _StatusPhase
                 _status_bus.set(_StatusPhase.SPEAKING, detail=text[:48])
@@ -290,7 +290,7 @@ async def speak_streaming(
     _stop_event.clear()
 
     # do NOT pre-emit SPEAKING here — Kokoro takes ~1-2s to synthesize
-    # the first chunk, and showing the Speaking pill during that silent gap
+    # the first chunk, and showing Speaking during that silent gap
     # looks like a delay. The audio player loop below sets SPEAKING right
     # when each sentence is about to play (see _audio_player).
     _status_bus = None

@@ -276,6 +276,7 @@ class Win32Pointer:
 
 
 _WS_CAPTION = 0x00C00000
+_WS_THICKFRAME = 0x00040000
 _GWL_STYLE = -16
 _MONITOR_DEFAULTTONULL = 0
 # The desktop itself (wallpaper and icons) is a borderless window the size of
@@ -284,44 +285,56 @@ _SHELL_CLASSES = frozenset({"Progman", "WorkerW"})
 
 
 def covers_monitor(window: "tuple[int, int, int, int]",
-                   monitor: "tuple[int, int, int, int]", style: int) -> bool:
+                   monitor: "tuple[int, int, int, int]", style: int,
+                   zoomed: bool = False) -> bool:
     """A window rect (left, top, right, bottom) is full screen on a monitor
-    rect: it covers all of it and has no title bar. A maximised window has
-    one (and leaves the taskbar), so it is not full screen."""
+    rect: it covers all of it and is not a maximised window. A maximised
+    window keeps its title bar -- or, drawing its own, its sizing frame --
+    and only covers the screen when the taskbar auto-hides."""
     if style & _WS_CAPTION == _WS_CAPTION:
+        return False
+    if zoomed and style & _WS_THICKFRAME:
         return False
     return (window[0] <= monitor[0] and window[1] <= monitor[1]
             and window[2] >= monitor[2] and window[3] >= monitor[3])
 
 
+try:
+    from ctypes import wintypes as _wt
+
+    class _MONITORINFO(ctypes.Structure):
+        _fields_ = [("cbSize", _wt.DWORD), ("rcMonitor", _wt.RECT),
+                    ("rcWork", _wt.RECT), ("dwFlags", _wt.DWORD)]
+except (ImportError, ValueError):     # wintypes is Windows-only
+    _wt = None
+    _MONITORINFO = None
+
+
 class Win32Fullscreen:
     """Is a full-screen window in front, on the notch's monitor? Asked on a
     timer -- no hook, nothing kept. Behind one seam so tests can substitute a
-    fake. Inert (always False) off Windows."""
+    fake, and `user32` can be a fake too. Inert (always False) off Windows."""
 
-    def __init__(self) -> None:
-        self._user32 = None
+    def __init__(self, user32=None) -> None:
+        self._user32 = user32
+        if user32 is not None or _wt is None:
+            return
         if QGuiApplication.platformName() != "windows":
             return
         try:
-            from ctypes import wintypes
             user32 = ctypes.WinDLL("user32", use_last_error=True)
-        except (AttributeError, OSError, ImportError):
+        except (AttributeError, OSError):
             return
-        HWND, BOOL, RECT = wintypes.HWND, wintypes.BOOL, wintypes.RECT
-
-        class MONITORINFO(ctypes.Structure):
-            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", RECT),
-                        ("rcWork", RECT), ("dwFlags", wintypes.DWORD)]
-        self._MONITORINFO, self._RECT = MONITORINFO, RECT
+        HWND, BOOL, RECT = _wt.HWND, _wt.BOOL, _wt.RECT
         for name, args, res in (
                 ("GetForegroundWindow", [], HWND),
                 ("GetShellWindow", [], HWND),
                 ("GetWindowRect", [HWND, ctypes.POINTER(RECT)], BOOL),
                 ("GetWindowLongW", [HWND, ctypes.c_int], ctypes.c_long),
-                ("GetClassNameW", [HWND, wintypes.LPWSTR, ctypes.c_int], ctypes.c_int),
-                ("MonitorFromWindow", [HWND, wintypes.DWORD], wintypes.HMONITOR),
-                ("GetMonitorInfoW", [wintypes.HMONITOR, ctypes.POINTER(MONITORINFO)], BOOL)):
+                ("IsZoomed", [HWND], BOOL),
+                ("GetClassNameW", [HWND, _wt.LPWSTR, ctypes.c_int], ctypes.c_int),
+                ("MonitorFromWindow", [HWND, _wt.DWORD], _wt.HMONITOR),
+                ("GetMonitorInfoW", [_wt.HMONITOR, ctypes.POINTER(_MONITORINFO)], BOOL)):
             fn = getattr(user32, name)
             fn.argtypes, fn.restype = args, res
         self._user32 = user32
@@ -340,17 +353,18 @@ class Win32Fullscreen:
             monitor = u.MonitorFromWindow(fg, _MONITOR_DEFAULTTONULL)
             if not monitor or monitor != u.MonitorFromWindow(own, _MONITOR_DEFAULTTONULL):
                 return False            # full screen elsewhere is not in front of us
-            info = self._MONITORINFO()
+            info = _MONITORINFO()
             info.cbSize = ctypes.sizeof(info)
-            rect = self._RECT()
+            rect = _wt.RECT()
             if not (u.GetMonitorInfoW(monitor, ctypes.byref(info))
                     and u.GetWindowRect(fg, ctypes.byref(rect))):
                 return False
             m = info.rcMonitor
             return covers_monitor((rect.left, rect.top, rect.right, rect.bottom),
                                   (m.left, m.top, m.right, m.bottom),
-                                  u.GetWindowLongW(fg, _GWL_STYLE) & 0xFFFFFFFF)
-        except (OSError, ValueError, ctypes.ArgumentError):
+                                  u.GetWindowLongW(fg, _GWL_STYLE) & 0xFFFFFFFF,
+                                  bool(u.IsZoomed(fg)))
+        except (OSError, ValueError, TypeError, ctypes.ArgumentError):
             return False
 
 
