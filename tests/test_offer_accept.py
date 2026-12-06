@@ -328,6 +328,34 @@ async def test_the_fixed_declines_decline(env, text):
     assert not env.ledger.allowed(KIND, 3)
 
 
+# ─── Final review: transcribed punctuation inside an answer ─────────────────
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", [
+    "Yes, please.", "Okay, do it.", "Ok, do it!", "Yeah, sure", "Yeah, sure.",
+])
+async def test_an_affirmation_with_inner_punctuation_accepts(env, text):
+    """Speech-to-text punctuates: "Yes, please." is still the whole of a set
+    phrase once its commas are spaces."""
+    from assistant.core.offer import Replay
+    resp = await _answer(env, text)
+    assert isinstance(resp, Replay) and resp.text == ACTION, (text, resp)
+
+
+@pytest.mark.asyncio
+async def test_a_decline_with_inner_punctuation_declines(env):
+    assert await _answer(env, "No, thanks.") == "Alright, I'll leave it."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", [
+    "Yes, but wait.", "Yes. What time is it?", "Sure, open my files.", "Right.",
+])
+async def test_punctuation_never_widens_the_match(env, text):
+    resp = await _answer(env, text)
+    assert resp is None, f"{text!r} was taken as an answer: {resp!r}"
+
+
 @pytest.mark.asyncio
 async def test_unrelated_utterance_clears_and_counts_ignore(turn, env):
     text = "what time is it"

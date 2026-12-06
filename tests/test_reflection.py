@@ -116,6 +116,35 @@ class TestParseReflectionResponse(unittest.TestCase):
         self.assertEqual(len(prefs), 0)
 
 
+class TestReflectionContextSkipsReplays(unittest.TestCase):
+    """An accepted offer's replayed turn is the analyzer's words, not the
+    user's: reflection writes preferences from this context (KI-31)."""
+
+    def test_accepted_offer_rows_are_not_reflection_context(self):
+        from unittest import mock
+        from assistant import reflection
+        from assistant.core.offer import REPLAY_MARKER
+        from assistant.storage import db as db_mod
+
+        rows = [
+            {"timestamp": "2026-12-06T10:00", "intent": "get_time",
+             "user_input": "what time is it", "response": "noon"},
+            {"timestamp": "2026-12-06T10:01", "intent": "computer_task",
+             "user_input": f"{REPLAY_MARKER} open the project notes",
+             "response": "done"},
+            {"timestamp": "2026-12-06T10:02", "intent": "small_talk",
+             "user_input": "thanks", "response": "sure"},
+        ]
+        memory = mock.Mock()
+        memory.get_recent.return_value = rows
+        with mock.patch.object(db_mod, "get_db", lambda: None):
+            text = reflection._gather_reflection_context(memory)
+        self.assertIn("what time is it", text, "control: context was built")
+        self.assertIn("thanks", text)
+        self.assertNotIn("open the project notes", text)
+        self.assertNotIn(REPLAY_MARKER, text)
+
+
 class TestReflectionModuleStructure(unittest.TestCase):
     """Verify the reflection module has the expected public API."""
 

@@ -1,6 +1,7 @@
 """Pending state handlers: device auth, OAuth, messaging, knowledge approval."""
 
 import logging
+import re
 
 from .responses import personality_say
 
@@ -633,6 +634,7 @@ async def handle_pending_knowledge_approval(text: str, bridge=None) -> str | Non
 _OFFER_ACCEPT = frozenset({
     "yes", "yeah", "yep", "yup", "sure", "ok", "okay", "please do", "do it",
     "go ahead", "yes please", "sure do", "go for it",
+    "yeah sure", "ok do it", "okay do it",
 })
 _OFFER_DECLINE = frozenset({
     "no", "nope", "no thanks", "not now", "cancel", "never mind", "stop",
@@ -640,8 +642,10 @@ _OFFER_DECLINE = frozenset({
 
 
 def _answer_words(text: str) -> str:
-    """Stripped, lowercased, trailing punctuation removed: "Yes!" -> "yes"."""
-    return " ".join(text.strip().lower().rstrip(".!?,;: ").split())
+    """Lowercased, punctuation turned to spaces, whitespace collapsed:
+    "Yes, please." -> "yes please". Speech-to-text punctuates inside an
+    answer; the match against the sets stays whole-utterance."""
+    return " ".join(re.sub(r"[,.!?;:]", " ", text.lower()).split())
 
 
 async def handle_pending_offer(text: str):
