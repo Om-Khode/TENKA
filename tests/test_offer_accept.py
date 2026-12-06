@@ -308,6 +308,8 @@ async def test_the_fixed_affirmations_accept(env, text):
 @pytest.mark.parametrize("text", [
     "good morning", "right", "yes but wait, what time is it",
     "sure, and also open my files",
+    # A common sarcastic refusal: never consent to a replayed action.
+    "yeah sure", "Yeah, sure.",
 ])
 async def test_an_utterance_that_merely_contains_yes_is_an_ignore(env, text):
     """An accept runs an action nobody typed, so only the whole utterance
@@ -332,7 +334,7 @@ async def test_the_fixed_declines_decline(env, text):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("text", [
-    "Yes, please.", "Okay, do it.", "Ok, do it!", "Yeah, sure", "Yeah, sure.",
+    "Yes, please.", "Okay, do it.", "Ok, do it!", "ok do it", "okay do it",
 ])
 async def test_an_affirmation_with_inner_punctuation_accepts(env, text):
     """Speech-to-text punctuates: "Yes, please." is still the whole of a set

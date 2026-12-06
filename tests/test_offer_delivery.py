@@ -490,12 +490,7 @@ async def test_the_daily_budget_is_rechecked_at_delivery(monkeypatch):
     assert not proactive.ledger.seen(over)
 
 
-@pytest.mark.asyncio
-async def test_a_ready_message_batch_is_announced_while_an_offer_is_open(
-        drain_fakes, monkeypatch):
-    """An open offer must not hold a requested announcement back: deferred,
-    the batch is evicted before the offer's question closes, and lost."""
-    fake_tts, _ = drain_fakes
+def _ready_batch(monkeypatch):
     monkeypatch.setattr(config, "MESSAGING_NOTIFY_DEBOUNCE", 1.0, raising=False)
     monkeypatch.setattr(main.recording, "is_active", lambda: False)
     monkeypatch.setattr(main.messaging_bridge, "drain_notifications", lambda: [])
@@ -504,13 +499,104 @@ async def test_a_ready_message_batch_is_announced_while_an_offer_is_open(
                             "first_seen": time.time() - 5, "chat_type": "private",
                             "service": "chatapp"}})
     actions.pending_incoming_messages.clear()
-    actions.pending_offer.set(offer(), principal=LOCAL_PRINCIPAL)
+
+
+class _LedgerClock:
+    def __init__(self):
+        self.t = NOW
+
+    def __call__(self):
+        return self.t
+
+
+@pytest.mark.asyncio
+async def test_a_ready_message_batch_is_announced_while_an_offer_is_open(
+        drain_fakes, monkeypatch):
+    """An open offer must not hold a requested announcement back: deferred,
+    the batch is evicted before the offer's question closes, and lost. The
+    newest question wins: the offer is closed before the announcement is
+    spoken, and counted as ignored exactly once."""
+    fake_tts, _ = drain_fakes
+    clock = _LedgerClock()
+    ledger = OfferLedger(clock=clock)
+    monkeypatch.setattr(proactive, "ledger", ledger)
+    offer_open_when_spoken = []
+    real_speak = fake_tts.speak
+
+    async def _speak(text, bridge=None, emotion="neutral"):
+        offer_open_when_spoken.append(actions.pending_offer.active)
+        return await real_speak(text, bridge, emotion)
+    monkeypatch.setattr(fake_tts, "speak", _speak)
+    _ready_batch(monkeypatch)
+    o = offer(composed_at=time.time(), ttl=120.0)
+    actions.pending_offer.set(o, principal=LOCAL_PRINCIPAL)
+    ledger.record_delivered(o)
     try:
         await main._drain_and_announce_notifications(None)
         assert [t for t, _ in fake_tts.spoken] == [
             "You got a Chatapp message from Sam."], "the batch was held back"
         assert main._notification_debounce_buffer == {}
-        assert actions.pending_offer.active, "the offer is left as it was"
+        assert offer_open_when_spoken == [False], (
+            "the offer was still armed when the announcement was spoken")
+        assert not actions.pending_offer.active, "the offer outlived the announcement"
+        assert actions.pending_incoming_messages.active, "the message question is not armed"
+        assert ledger._streak.get(o.kind) == 1, "the closed offer was not counted as ignored"
+        # The open-delivery sweep must not count it a second time.
+        clock.t += o.ttl_secs + 1
+        ledger.allowed_any(3)
+        assert ledger._streak.get(o.kind) == 1, "the closed offer was counted twice"
+    finally:
+        actions.pending_incoming_messages.clear()
+
+
+@pytest.mark.asyncio
+async def test_a_yes_after_the_message_question_expires_replays_nothing(
+        drain_fakes, monkeypatch):
+    """Offer shown, then a message announced; "yes" arrives after the 30 s
+    message question expired. It answered the message, never the offer, so no
+    row of the pending table may take it and nothing is replayed."""
+    from assistant.actions.pending_handlers import handle_pending_offer
+    from assistant.core.offer import Replay
+    _ready_batch(monkeypatch)
+    o = offer(composed_at=time.time(), ttl=120.0)
+    actions.pending_offer.set(o, principal=LOCAL_PRINCIPAL)
+    proactive.ledger.record_delivered(o)
+    try:
+        await main._drain_and_announce_notifications(None)
+        incoming = actions.pending_incoming_messages
+        assert incoming.active, "control: the message question was armed"
+        incoming._ts -= incoming.timeout + 1  # 31+ s later
+        assert time.time() - o.composed_at < o.ttl_secs, (
+            "control: the offer itself would still be inside its TTL")
+
+        rows = main._PENDING_HANDLERS
+        assert rows, "walked nothing"
+        answers = []
+        for handler, label, *_rest, state in rows:
+            if state.active:
+                answers.append((label, await handler("yes")))
+        assert answers == [], f"a row took the yes: {answers}"
+        resp = await handle_pending_offer("yes")
+        assert not isinstance(resp, Replay) and resp is None, resp
+    finally:
+        actions.pending_incoming_messages.clear()
+
+
+@pytest.mark.asyncio
+async def test_with_no_offer_open_the_flusher_is_unchanged(drain_fakes, monkeypatch):
+    fake_tts, _ = drain_fakes
+    outcomes = []
+    monkeypatch.setattr(proactive.ledger, "record_outcome",
+                        lambda kind, accepted: outcomes.append((kind, accepted)))
+    _ready_batch(monkeypatch)
+    try:
+        await main._drain_and_announce_notifications(None)
+        assert [t for t, _ in fake_tts.spoken] == [
+            "You got a Chatapp message from Sam."]
+        assert main._notification_debounce_buffer == {}
+        assert actions.pending_incoming_messages.active
+        assert not actions.pending_offer.active
+        assert outcomes == [], "an outcome was recorded with no offer open"
     finally:
         actions.pending_incoming_messages.clear()
 

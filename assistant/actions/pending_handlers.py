@@ -634,7 +634,8 @@ async def handle_pending_knowledge_approval(text: str, bridge=None) -> str | Non
 _OFFER_ACCEPT = frozenset({
     "yes", "yeah", "yep", "yup", "sure", "ok", "okay", "please do", "do it",
     "go ahead", "yes please", "sure do", "go for it",
-    "yeah sure", "ok do it", "okay do it",
+    # Not "yeah sure": as often a sarcastic refusal as a yes.
+    "ok do it", "okay do it",
 })
 _OFFER_DECLINE = frozenset({
     "no", "nope", "no thanks", "not now", "cancel", "never mind", "stop",

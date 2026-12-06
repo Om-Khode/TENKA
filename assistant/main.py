@@ -798,7 +798,7 @@ async def _drain_and_announce_notifications(bridge: UnityBridge):
         return
 
     # Step 4: Check if we should defer (active pending states or recording)
-    from .pending import pending_registry
+    from .pending import pending_registry, try_clear
     # An open offer does not hold a requested announcement back: deferred, the
     # batch would be evicted (above) before the offer's question closed.
     has_pending = (
@@ -812,6 +812,19 @@ async def _drain_and_announce_notifications(bridge: UnityBridge):
 
     # Step 5: Announce each ready batch
     from . import actions as _actions
+
+    # The newest question wins. An open offer outlives the 30 s message
+    # question, so a "yes" meant for "read it" would otherwise fall through to
+    # the offer and replay its action; and the message card may replace the
+    # offer's on the notch, leaving it armed but unseen. Closed here, once,
+    # before anything is spoken, and counted as ignored (`record_outcome`
+    # pops the ledger's open entry, so its sweep cannot count it again).
+    _open_offer = _actions.pending_offer.payload
+    if _open_offer is not None and try_clear(
+            _actions.pending_offer, principal=_actions.LOCAL_PRINCIPAL):
+        proactive.ledger.record_outcome(_open_offer.kind, False)
+        logger.info(f"[OFFER] Closed by a message announcement ({_open_offer.kind})")
+
     for key in ready_keys:
         batch = _notification_debounce_buffer.pop(key)
         sender_name = batch["sender_name"]
