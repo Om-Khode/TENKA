@@ -16,6 +16,7 @@ logger = logging.getLogger("world")
 
 class WorldModel(Protocol):
     def snapshot(self) -> WorldState | None: ...
+    # Optional: `seconds_since_input() -> float | None`, read via getattr.
 
 
 _provider: WorldModel | None = None
@@ -33,4 +34,17 @@ def snapshot() -> WorldState | None:
         return _provider.snapshot()
     except Exception as e:  # noqa: BLE001
         logger.debug("[WORLD] snapshot failed: %s", type(e).__name__)
+        return None
+
+
+def seconds_since_input() -> float | None:
+    """Seconds since the last real keypress, or `None` when nothing is
+    watching (no provider, no such method, no key yet, or a failure)."""
+    fn = getattr(_provider, "seconds_since_input", None)
+    if fn is None:
+        return None
+    try:
+        return fn()
+    except Exception as e:  # noqa: BLE001
+        logger.debug("[WORLD] seconds_since_input failed: %s", type(e).__name__)
         return None

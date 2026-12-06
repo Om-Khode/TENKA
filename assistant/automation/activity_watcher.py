@@ -92,6 +92,7 @@ class ActivityWatcher:
         self._lock = threading.Lock()
         self._keys = 0
         self._last_key = 0.0
+        self._seen_key = False
         self._focus_at: float | None = None
         self._last_call: float | None = None  # last time a model was asked
         self._held = False                    # a trigger waiting for the gap
@@ -109,6 +110,14 @@ class ActivityWatcher:
         with self._lock:
             self._keys += 1
             self._last_key = self._clock()
+            self._seen_key = True
+
+    def seconds_since_input(self) -> float | None:
+        """Age of the last real key, whichever key it was; `None` before any."""
+        with self._lock:
+            if not self._seen_key:
+                return None
+            return self._clock() - self._last_key
 
     def note_focus_change(self) -> None:
         with self._lock:

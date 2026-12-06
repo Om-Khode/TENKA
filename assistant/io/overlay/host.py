@@ -52,6 +52,8 @@ from PySide6.QtGui import QGuiApplication, QRegion
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickWindow  # noqa: F401  (root object is a QQuickWindow)
 
+from ..foreground import (_GWL_STYLE, _MONITOR_DEFAULTTONULL, _SHELL_CLASSES,  # noqa: F401
+                          _WS_CAPTION, _WS_THICKFRAME, covers_monitor)
 from .bridge import NotchBridge
 from .ipc import TO_OVERLAY, parse_event
 
@@ -273,30 +275,6 @@ class Win32Pointer:
     def position(self) -> "QPoint | None":
         from PySide6.QtGui import QCursor
         return QCursor.pos() if self._user32 else None
-
-
-_WS_CAPTION = 0x00C00000
-_WS_THICKFRAME = 0x00040000
-_GWL_STYLE = -16
-_MONITOR_DEFAULTTONULL = 0
-# The desktop itself (wallpaper and icons) is a borderless window the size of
-# the screen; it is the shell, not a full-screen app.
-_SHELL_CLASSES = frozenset({"Progman", "WorkerW"})
-
-
-def covers_monitor(window: "tuple[int, int, int, int]",
-                   monitor: "tuple[int, int, int, int]", style: int,
-                   zoomed: bool = False) -> bool:
-    """A window rect (left, top, right, bottom) is full screen on a monitor
-    rect: it covers all of it and is not a maximised window. A maximised
-    window keeps its title bar -- or, drawing its own, its sizing frame --
-    and only covers the screen when the taskbar auto-hides."""
-    if style & _WS_CAPTION == _WS_CAPTION:
-        return False
-    if zoomed and style & _WS_THICKFRAME:
-        return False
-    return (window[0] <= monitor[0] and window[1] <= monitor[1]
-            and window[2] >= monitor[2] and window[3] >= monitor[3])
 
 
 try:
