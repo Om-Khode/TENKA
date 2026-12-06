@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/tenka-mark.svg" width="96" height="96" alt="TENKA">
+</p>
+
 # TENKA
 
 **Transformative Evolving Neural Kinetic Agent** — a local-first Python voice agent for Windows. She listens, thinks, remembers, and acts on the desktop.
