@@ -362,16 +362,31 @@ def test_a_silenced_pattern_does_not_stop_the_analyzer_from_asking_about_the_res
     assert len(rig.calls) == 1 and not rig.queue.empty()
 
 
-def test_a_turn_already_handled_by_a_reminder_is_marked_as_handled():
-    text = proactive._format_turns_for_prompt([
-        {"timestamp": "2020-01-01T10:00:00", "intent": "set_reminder",
-         "user_input": "finish the report by tomorrow", "response": "r"},
-        {"timestamp": "2020-01-01T10:01:00", "intent": "small_talk",
-         "user_input": "hello there", "response": "r"},
-    ])
-    lines = text.splitlines()
-    assert "already handled" in lines[0]
-    assert "already handled" not in lines[1]
+def _row(intent, text, minute):
+    return {"timestamp": f"2020-01-01T10:{minute:02d}:00", "intent": intent,
+            "user_input": text, "response": "r"}
+
+
+@pytest.mark.parametrize("intent", ["set_reminder", "cancel_reminder",
+                                    "manage_schedule", "manage_monitor"])
+def test_turns_already_handled_never_reach_the_model(rig, monkeypatch, intent):
+    monkeypatch.setattr(proactive, "_load_recent_turns", lambda m: [
+        _row(intent, "HANDLEDTEXT report due 6 PM", 0),
+        _row("small_talk", "hello one", 1), _row("small_talk", "hello two", 2),
+        _row("small_talk", "hello three", 3)])
+    rig.reply["value"] = "null"
+    proactive._run_analysis()
+    assert len(rig.calls) == 1
+    assert "HANDLEDTEXT" not in rig.calls[0] and "hello one" in rig.calls[0]
+
+
+def test_handled_turns_do_not_count_as_history(rig, monkeypatch, caplog):
+    monkeypatch.setattr(proactive, "_load_recent_turns", lambda m: [
+        _row("set_reminder", "a", 0), _row("set_reminder", "b", 1),
+        _row("set_reminder", "c", 2), _row("small_talk", "only one", 3)])
+    with caplog.at_level("INFO", logger="proactive"):
+        proactive._run_analysis()
+    assert rig.calls == [] and "history" in _info_text(caplog)
 
 
 def test_the_prompt_asks_for_a_short_reason_and_an_achievable_action(rig):
@@ -381,4 +396,3 @@ def test_the_prompt_asks_for_a_short_reason_and_an_achievable_action(rig):
     assert "80 characters" in prompt            # short reason
     assert "not a question" in prompt           # the card already asks
     assert "schedule" in prompt                 # recurring goes through schedules
-    assert "already handled" in prompt          # handled turns are not offered again

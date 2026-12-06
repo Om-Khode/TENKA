@@ -54,7 +54,8 @@ _signal_source: Optional[Callable[[], tuple[bool, bool, bool, bool]]] = None
 
 # The kinds the prompt names; anything else the model labels is no offer.
 _OFFER_KINDS = ("deadline", "pattern", "preference")
-# Intents whose turn already produced the thing an offer would suggest.
+# Intents whose turn already produced the thing an offer would suggest; those
+# turns are removed from what the analyzer reads.
 _HANDLED_INTENTS = frozenset({"set_reminder", "cancel_reminder", "manage_schedule", "manage_monitor"})
 
 # How many recent turns / days of facts to analyze (keeps LLM prompt bounded)
@@ -197,7 +198,11 @@ def _run_analysis() -> None:
         return
 
     try:
-        turns = _load_recent_turns(memory)
+        # A turn a reminder, schedule or monitor already dealt with is out of the
+        # model's sight altogether: asking it not to offer help twice is a
+        # request, removing the turn is a guarantee.
+        turns = [t for t in _load_recent_turns(memory)
+                 if t.get("intent") not in _HANDLED_INTENTS]
         facts = _load_recent_facts(memory)
 
         if len(turns) < 3:
@@ -309,8 +314,6 @@ Rules:
 - It must come with an "action": a request phrased exactly as the user would say it to {name},
   one thing {name} can really do now (e.g. "remind me to review the report at 5 PM").
   A reminder is one-time. For anything that repeats, phrase the action as "schedule ...".
-- Turns marked "already handled" were already dealt with (a reminder, schedule or monitor
-  exists). Never offer help with those again.
 - Do NOT make up deadlines or patterns that aren't clearly in the history
 - Do NOT nudge about things from more than 7 days ago unless it's a recurring pattern
 
@@ -381,8 +384,7 @@ def _format_turns_for_prompt(turns: list[dict]) -> str:
         ts = t.get("timestamp", "")[:16]  # trim to minute precision
         intent = t.get("intent", "")
         user = t.get("user_input", "")
-        handled = " [already handled by this intent]" if intent in _HANDLED_INTENTS else ""
-        lines.append(f"[{ts}] ({intent}){handled} User: {user}")
+        lines.append(f"[{ts}] ({intent}) User: {user}")
     return "\n".join(lines)
 
 
