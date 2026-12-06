@@ -29,11 +29,14 @@ def test_make_offer_rejects_empty_action():
     assert make_offer("k", "", "act", context_app="", now=0, ttl_secs=1) is None
 
 
-def test_make_offer_one_line_and_capped_200():
+def test_make_offer_one_line_and_capped():
     o = make_offer("k", "a\n  b\t c", "x" * 500, context_app="", now=5.0, ttl_secs=9)
     assert isinstance(o, Offer)
     assert o.text == "a b c"
-    assert len(o.action_text) == 200 and "\n" not in o.action_text
+    assert len(o.action_text) == offer_mod.MAX_ACTION_CHARS == 120
+    assert "\n" not in o.action_text
+    long_text = make_offer("k", "y" * 500, "act", context_app="", now=0, ttl_secs=1)
+    assert len(long_text.text) == offer_mod.MAX_NUDGE_CHARS == 100
     assert Replay("t").text == "t"
 
 
@@ -229,3 +232,31 @@ def test_two_concurrent_sweeps_count_one_ignore():
 def test_the_shared_state_timeout_is_the_pending_states():
     import assistant.actions as act
     assert act.pending_offer.timeout == offer_mod.OFFER_STATE_TIMEOUT_SECS
+
+
+# ─── Fix round 3: the action leads the line, and the line fits the card ─────
+
+def test_the_prompt_line_puts_the_action_first():
+    o = make_offer("k", "Report due soon.", "remind me at 5",
+                   context_app="", now=0, ttl_secs=1)
+    assert offer_mod.offer_prompt(o) == "Say yes and I'll: remind me at 5 (Report due soon.)"
+
+
+def test_the_longest_possible_line_fits_the_card():
+    """The notch card elides after roughly 250-280 characters, and what it
+    cuts is the tail -- so the whole line must fit, with room to spare."""
+    o = make_offer("k", "t" * 1000, "a" * 1000, context_app="", now=0, ttl_secs=1)
+    line = offer_mod.offer_prompt(o)
+    assert len(line) <= 255, len(line)
+    assert line.startswith("Say yes and I'll: " + "a" * offer_mod.MAX_ACTION_CHARS)
+
+
+def test_a_nudge_that_spells_the_action_template_makes_no_offer():
+    """Otherwise the model could show a harmless fake action in its own text."""
+    for text in ("Want help? Say yes and I'll: tidy your desk",
+                 "SAY  YES\nAND I'LL open notes",
+                 "Just say yes and I will sort it"):
+        assert make_offer("k", text, "delete my files", context_app="",
+                          now=0, ttl_secs=1) is None, text
+    assert make_offer("k", "Say yes if you want help.", "open notes",
+                      context_app="", now=0, ttl_secs=1) is not None

@@ -61,7 +61,7 @@ from . import knowledge_graph
 from datetime import datetime as _dt
 from .core.abort import abort
 from .core.capabilities import Capability
-from .core.offer import REPLAY_MARKER, Replay
+from .core.offer import REPLAY_MARKER, Replay, offer_prompt
 from .core.redact import redact_secrets
 from .core import sensitive_input
 from .io.backup import phrase_shape as _phrase_shape  # noqa: F401 -- registers the detector
@@ -69,6 +69,7 @@ from .io.api import token_shape as _token_shape  # noqa: F401 -- registers the d
 from .io.esc_monitor import esc_monitor
 from .io.status_broadcaster import status, StatusPhase
 from .io.ui_bus import ui_bus
+from .io.ui_bus import _scrub as _notch_scrub  # what the notch would show
 from .overlay_manager import overlay_manager
 from .notch_control import NotchControl, StudioStatus
 from .quick_settings import default_quick_settings
@@ -3304,11 +3305,6 @@ def _quiet_signals() -> tuple[bool, bool, bool, bool]:
             pending_registry.any_active())
 
 
-def offer_prompt(offer) -> str:
-    """The one line an offer is shown or spoken as."""
-    return f"{offer.text} Say yes and I'll: {offer.action_text}"
-
-
 async def deliver_offer(offer, *, now: float, signals, snapshot,
                         speak, show) -> bool:
     """Show one unsolicited offer as a yes/no question, if this is still the
@@ -3339,6 +3335,14 @@ async def deliver_offer(offer, *, now: float, signals, snapshot,
     if state.active:
         logger.info("[PROACTIVE] Offer dropped: another offer is waiting")
         return False
+    # What "yes" consents to must be exactly what is shown. The notch masks a
+    # line it takes for a secret, while "yes" would replay the raw text, so a
+    # line the notch would alter is not offered at all. The notch's own scrub
+    # decides, so the two cannot drift.
+    line = offer_prompt(offer)
+    if _notch_scrub(line, answer=False) != line:
+        logger.info("[PROACTIVE] Offer dropped: the notch would not show it as-is")
+        return False
 
     voice = (_last_voice_turn_ts is not None
              and now - _last_voice_turn_ts <= config.PROACTIVE_VOICE_WINDOW_SECS)
@@ -3347,9 +3351,8 @@ async def deliver_offer(offer, *, now: float, signals, snapshot,
     with ui_bus.turn():
         if not try_arm(state, offer, principal=_actions_module.LOCAL_PRINCIPAL):
             return False
-        # What she says AND exactly what "yes" will run, in one line: a "yes"
-        # may never consent to text other than the text that is replayed.
-        line = offer_prompt(offer)
+        # What "yes" will run AND what she says, in one line (`offer_prompt`):
+        # a "yes" may never consent to text other than the text replayed.
         try:
             if voice:
                 await speak(line)

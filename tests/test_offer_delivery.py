@@ -46,7 +46,7 @@ def shown(o):
     """The one line a person sees or hears for an offer: what she says AND
     exactly what "yes" will run. Spelled out here, not imported, so a change
     to the template is a change to this test."""
-    return f"{o.text} Say yes and I'll: {o.action_text}"
+    return f"Say yes and I'll: {o.action_text} ({o.text})"
 
 
 def snap(app=APP):
@@ -455,3 +455,28 @@ async def test_every_delivery_path_names_the_action_verbatim(monkeypatch, voice)
     said = calls.log[0][1]
     assert said == shown(o)
     assert o.action_text in said and o.text in said
+
+
+# ─── Fix round 3: a line the notch would alter is never offered ─────────────
+
+SECRETISH = "save api_key=sk_" "live_9fK2mQ7xL0pR4tV8wZ3bN6cJ1hD5 to my notes"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("voice", [False, True])
+async def test_a_secret_shaped_action_is_dropped_not_masked(monkeypatch, voice):
+    """The notch would mask it, so the person would consent to a blur while
+    'yes' replays the raw text. Dropped before anything is armed or shown."""
+    from assistant.io.ui_bus import _scrub
+    o = offer("Want me to keep that?", action=SECRETISH)
+    assert _scrub(shown(o), answer=False) != shown(o), (
+        "control: the notch really would alter this line")
+    if voice:
+        monkeypatch.setattr(main, "_last_voice_turn_ts", NOW - 5)
+    calls = Calls()
+    assert await deliver(o, calls) is False
+    assert calls.log == [], "a line the notch would alter was shown or spoken"
+    assert not actions.pending_offer.active
+    assert not proactive.ledger.seen(o), "an undelivered offer was counted"
+    # Control: an ordinary action on the same path is delivered.
+    assert await deliver(offer(), calls) is True

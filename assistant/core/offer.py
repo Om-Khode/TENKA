@@ -15,7 +15,10 @@ from typing import Callable
 
 # ─── Constants ────────────────────────────────────────────────────────────────
 
-MAX_TEXT_CHARS = 200
+# Caps sized to the notch card, which elides after ~250 characters and cuts
+# the tail: the whole `offer_prompt` line (template + both) must always fit.
+MAX_ACTION_CHARS = 120
+MAX_NUDGE_CHARS = 100
 BACKOFF_BASE_SECS = 6 * 3600.0
 BACKOFF_CAP_SECS = 48 * 3600.0
 SEEN_COOLDOWN_SECS = 6 * 3600.0
@@ -49,8 +52,19 @@ class Replay:
     text: str
 
 
-def _one_line(s: str) -> str:
-    return re.sub(r"\s+", " ", s or "").strip()[:MAX_TEXT_CHARS].strip()
+def _one_line(s: str, limit: int) -> str:
+    return re.sub(r"\s+", " ", s or "").strip()[:limit].strip()
+
+
+# The template's own phrase. A nudge that spells it could show a fake action
+# line ahead of the real one, so such a nudge is no offer at all.
+_TEMPLATE_PHRASE = re.compile(r"say yes and i(?:['’]ll| will)\b", re.I)
+
+
+def offer_prompt(offer: "Offer") -> str:
+    """The one line an offer is shown or spoken as: what "yes" will run,
+    first, so it is the part that survives any elision; the nudge after."""
+    return f"Say yes and I'll: {offer.action_text} ({offer.text})"
 
 
 def make_offer(
@@ -62,9 +76,11 @@ def make_offer(
     now: float,
     ttl_secs: float,
 ) -> "Offer | None":
-    text = _one_line(text)
-    action_text = _one_line(action_text)
+    text = _one_line(text, MAX_NUDGE_CHARS)
+    action_text = _one_line(action_text, MAX_ACTION_CHARS)
     if not text or not action_text:
+        return None
+    if _TEMPLATE_PHRASE.search(text):
         return None
     # A model-written action is an utterance, and an utterance starting with
     # "/" is a slash command: runtime config, pairing, revocation. Never one.

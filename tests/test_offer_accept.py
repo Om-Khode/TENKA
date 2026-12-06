@@ -439,3 +439,22 @@ async def test_the_same_words_typed_by_the_user_still_teach(turn, env, monkeypat
     assert ACTION in _saved_user_inputs(run)
     kinds = {k for k, t in env.learned if t == ACTION}
     assert kinds == {"kg", "facts", "personality", "preferences"}, env.learned
+
+
+# ─── Fix round 3: a sensitive turn reaches no later save site ───────────────
+
+@pytest.mark.asyncio
+async def test_a_sensitive_turn_is_stored_only_as_the_placeholder(turn, env, monkeypatch):
+    """Pins what round 2's switch from `transcription` to `_recorded` at the
+    slash, pending-chain, policy-refusal and `_save_turn` saves means for a
+    sensitive turn: nothing, because the sensitive branch answers and returns
+    first. The only row written is the placeholder, and the turn never reaches
+    intent detection, which every one of those four sites comes after."""
+    from assistant.core import sensitive_input
+    monkeypatch.setattr(sensitive_input, "_detectors", [lambda t: "hunter2" in t])
+
+    run = await turn("my password is hunter2", _local_grants(), source="chat")
+
+    assert env.detected == [], "a sensitive turn went on past the secret branch"
+    assert _saved_user_inputs(run) == [sensitive_input.PLACEHOLDER], run.saved
+    assert not any("hunter2" in repr(row) for row in run.saved), "the secret was stored"
