@@ -575,3 +575,33 @@ def test_the_follow_up_listen_does_not_log_the_text(captured, caplog, monkeypatc
     assert text == captured
     assert "[FOLLOWUP] Heard" in _logged(caplog)
     assert FRAGMENT not in _logged(caplog)
+
+
+# ─── The Google app setup answers are secrets too ────────────────────────
+
+@pytest.mark.parametrize("step,value", [
+    ("client_secret", "GOCSPX-zzzzzzzzzz9999999999zzzz"),
+    ("auth_code", "4/0AfJohXzzzzzzzzzz9999999999"),
+])
+def test_a_setup_credential_reaches_no_log_table_or_model(
+        edges, db, caplog, monkeypatch, step, value):
+    from assistant import credentials, oauth_helper
+
+    saved: list[str] = []
+    monkeypatch.setattr(credentials, "set_credential",
+                        lambda s, k, v: saved.append(v))
+    monkeypatch.setattr(oauth_helper, "get_setup_url", lambda *a, **k: "")
+    monkeypatch.setattr(oauth_helper, "exchange_code_for_tokens",
+                        lambda s, code, *a, **k: (
+                            saved.append(code) or (False, "invalid_grant")))
+    _act.pending_backup_oauth.set(
+        {"step": step, "auth_url": "a", "token_url": "t", "scopes": "s",
+         "redirect_uri": "r"}, principal=LOCAL_PRINCIPAL)
+    caplog.set_level(logging.DEBUG)
+
+    _turn(value)
+
+    assert saved == [value], "the setup flow never received it"
+    assert value not in _logged(caplog)
+    assert value not in _stored(db)
+    assert value not in "\n".join(edges.model + edges.topics)

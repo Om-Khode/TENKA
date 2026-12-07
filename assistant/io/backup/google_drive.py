@@ -27,6 +27,15 @@ AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 SCOPES = "https://www.googleapis.com/auth/drive.appdata"
 REDIRECT_URI = "http://127.0.0.1:8888/callback"
+SETUP_PAGE_URL = "https://console.cloud.google.com/apis/credentials"
+
+# What each setup answer looks like, so a question or a "cancel" typed at that
+# prompt is never stored as the credential. Matched against the whole answer.
+SETUP_VALUE_SHAPES = {
+    "client_id": r"[\w-]+\.apps\.googleusercontent\.com",
+    "client_secret": r"[A-Za-z0-9_-]{20,}",
+    "auth_code": r"4(?:/|%2[Ff])\S+",
+}
 
 _UPLOAD_URL = "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart"
 _FILES_URL = "https://www.googleapis.com/drive/v3/files"

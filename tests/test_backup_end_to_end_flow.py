@@ -114,7 +114,7 @@ async def test_full_backup_lifecycle_is_reachable(env):
 
     # ── OAuth walkthrough ────────────────────────────────────────────────
     assert await _dispatch("yes I have an app") is not None
-    assert await _dispatch("client-id-1234567890") is not None
+    assert await _dispatch("1234567890-app.apps.googleusercontent.com") is not None
     assert await _dispatch("client-secret-1234567890") is not None
     done = await _dispatch("4/auth-code-here")
     assert "connected" in done.lower()
