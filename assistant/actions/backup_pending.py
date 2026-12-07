@@ -40,11 +40,29 @@ def _is_cancel(text: str) -> bool:
             and bool(_CANCEL_RE.search(text.strip().lower())))
 
 
+_SETUP_CANCELLED = "Okay, backup setup is cancelled."
+
+_ASKING_RE = re.compile(r"\b(where|how|what)\b|\?\s*$")
+
+_SETUP_REPROMPTS = {
+    "client_id": "That's not a client ID. Copy it from your OAuth client in "
+                 "Google Cloud, or say 'cancel'.",
+    "client_secret": "That's not a client secret. Copy it from your OAuth "
+                     "client in Google Cloud, or say 'cancel'.",
+    "auth_code": "That's not the code. Copy what follows 'code=' in the "
+                 "address bar, or say 'cancel'.",
+}
+
+
 async def handle_pending_backup_confirm_phrase(text: str, bridge=None) -> str | None:
     import assistant.actions as _act
 
     if not _act.pending_backup_confirm_phrase.active:
         return None
+
+    if _is_cancel(text):
+        _act.pending_backup_confirm_phrase.clear()
+        return _SETUP_CANCELLED
 
     text_low = text.strip().lower()
     has_negation = bool(_NEGATION_RE.search(text_low))
@@ -91,16 +109,32 @@ async def handle_pending_backup_oauth(text: str, bridge=None) -> str | None:
         return None
 
     from .. import credentials, oauth_helper
-    from ..io.backup.google_drive import SERVICE_NAME
+    from ..io.backup.google_drive import (
+        SERVICE_NAME, SETUP_PAGE_URL, SETUP_VALUE_SHAPES,
+    )
 
     step = _act.pending_backup_oauth.payload["step"]
     text_low = text.strip().lower()
+    value = text.strip().strip("\"'")
+
+    # Shape first: a real code may contain "stop" between its punctuation.
+    shape = SETUP_VALUE_SHAPES.get(step)
+    shaped = bool(shape and re.fullmatch(shape, value))
+    if not shaped and _is_cancel(text):
+        _act.pending_backup_oauth.clear()
+        return _SETUP_CANCELLED
 
     # Every step below either advances the flow or re-prompts, and each one
     # can take the user minutes (creating a Cloud app, enabling the Drive
     # API, approving a consent screen). Refresh the timeout on entry so the
     # clock measures user silence, not total flow duration.
     _act.pending_backup_oauth.touch()
+
+    if shape and not shaped:
+        if _ASKING_RE.search(text_low):
+            from .pending_handlers import open_setup_page
+            open_setup_page(SETUP_PAGE_URL)
+        return _SETUP_REPROMPTS[step]
 
     if step == "has_app":
         has_negation = bool(_NEGATION_RE.search(text_low))
@@ -114,7 +148,7 @@ async def handle_pending_backup_oauth(text: str, bridge=None) -> str | None:
             return "Great — please paste your Google OAuth app's client ID."
         elif is_no:
             from .pending_handlers import open_setup_page
-            open_setup_page("https://console.cloud.google.com/apis/credentials")
+            open_setup_page(SETUP_PAGE_URL)
             _act.pending_backup_oauth.payload["step"] = "client_id"
             return (
                 "I've opened the Google Cloud credentials page. Create an OAuth "
@@ -125,18 +159,12 @@ async def handle_pending_backup_oauth(text: str, bridge=None) -> str | None:
         return "Just need a yes or no — do you already have a Google OAuth app?"
 
     if step == "client_id":
-        client_id = text.strip()
-        if len(client_id) < 8:
-            return "That doesn't look like a valid client ID. Please paste it again."
-        credentials.set_credential(SERVICE_NAME, "client_id", client_id)
+        credentials.set_credential(SERVICE_NAME, "client_id", value)
         _act.pending_backup_oauth.payload["step"] = "client_secret"
         return "Got it. Now paste your Google OAuth app's client secret."
 
     if step == "client_secret":
-        client_secret = text.strip()
-        if len(client_secret) < 8:
-            return "That doesn't look like a valid client secret. Please paste it again."
-        credentials.set_credential(SERVICE_NAME, "client_secret", client_secret)
+        credentials.set_credential(SERVICE_NAME, "client_secret", value)
 
         payload = _act.pending_backup_oauth.payload
         setup_url = oauth_helper.get_setup_url(
@@ -157,7 +185,7 @@ async def handle_pending_backup_oauth(text: str, bridge=None) -> str | None:
         )
 
     if step == "auth_code":
-        auth_code = text.strip()
+        auth_code = value
         payload = _act.pending_backup_oauth.payload
         redirect_uri = payload["redirect_uri"]
         success, error_detail = oauth_helper.exchange_code_for_tokens(

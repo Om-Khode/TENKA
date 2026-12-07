@@ -385,3 +385,100 @@ async def test_restore_phrase_provider_error_reports_generic_failure(monkeypatch
 
     assert "failed" in result.lower()
     assert any("not connected" in r.getMessage() for r in caplog.records)
+
+
+# ─── KI-51: cancel at every step, and only a credential is saved ───────────
+
+_CLIENT_ID = "123456789012-abcdefghijklmnop.apps.googleusercontent.com"
+_SECRET = "GOCSPX-abcdefghij1234567890abcd"
+
+
+@pytest.fixture
+def setup_edges(monkeypatch):
+    """No real credential store, browser or token endpoint."""
+    import types
+
+    from assistant import credentials, oauth_helper
+
+    seen = types.SimpleNamespace(saved=[], opened=[], exchanged=[])
+    monkeypatch.setattr(credentials, "set_credential",
+                        lambda s, k, v: seen.saved.append((k, v)))
+    monkeypatch.setattr(oauth_helper, "get_setup_url",
+                        lambda *a, **k: "https://example.invalid/auth")
+    monkeypatch.setattr(
+        oauth_helper, "exchange_code_for_tokens",
+        lambda s, code, *a, **k: (seen.exchanged.append(code), "invalid_grant")
+        and (False, "invalid_grant"))
+    monkeypatch.setattr("webbrowser.open", lambda url: seen.opened.append(url))
+    return seen
+
+
+def _at(step):
+    _act.pending_backup_oauth.set({
+        "step": step, "auth_url": "a", "token_url": "t", "scopes": "s",
+        "redirect_uri": "http://127.0.0.1:8888/callback"})
+
+
+@pytest.mark.parametrize("said", ["cancel", "never mind", "nevermind", "stop"])
+@pytest.mark.parametrize("step", ["has_app", "client_id", "client_secret",
+                                  "auth_code"])
+@pytest.mark.asyncio
+async def test_cancel_ends_setup_at_every_step(setup_edges, step, said):
+    _at(step)
+    result = await handle_pending_backup_oauth(said)
+    assert not _act.pending_backup_oauth.active, result
+    assert "cancel" in result.lower()
+    assert setup_edges.saved == [] and setup_edges.exchanged == []
+    assert setup_edges.opened == []
+
+
+@pytest.mark.asyncio
+async def test_cancel_at_the_phrase_step_arms_no_key():
+    _act.pending_backup_confirm_phrase.set({"phrase": "test phrase"})
+    await handle_pending_backup_confirm_phrase("cancel")
+    assert not _act.pending_backup_confirm_phrase.active
+    assert not _act.pending_backup_oauth.active
+    assert not orchestrator.is_unlocked()
+
+
+@pytest.mark.parametrize("step", ["client_id", "client_secret", "auth_code"])
+@pytest.mark.parametrize("said", [
+    "i don't have the id. where to get it from?",
+    "somethinglong",
+])
+@pytest.mark.asyncio
+async def test_what_is_not_a_credential_is_not_saved(setup_edges, step, said):
+    _at(step)
+    result = await handle_pending_backup_oauth(said)
+    assert setup_edges.saved == [] and setup_edges.exchanged == []
+    assert _act.pending_backup_oauth.payload["step"] == step
+    assert "cancel" in result.lower(), "no way out was offered"
+
+
+@pytest.mark.asyncio
+async def test_asking_where_opens_the_credentials_page(setup_edges):
+    _at("client_id")
+    await handle_pending_backup_oauth("where do I get it?")
+    assert setup_edges.opened == [
+        "https://console.cloud.google.com/apis/credentials"]
+
+
+@pytest.mark.parametrize("step,value,following", [
+    ("client_id", _CLIENT_ID, "client_secret"),
+    ("client_secret", _SECRET, "auth_code"),
+    ("client_secret", "abcdEFGH1234_ijkl-5678MN", "auth_code"),
+])
+@pytest.mark.asyncio
+async def test_a_real_credential_is_saved_and_advances(
+        setup_edges, step, value, following):
+    _at(step)
+    await handle_pending_backup_oauth(f"  {value} ")
+    assert setup_edges.saved == [(step, value)]
+    assert _act.pending_backup_oauth.payload["step"] == following
+
+
+@pytest.mark.asyncio
+async def test_a_real_code_is_exchanged(setup_edges):
+    _at("auth_code")
+    await handle_pending_backup_oauth("4/0AfJohXabc-stop-def_123")
+    assert setup_edges.exchanged == ["4/0AfJohXabc-stop-def_123"]

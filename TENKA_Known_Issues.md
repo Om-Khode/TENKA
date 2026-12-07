@@ -2009,11 +2009,11 @@ users on the most dangerous path in the system. The project rule -- TTS under
 
 ---
 
-## KI-51: Backup's Google app setup cannot be cancelled and saves any text as the client ID
+## KI-51: ~~Backup's Google app setup cannot be cancelled and saves any text as the client ID~~ FIXED
 
-**Priority:** Medium
-**Effort:** Small
+**Priority:** was Medium
 **Discovered:** 2026-12-06, live test of the notch build (the code predates it)
+**Status:** fixed, 2026-12-07. "cancel" ends setup at every step, only a value shaped like the expected credential is saved, and every answer in this flow is treated as sensitive input: it is not logged, stored in history or sent to a model. Turns recorded before the fix are unchanged.
 
 **Symptom:** During Google Drive backup setup, TENKA asks for the OAuth client ID and then the client secret. At those two steps:
 
