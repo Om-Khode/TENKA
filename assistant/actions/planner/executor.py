@@ -108,6 +108,7 @@ async def execute_step(
     from .planner import (
         _evaluate_condition, _split_references, _step_failed,
         _brief, _extract_note_params, TOOL_MANIFEST, EGRESS_REFUSED,
+        _drops_reference,
     )
     from .pseudo_tools import (
         run_synthesize_step, run_vision_analyze_step,
@@ -128,6 +129,18 @@ async def execute_step(
     # downstream of here (TTS, logging, llm_response, the cache key) uses the
     # instruction, which is the user's own words.
     resolved_goal, step_context = _split_references(step.goal, plan, step.tool)
+
+    # "blocked:" also keeps it out of recovery, which would only reword it.
+    if _drops_reference(step.goal, step.tool):
+        step.status = "failed"
+        step.error = ("blocked: I can't pass an earlier step's result into "
+                      "this one, so I didn't run it.")
+        step.output = step.error
+        logger.warning(
+            f"[PLANNER] Step {step.step_id} BLOCKED [{step.tool}]: needs "
+            f"output it cannot be given"
+        )
+        return
 
     # A structured value the planner chose (a note's body) can carry a `$step_N`
     # too -- "save $step_1 as a note" is the feature whether the model wrote it

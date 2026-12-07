@@ -1539,7 +1539,9 @@ Same family: [KI-16](#ki-16) — weak matching claiming ordinary speech.
 
 ---
 
-## KI-39: ~~Recovery typed into the wrong window and reported success~~ FIXED
+## KI-39: Recovery typed into the wrong window and reported success (REOPENED)
+
+**Reopened 2026-12-07.** `"open notepad and type hello world"`, planned as a single step, typed into a Visual Studio Code document and the reply said it had typed into Notepad. The guard below recognises a target only when the goal ends in "in/into/on <app>". A goal that names the app first has no detected target, so the resolver falls back to the active window.
 
 **Priority:** Medium-High (correctness — keystrokes land in an unintended
 application, and the turn reports success)
@@ -1554,7 +1556,7 @@ live test showed the first round was incomplete: `into` added to the target
 prepositions, and `native.type_text` now honours the `window` it is given.
 `tests/test_window_target_resolution.py`,
 `tests/test_typing_honours_its_target.py`.
-**Status:** FIXED
+**Status:** the two faults below are fixed; reopened for the case above.
 
 **Correction, and it is the point of this entry.** The first round struck fault
 3 below as "wrong — the check exists and fired". The check that fired was the
@@ -2056,3 +2058,33 @@ users on the most dangerous path in the system. The project rule -- TTS under
 **Root cause:** the regex fast path kept "the web for" in the query and has no knowledge of the last topic.
 
 **Fixed:** "the web for", "the internet for" and "online for" are no longer part of the query, and a query containing a pronoun goes to the classifier, which receives the topic.
+
+---
+
+## KI-45: ~~A plan that types an earlier step's text types the placeholder and reports success~~ FIXED
+
+**Priority:** was Medium
+**Discovered:** 2026-12-04, during an unrelated live test
+**Status:** the false success is fixed, 2026-12-07.
+
+**Symptom:** "open notepad and write about india in 1500 words" typed the words "the text generated in the output of step two into the currently open Notepad window." and every step reported success.
+
+**Root cause:** some tools are deliberately not given an earlier step's output (the planner's data fence). The reference was dropped and the step ran on the words left behind.
+
+**Fixed:** such a step now fails and says so, without running. The fence is unchanged.
+
+**Still open:** "generate something, then put it into an app" cannot be done through a plan. It needs a path that delivers earlier output to a typing action as literal text, never as part of a goal a model reads.
+
+---
+
+## KI-55: ESC during a cached desktop task is treated as a broken cache, and the reply claims the work was done
+
+**Priority:** Medium
+**Discovered:** 2026-12-07, live test
+
+**Symptom:** ESC was held while cached steps were replaying. The log shows `Cached steps raised: esc_hold, deleting cache entry`, a new plan was then requested from the model, and only after that did the task stop. The spoken reply said the text had been typed. The task stopped before the typing step.
+
+**Root cause:** the cached-step path handles any exception as a stale entry, the user's abort included. The reply is composed from a result of "stopped" and invents what happened before it. The second part is inferred from the log.
+
+**Shape of a fix:** let the abort pass through the cache handler, and report a stopped task with a fixed sentence rather than a composed one.
+

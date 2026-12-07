@@ -472,15 +472,17 @@ async def test_HOLE_planner_goal_is_a_second_channel_into_browser_action(
 
     done = PlanStep(step_id=1, tool="file_task", goal="read notes",
                     status="success", output=PLANTED)
-    step = PlanStep(step_id=2, tool="browser_action", goal="book it $step_1")
+    # No `$step_1` here: a browser step carrying one is now refused outright
+    # (KI-45), and this probe is about the other param.
+    step = PlanStep(step_id=2, tool="browser_action", goal="book it")
     plan = Plan(original_goal=f"user words. Progress so far: {PLANTED}",
                 steps=[done, step])
 
     await execute_step(step, plan, llm_func=None)
 
-    # the fence did drop the $step_1 reference...
+    # the instruction is clean...
     assert PLANTED not in seen["params"]["goal"]
-    # ...and hands the same text over in the param it does not police
+    # ...and the same text goes over in the param nothing polices
     assert PLANTED in seen["params"]["_planner_goal"]
 
 
