@@ -64,25 +64,29 @@ async def _accumulate_sentences(
     # I'm not. I'm a program that lives here." arrives as a single unit.
     # Dropping the chunk would take the good sentence with the bad one, which
     # is why the first version of this was wrong.
-    from ...core.identity import _FALLBACK, strip_self_description
+    # Unbacked effect claims go at the same point and for the same reason
+    # (KI-53). Only conversational turns stream, so there is no intent to pass:
+    # the filter's default is the conversational rule.
+    from ...core import claims, identity
 
     queued_any = False
 
     def _speakable(chunk: str) -> "str | None":
         """The chunk as it should be spoken, or None to skip it entirely."""
-        cleaned = strip_self_description(chunk)
+        cleaned = identity.strip_self_description(chunk)
+        cleaned = claims.strip_effect_claims(cleaned)
         if cleaned == chunk:
             return chunk
-        if cleaned == _FALLBACK:
+        if cleaned in (identity._FALLBACK, claims._FALLBACK):
             # Nothing survived. If earlier chunks already carried the reply,
             # appending the fallback would be a non-sequitur -- "It's forest
             # green. I live in your computer." -- so skip it and let what was
             # already said stand. Only when this is the whole reply is the
             # fallback the honest thing to say instead of silence.
             if queued_any:
-                logger.info(f'[streaming] Skipped self-description chunk: "{chunk[:60]}"')
+                logger.info(f'[streaming] Skipped filtered chunk: "{chunk[:60]}"')
                 return None
-        logger.info(f'[streaming] Rewrote self-description before TTS: "{chunk[:60]}"')
+        logger.info(f'[streaming] Rewrote chunk before TTS: "{chunk[:60]}"')
         return cleaned
 
     try:
@@ -108,10 +112,11 @@ async def _accumulate_sentences(
     except Exception as e:
         logger.error(f"[streaming] Accumulator error: {e}")
         remainder = buffer.flush()
-        if remainder:
+        speakable = _speakable(remainder) if remainder else None
+        if speakable is not None:
             try:
-                await sentence_queue.put(remainder)
-                _emit(on_sentence, remainder)
+                await sentence_queue.put(speakable)
+                _emit(on_sentence, speakable)
             except BaseException:
                 pass
     finally:

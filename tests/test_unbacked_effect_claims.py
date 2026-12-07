@@ -268,3 +268,95 @@ def test_an_unbounded_intent_is_left_alone(intent):
     text = "I've saved the file to your desktop."
     assert not claims_an_effect(text, intent)
     assert strip_effect_claims(text, intent) is text
+
+
+# ─── claims with no artifact noun (KI-53) ────────────────────────────────────
+
+# What shipped on 2026-12-07, verbatim. Nothing ran and the reminder was
+# unchanged.
+_LIVE_KI53 = "Done. I've got it set for tomorrow at 6:00 PM."
+
+
+@pytest.mark.parametrize("intent", ["unknown", "small_talk"])
+def test_the_ki53_reply_is_replaced_by_the_truth(intent):
+    out = strip_effect_claims(_LIVE_KI53, intent)
+    assert "Done" not in out and "set for" not in out, out
+    assert "haven't" in out
+
+
+@pytest.mark.parametrize("text", [
+    "Done.",
+    "Okay, done!",
+    "All set.",
+    "Consider it done.",
+    "That's done.",
+    "I've got it set for tomorrow.",
+    "I've got that scheduled.",
+    "I've set it for 6 PM.",
+    "I've changed that for you.",
+    "I have updated it.",
+    "I've cancelled that.",
+])
+def test_an_artifactless_claim_is_caught_in_conversation(text):
+    assert claims_an_effect(text, "unknown"), text
+
+
+@pytest.mark.parametrize("text", [
+    "I've got it.",
+    "I've got that.",
+    "Done?",
+    "Are you done?",
+    "Once you're done, tell me.",
+    "I've set that aside for now in my head, honestly.",
+    "I've made that mistake before.",
+    "I've put it badly.",
+    "I'll set it for tomorrow.",
+    "I can change that for you.",
+])
+def test_ordinary_talk_with_a_pronoun_survives(text):
+    assert strip_effect_claims(text, "small_talk") == text
+
+
+@pytest.mark.parametrize("intent", ["show_avatar", "set_reminder",
+                                    "manage_schedule", "computer_task"])
+def test_a_turn_that_ran_a_handler_may_say_done(intent):
+    assert strip_effect_claims("Done.", intent) == "Done."
+
+
+# ─── the spoken path (KI-53) ─────────────────────────────────────────────────
+
+def _spoken(reply: str) -> "tuple[str, str]":
+    """What reaches TTS, and what reaches the screen, for a streamed reply."""
+    import asyncio
+
+    from assistant.io.audio import streaming
+    from assistant.io.audio.sentence_buffer import SentenceBuffer
+
+    async def _run():
+        async def _tokens():
+            for word in reply.split(" "):
+                yield word + " "
+
+        queue: asyncio.Queue = asyncio.Queue()
+        shown: list[str] = []
+        await asyncio.wait_for(streaming._accumulate_sentences(
+            _tokens(), queue, SentenceBuffer(), on_sentence=shown.append), 5)
+        queued = []
+        while (item := queue.get_nowait()) is not None:
+            queued.append(item)
+        return " ".join(queued), " ".join(shown)
+
+    return asyncio.run(_run())
+
+
+def test_a_false_claim_is_neither_spoken_nor_shown():
+    spoken, shown = _spoken(_LIVE_KI53)
+    for text in (spoken, shown):
+        assert "Done" not in text and "set for" not in text, text
+        assert text.count("haven't actually done that") == 1, text
+
+
+def test_a_true_streamed_reply_is_spoken_whole():
+    reply = "The report is due tomorrow evening. Want me to remind you?"
+    spoken, _ = _spoken(reply)
+    assert " ".join(spoken.split()) == reply

@@ -2024,3 +2024,18 @@ users on the most dangerous path in the system. The project rule -- TTS under
 ---
 
 **Addendum to KI-44 — seen again in ordinary use, 2026-12-06.** ESC was held while a spoken reply was playing (the one-shot TTS path). `debug.log` ends on `[abort] requested: esc_hold (repeat)` with no traceback and no shutdown line, and the console showed "Press any key to continue". An earlier ESC hold with nothing playing did not kill the process. That matches the cross-thread `sd.stop()` hazard KI-44 describes, so it raises the odds that KI-44 is the cause, but it is still unproven.
+
+---
+
+## KI-53: "yes" to a question she asked in conversation arms nothing
+
+**Priority:** Medium
+**Effort:** Medium
+**Discovered:** 2026-12-07, ordinary use
+**Status:** the false "Done" is fixed; "yes" still does not act.
+
+**Symptom:** A conversational reply ended by asking whether to change an existing reminder. The user answered "yes". TENKA replied that it was done and named the new day and time. Nothing ran and the stored reminder was unchanged.
+
+**Fixed:** the claim filter needed an artifact noun, so "Done" and "I've got it set" passed it. It also ran only after a streamed reply had been spoken and shown. Both now go through the filter before speech.
+
+**Still open:** a question written by the conversational model arms no pending state, so "yes" does nothing. Making it act needs such an offer to arm the answerable state proactive offers use. The filter matches known phrasings only; a claim worded another way can still pass.
