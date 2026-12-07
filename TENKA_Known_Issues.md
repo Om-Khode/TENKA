@@ -2024,3 +2024,17 @@ users on the most dangerous path in the system. The project rule -- TTS under
 ---
 
 **Addendum to KI-44 — seen again in ordinary use, 2026-12-06.** ESC was held while a spoken reply was playing (the one-shot TTS path). `debug.log` ends on `[abort] requested: esc_hold (repeat)` with no traceback and no shutdown line, and the console showed "Press any key to continue". An earlier ESC hold with nothing playing did not kill the process. That matches the cross-thread `sd.stop()` hazard KI-44 describes, so it raises the odds that KI-44 is the cause, but it is still unproven.
+
+---
+
+## KI-53: "yes" to a question she asked in conversation is answered "Done" with nothing done
+
+**Priority:** Medium
+**Effort:** Medium
+**Discovered:** 2026-12-07, ordinary use
+
+**Symptom:** A conversational reply ended by asking whether to change an existing reminder. The user answered "yes". TENKA replied that it was done and named the new day and time. No reminder code ran and the stored reminder was unchanged.
+
+**Root cause:** A question written by the conversational model arms no pending state, so the next "yes" is classified on its own as `unknown`. The reply for that turn is generated text with no action behind it, and nothing stops it from claiming one. Why the claim was made is inferred from the log, not proven.
+
+**Shape of a fix:** a turn that ran no action must not be able to report one. Either the conversational path may not offer actions it cannot arm, or such an offer arms the same answerable state proactive offers use.
