@@ -92,18 +92,24 @@ class ReturnDetector:
         self._away_since: float | None = None
         self._front_app: str | None = None
         self._had_snapshot = False
+        self._media_last = False
+        self._media_when_left = False
 
     def tick(self, *, now: float, idle_secs: float | None, key_secs: float | None,
-             front_app: str | None, has_snapshot: bool) -> Boundary | None:
+             front_app: str | None, has_snapshot: bool,
+             media_playing: bool) -> Boundary | None:
         previous, self._last_tick = self._last_tick, now
+        media_before, self._media_last = self._media_last, media_playing
         if (self._away_since is None and previous is not None
                 and now - previous >= self._away):
             self._away_since = previous
+            self._media_when_left = media_before
         if self._away_since is None:
             if idle_secs is None:
                 return None
             if idle_secs >= self._away:
                 self._away_since = now - idle_secs
+                self._media_when_left = media_playing
             elif idle_secs < _ACTIVE_IDLE_SECS:
                 self._front_app, self._had_snapshot = front_app, has_snapshot
             return None
@@ -115,4 +121,6 @@ class ReturnDetector:
         self._away_since = None
         return Boundary("returned", now, {
             "away_secs": round(away), "front_app": self._front_app,
-            "had_snapshot": self._had_snapshot})
+            "had_snapshot": self._had_snapshot,
+            # Watching hands-off looks the same as leaving the desk.
+            "media_playing": self._media_when_left})

@@ -82,6 +82,15 @@ def test_same_app_is_unknown_without_any_focus_event(w):
     assert w.records()[0]["same_app"] is None
 
 
+@pytest.mark.parametrize("status, playing", [("playing", True), ("paused", False)])
+def test_return_record_carries_whether_media_was_playing(w, status, playing):
+    w.play(status, 5)
+    w.leave_and_return()
+    w.watch.stop()
+    [r] = [r for r in w.records() if r["kind"] == "returned"]
+    assert r["media_playing"] is playing
+
+
 def test_stop_writes_what_is_half_sampled(w):
     w.leave_and_return()
     w.watch.stop()

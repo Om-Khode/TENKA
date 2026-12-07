@@ -5,8 +5,9 @@ from assistant.core.boundary import ReturnDetector
 from assistant.io.input_idle import seconds_since_any_input
 
 
-def tick(d, now, idle, key=None, app="editor", snap=True):
-    return d.tick(now=now, idle_secs=idle, key_secs=key, front_app=app, has_snapshot=snap)
+def tick(d, now, idle, key=None, app="editor", snap=True, media=False):
+    return d.tick(now=now, idle_secs=idle, key_secs=key, front_app=app, has_snapshot=snap,
+                  media_playing=media)
 
 
 def awake(d, start, end, last_input, **kw):
@@ -72,6 +73,20 @@ def test_unknown_idle_never_declares_an_absence():
     for t in range(100, 1101, 100):
         tick(d, t, None, key=t)
     assert tick(d, 1105, 1, key=1) is None
+
+
+def test_record_says_media_was_playing_when_they_went_quiet():
+    # Watching hands-off looks like leaving; the record must tell them apart.
+    d = left(media=True)
+    assert tick(d, 1505, 2, key=2, media=False).context["media_playing"] is True
+    d = left(media=False)
+    assert tick(d, 1505, 2, key=2, media=True).context["media_playing"] is False
+
+
+def test_media_state_before_a_sleep_is_the_one_kept():
+    d = ReturnDetector()
+    tick(d, 0, 0, key=0, media=True)
+    assert tick(d, 5000, 3, key=3, media=False).context["media_playing"] is True
 
 
 class _Kernel:

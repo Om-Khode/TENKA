@@ -127,6 +127,16 @@ def test_only_the_report_made_on_attaching_is_marked_initial():
     assert [e["initial"] for e in of(got, "media_playback")] == [True, False, True]
 
 
+def test_losing_every_session_is_reported_as_nothing_playing():
+    s = Session()
+    src, got = source(s)
+    src._manager = SimpleNamespace(get_current_session=lambda: None)
+    src._attach_current_session()
+    src.handle_queued_event()
+    last = of(got, "media_playback")[-1]
+    assert (last["status"], last["initial"]) == ("closed", True)
+
+
 def test_playback_is_not_offered_as_a_monitor_type():
     assert media.MediaEventSource.event_types == frozenset({"media_changed"})
 

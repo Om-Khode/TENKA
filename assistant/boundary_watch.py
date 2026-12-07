@@ -43,6 +43,7 @@ class BoundaryWatch:
         self._media, self._returned = media, returned
         self._clock = clock
         self._front_app: str | None = None
+        self._media_playing = False
         # [boundary, offsets still to sample, record being built]
         self._open: list[tuple[Boundary, list[int], dict]] = []
         self._stop = threading.Event()
@@ -55,6 +56,7 @@ class BoundaryWatch:
         if etype == "window_focus":
             self._front_app = event.get("source_app") or None
         elif etype == "media_playback":
+            self._media_playing = event.get("status") == "playing"
             self._media.on_playback(event, now=self._clock())
 
     def tick(self) -> None:
@@ -63,7 +65,8 @@ class BoundaryWatch:
             self._returned.tick(
                 now=now, idle_secs=_safe(self._idle, None),
                 key_secs=_safe(self._key, None), front_app=self._front_app,
-                has_snapshot=_safe(self._snapshot, False)),
+                has_snapshot=_safe(self._snapshot, False),
+                media_playing=self._media_playing),
             self._media.tick(now=now),
         ]
         for b in found:
