@@ -612,6 +612,9 @@ async def handle_browser_action(params: dict, llm_response: str, bridge=None,
 
         return result
     except UserAborted:
+        # Inside a plan "Stopped." would read as the step's output (KI-55).
+        if _from_planner:
+            raise
         try:
             return personality_say("stopped", default="Stopped.")
         except Exception:
@@ -701,6 +704,9 @@ async def handle_app_action(params: dict, llm_response: str, bridge=None,
 
         return result
     except UserAborted:
+        # Inside a plan "Stopped." would read as the step's output (KI-55).
+        if _from_planner:
+            raise
         try:
             return personality_say("stopped", default="Stopped.")
         except Exception:

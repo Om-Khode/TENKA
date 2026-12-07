@@ -1283,6 +1283,7 @@ async def _execute_browser_task(goal: str, llm_func, *, _from_planner: bool = Fa
                 logger.info(f"[DA] Cached browser task completed: {res}")
                 return res
         except Exception as e:
+            _reraise_if_user_aborted(e)
             logger.warning(f"[DA] Cached browser steps raised: {e}, deleting cache")
             _step_cache.delete_cached_steps("browser", "browser", goal)
 
@@ -1825,6 +1826,7 @@ async def _execute_native_task(goal: str, llm_func) -> str:
                 logger.info(f"[DA] Cached native task completed: {res}")
                 return res
         except Exception as e:
+            _reraise_if_user_aborted(e)
             logger.warning(f"[DA] Cached steps raised: {e}, deleting cache entry")
             _step_cache.delete_cached_steps("native", _cache_app, goal_for_planner)
             # Fall through to LLM planner below

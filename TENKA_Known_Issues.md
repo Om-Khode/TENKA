@@ -2077,7 +2077,7 @@ users on the most dangerous path in the system. The project rule -- TTS under
 
 ---
 
-## KI-55: ESC during a cached desktop task is treated as a broken cache, and the reply claims the work was done
+## KI-55: ~~ESC during a cached desktop task is treated as a broken cache, and the reply claims the work was done~~ FIXED
 
 **Priority:** Medium
 **Discovered:** 2026-12-07, live test
@@ -2086,7 +2086,7 @@ users on the most dangerous path in the system. The project rule -- TTS under
 
 **Root cause:** the cached-step path handles any exception as a stale entry, the user's abort included. The reply is composed from a result of "stopped" and invents what happened before it. The second part is inferred from the log.
 
-**Shape of a fix:** let the abort pass through the cache handler, and report a stopped task with a fixed sentence rather than a composed one.
+**Fixed 2026-12-07:** three places swallowed the abort: the cached-step handlers, the app and browser action handlers when run inside a plan, and the dispatcher's catch-all. All now let it through, the cache entry is kept, and the reply is the fixed "Stopped." line.
 
 
 ---

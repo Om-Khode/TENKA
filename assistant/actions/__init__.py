@@ -138,6 +138,7 @@ import contextvars as _contextvars
 import dataclasses as _dataclasses
 
 from ..core.capabilities import Capability
+from ..core.abort import UserAborted
 from ..core.intent_capabilities import (
     DEFAULT_REQUIRED, PERSISTS_AUTHORITY, REQUIRED_CAPABILITY,
 )
@@ -835,6 +836,9 @@ async def execute(intent: str, params: dict, llm_response: str = "",
 
             return result
         except Exception as e:
+            # A plan step's abort goes up to whoever runs the plan.
+            if _from_planner and isinstance(e, UserAborted):
+                raise
             logger.error(f"Error executing '{intent}': {e}")
             return f"Sorry, I encountered an error: {e}"
 
