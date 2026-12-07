@@ -2104,3 +2104,32 @@ users on the most dangerous path in the system. The project rule -- TTS under
 **Fixed:** the model names the day as spoken, and Python computes the date. A named day that has already passed is refused rather than moved. The confirmation names the day and puts the message after a colon.
 
 **Still open:** a repeating reminder ("every 10 minutes for an hour tomorrow") still starts now.
+
+---
+
+## KI-56: An already-open window does not always come to the front
+
+**Priority:** Medium
+**Discovered:** 2026-12-07, live test
+
+**Symptom:** with the target app already open behind an editor, the focus step reported success but the editor stayed in front. Verification caught it and nothing was typed, so the task failed with "Step 1 didn't take". Seen three times in four runs. Opening the app fresh worked.
+
+**Root cause:** not confirmed. The likely cause is Windows refusing to hand the foreground to a window on request from a background process, while the focus helper reports success without checking.
+
+**Shape of a fix:** have the focus helper confirm the foreground changed, and try another way before reporting success. The spoken failure should also be plain words rather than the verifier's observation.
+
+---
+
+## KI-57: Four tests fail on `main` for reasons unrelated to the change under test
+
+**Priority:** Low
+**Discovered:** 2026-12-07
+
+| Test file | Failure |
+| --- | --- |
+| `test_router_content_verb_routing.py` | patches a removed `browser.cdp` module |
+| `test_router_never_swallows_abort.py` | imports the same removed `cdp` module |
+| `test_6a5_fence_leaks.py` | calls `planner.execute_plan`, which no longer exists |
+| `test_reply_cannot_contradict_the_machine.py` | `note_context` is `None` |
+
+`tests/BASELINE.md` still lists at least two of these files as green. The first three look like tests left behind by a refactor; the fourth has not been examined.
