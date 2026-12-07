@@ -2042,3 +2042,17 @@ users on the most dangerous path in the system. The project rule -- TTS under
 **Fixed:** the claim filter needed an artifact noun, so "Done" and "I've got it set" passed it. It also ran only after a streamed reply had been spoken and shown. Both now go through the filter before speech.
 
 **Still open:** a question written by the conversational model arms no pending state, so "yes" does nothing. Making it act needs such an offer to arm the answerable state proactive offers use. The filter matches known phrasings only; a claim worded another way can still pass.
+
+---
+
+## KI-54: ~~"search the web for more about him" searched those words literally~~ FIXED
+
+**Priority:** was Low
+**Discovered:** 2026-12-07, live test
+**Status:** fixed, 2026-12-07.
+
+**Symptom:** The answer was about the inventor of the World Wide Web instead of the person just discussed.
+
+**Root cause:** the regex fast path kept "the web for" in the query and has no knowledge of the last topic.
+
+**Fixed:** "the web for", "the internet for" and "online for" are no longer part of the query, and a query containing a pronoun goes to the classifier, which receives the topic.

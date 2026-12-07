@@ -641,3 +641,22 @@ def test_phrase_sets_do_not_match_with_trailing_words():
 if __name__ == "__main__":
     import pytest
     pytest.main([__file__, "-v"])
+
+
+# ─── Web search: the query is what to search for ─────────────────────────────
+
+def test_search_phrasing_is_not_part_of_the_query():
+    for said in ("search the web for Alan Turing", "search online for Alan Turing",
+                 "search the internet for Alan Turing", "search web for Alan Turing"):
+        r = matches(said, "web_search")
+        assert r.params["query"] == "Alan Turing", (said, r.params)
+
+
+def test_a_query_that_points_back_goes_to_the_classifier():
+    """Live, 2026-12-07: "search the web for more about him" searched those
+    words literally and answered about the inventor of the Web. Only the
+    classifier is told what the last topic was."""
+    for said in ("search the web for more about him", "search for it",
+                 "look up her biography", "google their latest album",
+                 "find more about that"):
+        no_match(said)

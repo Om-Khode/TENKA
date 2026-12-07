@@ -173,7 +173,15 @@ _CANCEL_REMINDER_RE = re.compile(
 
 # Web search
 _SEARCH_RE = re.compile(
-    r"^(?:search(?:\s+for)?|google|look\s+up|find)\s+(.+)$",
+    r"^(?:search(?:(?:\s+(?:(?:the\s+)?(?:web|internet)|online))?\s+for)?"
+    r"|google|look\s+up|find)\s+(.+)$",
+    re.I,
+)
+# A query pointing back at something said earlier ("more about him") cannot be
+# searched as written. This router has no memory of the last topic; the
+# classifier is handed it. Over-declining costs one model call.
+_BACK_REFERENCE_RE = re.compile(
+    r"\b(?:it|its|this|that|these|those|he|him|his|she|her|they|them|their)\b",
     re.I,
 )
 _FILE_EXT_RE = re.compile(r"\.\w{1,5}(?:\s|$)")
@@ -575,6 +583,8 @@ def pre_route(text: str) -> IntentResult | None:
         query = m.group(1).strip()
         query_lower = query.lower()
         query_words = set(query_lower.split())
+        if _BACK_REFERENCE_RE.search(query):
+            return None
         if not (_FILE_EXT_RE.search(query) or
                 query_words & _FILE_KEYWORDS or
                 query_words & config.BROWSER_NAMES):
