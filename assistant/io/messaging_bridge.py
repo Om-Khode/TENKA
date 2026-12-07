@@ -312,8 +312,14 @@ _ANNOUNCED_FOR_SECS = 30 * 60
 
 
 def note_announced(service: str, sender: str, name: str) -> None:
-    """Remember whose message the user was just told about."""
-    if service and sender:
+    """Remember whose message the user was just told about.
+
+    `sender` is an address a reply can be sent to. Without one the earlier
+    entry is dropped: "him" must not quietly mean the person before.
+    """
+    if not sender:
+        _last_announced.pop(service, None)
+    elif service:
         _last_announced[service] = (sender, name or sender, time.time())
 
 

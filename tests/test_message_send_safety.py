@@ -6,6 +6,7 @@ fake adapter; nothing connects to a messaging service.
 
 Run with:  py -3.11 -m pytest tests/test_message_send_safety.py -v
 """
+import asyncio
 import json
 import pathlib
 import sys
@@ -195,3 +196,69 @@ async def test_a_refusal_containing_send_does_not_send(adapter, answer, sends):
         act.pending_messaging_send.clear()
         current_principal.reset(token)
     assert bool(adapter.sent) is sends
+
+
+# ─── Hidden chat IDs ─────────────────────────────────────────────────────────
+
+def _adapter_with(lookup):
+    from assistant.io.adapters.whatsapp import Adapter
+
+    class _Client:
+        def get_pn_from_lid(self, jid):
+            return lookup(jid)
+
+    real = Adapter()
+    real._client = _Client()
+    return real
+
+
+def test_a_hidden_id_is_translated_to_the_number():
+    from neonize.utils import build_jid
+
+    real = _adapter_with(lambda jid: build_jid("915550001234"))
+    hidden = build_jid("123456789016009", server="lid")
+    assert real._reply_address(hidden) == "915550001234"
+
+
+def test_an_untranslatable_hidden_id_gives_no_address():
+    from neonize.utils import build_jid
+
+    def _fail(jid):
+        raise RuntimeError("not in store")
+
+    real = _adapter_with(_fail)
+    assert real._reply_address(
+        build_jid("123456789016009", server="lid")) == ""
+
+
+def test_an_unreplyable_announcement_forgets_the_earlier_one(adapter):
+    mb.note_announced("chatapp", "15550002222", "Samyak")
+    mb.note_announced("chatapp", "", "Someone Else")
+    assert mb.last_announced("chatapp") is None
+
+
+@pytest.mark.asyncio
+async def test_the_announcement_remembers_the_reply_address(adapter, monkeypatch):
+    import assistant.actions as act
+    from assistant import config, main
+
+    async def _quiet(*a, **k):
+        return None
+
+    monkeypatch.setattr(main.messaging_bridge, "drain_notifications", lambda: [{
+        "type": "incoming_message", "chat_type": "private", "service": "chatapp",
+        "sender": "123456789016009", "reply_to": "915550001234",
+        "sender_name": "Samyak", "text": "hey"}])
+    monkeypatch.setattr(main, "_notification_debounce_buffer", {})
+    monkeypatch.setattr(config, "MESSAGING_NOTIFY_DEBOUNCE", 0.2, raising=False)
+    monkeypatch.setattr(main.tts, "speak", _quiet)
+    monkeypatch.setattr(main.recording, "is_active", lambda: False)
+    try:
+        await main._drain_and_announce_notifications(None)  # buffers it
+        monkeypatch.setattr(main.messaging_bridge, "drain_notifications",
+                            lambda: [])
+        await asyncio.sleep(0.3)
+        await main._drain_and_announce_notifications(None)  # announces
+    finally:
+        act.pending_incoming_messages.clear()
+    assert mb.last_announced("chatapp") == ("915550001234", "Samyak")

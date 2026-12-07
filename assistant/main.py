@@ -771,6 +771,7 @@ async def _drain_and_announce_notifications(bridge: UnityBridge):
                 "service": service,
             }
 
+        _notification_debounce_buffer[key]["reply_to"] = notif.get("reply_to", "")
         _notification_debounce_buffer[key]["messages"].append({
             "text": notif.get("text", ""),
             "timestamp": notif.get("timestamp", ""),
@@ -837,8 +838,9 @@ async def _drain_and_announce_notifications(bridge: UnityBridge):
             announcement = f"You got {msg_count} {service_name} messages from {sender_name}."
 
         logger.info(f"[NOTIFY] {announcement}")
-        # So "send him ..." means this person (key is (service, sender)).
-        messaging_bridge.note_announced(key[0], key[1], sender_name)
+        # So "send him ..." means this person.
+        messaging_bridge.note_announced(
+            batch["service"], batch.get("reply_to", ""), sender_name)
 
         # Set pending state so user can say "read it"
         #

@@ -2147,3 +2147,5 @@ users on the most dangerous path in the system. The project rule -- TTS under
 **Root cause:** the send was handled by a generated script instead of the confirmation path, because the router named the recipient field differently than expected. The script chose a recipient of its own when the lookup failed.
 
 **Fixed:** every send is handled by TENKA's own path, never a script. The confirmation gate lives in the messaging bridge, so every adapter has it. A word such as "him" means the person whose message was last announced, or TENKA asks who. The question shows the end of the number, and a refusal such as "don't send" is no longer read as yes.
+
+**Also fixed before merge:** a chat identified by a hidden ID rather than a phone number had that ID passed on as the number. The adapter now translates it, and offers no reply address when it cannot.
