@@ -17,7 +17,7 @@ logger = logging.getLogger("boundary_log")
 
 SCHEMA = 1
 _KEYS = ("kind", "at", "source_app", "front_app", "duration_secs", "away_secs",
-         "had_snapshot", "same_app", "samples")
+         "had_snapshot", "media_playing", "same_app", "samples")
 
 
 def append(path: Path, record: dict, *, max_bytes: int = 1_000_000) -> None:

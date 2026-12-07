@@ -69,6 +69,8 @@ class MediaEventSource:
         session = self._manager.get_current_session()
         if session is None:
             self._current_session = None
+            # Otherwise the last thing heard, "playing", would stand for ever.
+            self._queue_playback("", ("closed", None, None), initial=True)
             return
         self._current_session = session
         # Never removed: a session that stops being current can still change
@@ -119,20 +121,23 @@ class MediaEventSource:
             # One change arrives as dozens of callbacks.
             if not initial and self._last_playback.get(app) == state:
                 return
-            self._last_playback[app] = state
-            self._playback.append({
-                "event_type": "media_playback",
-                "source_app": app,
-                "status": state[0],
-                "position_secs": state[1],
-                "duration_secs": state[2],
-                # Found on attaching, not something that just happened.
-                "initial": initial,
-                "timestamp": datetime.now().isoformat(),
-            })
-            self._wake_pump()
+            self._queue_playback(app, state, initial=initial)
         except Exception as e:
             logger.debug("[event-monitor] SMTC playback read error: %s", e)
+
+    def _queue_playback(self, app: str, state: tuple, *, initial: bool) -> None:
+        self._last_playback[app] = state
+        self._playback.append({
+            "event_type": "media_playback",
+            "source_app": app,
+            "status": state[0],
+            "position_secs": state[1],
+            "duration_secs": state[2],
+            # Found on attaching, not something that just happened.
+            "initial": initial,
+            "timestamp": datetime.now().isoformat(),
+        })
+        self._wake_pump()
 
     def _on_session_changed(self, sender, args) -> None:
         self._attach_current_session()
