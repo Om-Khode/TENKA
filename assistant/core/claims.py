@@ -39,8 +39,8 @@ mangling an ordinary sentence:
 2. Only verbs that name an **effect TENKA actually has**, paired with an object
    that names an artifact. "I made a note" is a claim; "I made a mistake" and
    "I've made up my mind" are not, and the object list is what separates them.
-3. Only where **no handler ran**. A `create_note` turn that really did write a
-   file should say so, and this filter never sees that turn.
+3. Only what the turn's **intent cannot produce**. A `create_note` turn that
+   really did write a file is free to say so.
 
 Generic by construction: no application, service or brand appears here. The
 verbs are TENKA's own capability vocabulary and the objects are the artifacts
@@ -88,6 +88,47 @@ _CLAIM = re.compile(
     r"(?:" + "|".join(_EFFECT_VERBS) + r")\b"
     r"[^.!?\n]{0,60}?"
     r"\b(?:" + "|".join(_ARTIFACTS) + r")\b",
+    re.IGNORECASE,
+)
+
+# ─── claims that name no artifact ────────────────────────────────────────────
+#
+# Live, 2026-12-07 (KI-53): "yes" to a question she had asked in conversation
+# was answered "Done. I've got it set for tomorrow at 6:00 PM." Neither
+# sentence names an artifact, so the pattern above passed both.
+#
+# Applied to conversational turns only. "Done." from a handler that ran is a
+# true report, and most of those intents are in no table here.
+_CONVERSATIONAL: frozenset[str] = frozenset({"", "small_talk", "unknown"})
+
+# The whole sentence is the completion. "Once you're done" and "Done?" are not.
+_BARE_COMPLETION = re.compile(
+    r"^\s*(?:(?:ok(?:ay)?|alright|sure|yep|yes)\b[\s,—-]*)?"
+    r"(?:(?:it'?s|that'?s)\s+)?"
+    r"(?:all\s+done|all\s+set|done|consider\s+it\s+done)"
+    r"\s*[.!\n]?\s*$",
+    re.IGNORECASE,
+)
+
+# Narrower than `_EFFECT_VERBS`: with a pronoun for an object there is no noun
+# to separate "I've changed that" from "I've made that mistake".
+_PRONOUN_VERBS = (
+    "set up", "set", "saved", "added", "scheduled", "updated", "changed",
+    "cancelled", "canceled", "deleted", "removed", "created", "sent",
+    "renamed", "moved",
+)
+
+_PRONOUN_CLAIM = re.compile(
+    r"\bi(?:'?ve|\s+have)\s+"
+    r"(?:just\s+|already\s+|now\s+|also\s+|gone\s+ahead\s+and\s+)*"
+    r"(?:"
+    # "I've got it set"
+    r"got\s+(?:it|that|this|them)\s+(?:" + "|".join(_PRONOUN_VERBS) + r")\b"
+    # "I've set it for ..." -- the pronoun must end the clause or lead into
+    # where or when, so "I've set that aside" survives.
+    r"|(?:" + "|".join(_PRONOUN_VERBS) + r")\s+(?:it|that|this|them)\b"
+    r"(?=\s*(?:[.!,;—\n-]|$|(?:for|to|at|on|in)\b))"
+    r")",
     re.IGNORECASE,
 )
 
@@ -183,11 +224,16 @@ def claims_an_effect(text: str, intent: str = "") -> bool:
     if intent in _UNBOUNDED_INTENTS:
         return False
     allowed = artifacts_for(intent)
-    return any(_unbacked(s, allowed) for s in _SENTENCE.findall(text))
+    return any(_unbacked(s, allowed, intent)
+               for s in _SENTENCE.findall(text))
 
 
-def _unbacked(sentence: str, allowed: "frozenset[str]") -> bool:
-    """Is this sentence an effect claim about an artifact `allowed` lacks?"""
+def _unbacked(sentence: str, allowed: "frozenset[str]", intent: str) -> bool:
+    """Is this sentence an effect claim `intent` cannot back?"""
+    if intent in _CONVERSATIONAL and (
+            _BARE_COMPLETION.search(sentence)
+            or _PRONOUN_CLAIM.search(sentence)):
+        return True
     match = _CLAIM.search(sentence)
     if not match:
         return False
@@ -204,8 +250,7 @@ def _unbacked(sentence: str, allowed: "frozenset[str]") -> bool:
 def strip_effect_claims(text: str, intent: str = "") -> str:
     """Remove sentences claiming an effect, and keep everything else.
 
-    Called only for a turn that dispatched no handler, so there is no effect
-    for such a sentence to be true about. Returns the text unchanged when there
+    `intent` decides what the turn could have produced. Returns the text unchanged when there
     is nothing to remove, which is the overwhelmingly common case.
     """
     if not text or not text.strip():
@@ -220,7 +265,7 @@ def strip_effect_claims(text: str, intent: str = "") -> str:
         sentence = match.group(0)
         if not sentence.strip():
             continue
-        if _unbacked(sentence, allowed):
+        if _unbacked(sentence, allowed, intent):
             dropped.append(sentence.strip())
         else:
             kept.append(sentence)
