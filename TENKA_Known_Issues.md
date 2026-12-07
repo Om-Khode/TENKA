@@ -537,12 +537,15 @@ Still open in the same family: **KI-14** and **KI-16**.
 
 ---
 
-## KI-16: Topic resolution rewrites pronouns with the previous turn's trailing noun
+## KI-16: ~~Topic resolution rewrites pronouns with the previous turn's trailing noun~~ FIXED
 
-**Priority:** Medium (correctness / usability, not security)
-**Effort:** Unknown — needs diagnosis before a fix is proposed
+**Priority:** was Medium
 **Discovered:** 2026-08-16, during 6a.5 live testing
-**Status:** open. Explicitly out of scope for milestone 6b (spec §1) — not touched, not made worse.
+**Status:** fixed for commands, 2026-12-07. The classifier now receives the user's exact words, with the topic beside them as a hint.
+
+**Why it was worse than usability:** on 2026-12-07, "exactly this" was rewritten to "exactly all reminders" and ran a cancel-all.
+
+**Still rewrites:** knowledge-graph extraction calls the same resolver, so a stored fact can still carry the wrong noun. It cannot trigger an action.
 
 **Symptom:** "it" is replaced with a noun phrase lifted from the previous turn, frequently the wrong one. Observed in one session:
 
