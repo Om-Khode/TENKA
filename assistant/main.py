@@ -4257,6 +4257,22 @@ async def async_main():
     if _activity_watcher is not None:
         _world.register(_activity.ActivityProvider())
 
+    # Task boundaries, recorded and never spoken (off unless `boundary_log_enabled`)
+    _boundary_watcher = None
+    if config.BOUNDARY_LOG_ENABLED:
+        if _activity_watcher is None:
+            logger.info("[BOUNDARY] not started: activity awareness is off")
+        else:
+            from . import boundary_watch
+            from .core.quiet_gate import closed_reasons
+            from .io.input_idle import seconds_since_any_input
+            _boundary_watcher = boundary_watch.start_if_enabled(
+                _event_bus,
+                idle_fn=seconds_since_any_input,
+                gate_fn=lambda: closed_reasons(proactive.gather_signals()),
+                key_fn=_world.seconds_since_input,
+                snapshot_fn=lambda: _world.snapshot() is not None)
+
     # Telemetry
     _telemetry.init_telemetry_db()
     try:
@@ -4460,6 +4476,8 @@ async def async_main():
         proactive.stop_analyzer()
         reminders.stop()
         scheduler.stop()
+        if _boundary_watcher is not None:
+            _boundary_watcher.stop()
         if _activity_watcher is not None:
             _activity_watcher.stop()
         try:
