@@ -345,6 +345,20 @@ first and nothing about it is written to disk.
 - **Local only:** `activity_*` settings cannot be changed from Studio.
 - `brain/world.py` `snapshot()` returns the summary or `None`.
 
+### Task boundaries (off by default)
+
+`boundary_log_enabled` records two moments that might later be good times for an offer:
+media playing to its end with silence after it, and the first real key after a long absence.
+**Nothing is spoken or shown.** Needs activity awareness.
+
+- `core/boundary.py` holds one pure detector per kind; `boundary_watch.py` samples the quiet
+  gate for two minutes after each; `main.py` injects every reading.
+- The record is `~/TENKA/boundaries.jsonl`: app ids, durations and gate reason names, never
+  titles or text. It is not backed up. Summarise it with
+  `py -3.11 -m assistant.core.boundary_log <path>`.
+- The media source reports play, pause and position as `media_playback`, separate from the
+  `media_changed` event monitors use.
+
 ---
 
 ## 9. Knowledge graph
