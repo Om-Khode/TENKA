@@ -2088,3 +2088,19 @@ users on the most dangerous path in the system. The project rule -- TTS under
 
 **Shape of a fix:** let the abort pass through the cache handler, and report a stopped task with a fixed sentence rather than a composed one.
 
+
+---
+
+## KI-52: ~~A reminder ignores "tomorrow" and is saved for the wrong day~~ FIXED
+
+**Priority:** was Medium
+**Discovered:** 2026-12-07, live test of proactive offers (the code predates it)
+**Status:** fixed, 2026-12-07.
+
+**Symptom:** "the zebrafish report submission is at 6 PM tomorrow", said at 01:23, was saved for 6 PM the same day.
+
+**Root cause:** the parser's model could answer only with minutes from now or a clock time. There was no field for a day.
+
+**Fixed:** the model names the day as spoken, and Python computes the date. A named day that has already passed is refused rather than moved. The confirmation names the day and puts the message after a colon.
+
+**Still open:** a repeating reminder ("every 10 minutes for an hour tomorrow") still starts now.

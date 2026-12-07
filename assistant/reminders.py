@@ -292,6 +292,40 @@ def _extract_recurring_params(text: str) -> Optional[tuple[int, int]]:
     return interval_mins, total_mins
 
 
+# ─── Which day (Python-side date arithmetic) ─────────────────────────────────
+
+_WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday",
+             "saturday", "sunday")
+_DAYS_AHEAD = {"today": 0, "tomorrow": 1, "day_after_tomorrow": 2}
+
+
+def _on_day(day: Optional[str], now: datetime, hour: int, minute: int) -> datetime:
+    """The clock time on the day the user named.
+
+    A named day is honoured even when that puts it in the past, so the caller
+    can say so rather than quietly pick another. Only an unnamed day, a weekday
+    or a date without a year moves forward. Raises ValueError for anything else.
+    """
+    at = datetime(now.year, now.month, now.day, hour, minute)
+    day = (day or "").strip().lower()
+
+    if not day:
+        return at + timedelta(days=1) if at <= now else at
+    if day in _DAYS_AHEAD:
+        return at + timedelta(days=_DAYS_AHEAD[day])
+    if day in _WEEKDAYS:
+        at += timedelta(days=(_WEEKDAYS.index(day) - now.weekday()) % 7)
+        return at + timedelta(days=7) if at <= now else at
+
+    parts = [int(p) for p in day.split("-")]
+    if len(parts) == 3:
+        return datetime(*parts, hour, minute)
+    if len(parts) == 2:
+        at = datetime(now.year, *parts, hour, minute)
+        return at.replace(year=now.year + 1) if at <= now else at
+    raise ValueError(f"unknown day: {day!r}")
+
+
 # ─── Natural Language Parser ──────────────────────────────────────────────────
 
 
@@ -364,12 +398,20 @@ async def parse_and_save(user_input: str) -> str:
     prompt = (
         f"Current time: {time_24} (24-hour) on {day_str} {today_str}\n"
         f"User said: \"{user_input}\"\n\n"
-        f"Return ONLY this JSON with exactly 3 fields:\n"
+        f"Return ONLY this JSON with exactly 4 fields:\n"
         f"{{\n"
         f"  \"message\": \"short action phrase\",\n"
         f"  \"type\": \"offset\" | \"absolute\",\n"
-        f"  \"value\": <see rules below>\n"
+        f"  \"value\": <see rules below>,\n"
+        f"  \"day\": <see rules below>\n"
         f"}}\n\n"
+        f"Rules for 'day': copy the day the user named, never calculate one.\n"
+        f"                    no day named → null\n"
+        f"                    'today', 'tonight' → \"today\"\n"
+        f"                    'tomorrow' → \"tomorrow\"\n"
+        f"                    'day after tomorrow' → \"day_after_tomorrow\"\n"
+        f"                    a weekday → its English name, \"thursday\"\n"
+        f"                    a date → \"MM-DD\", '3rd March' → \"03-03\"\n\n"
         f"Rules for 'value' based on type:\n"
         f"- type='offset'   → value = number of minutes from now (integer)\n"
         f"                    'in 10 minutes' → 10\n"
@@ -392,7 +434,7 @@ async def parse_and_save(user_input: str) -> str:
     )
 
     response = await ask_for_intent(
-        prompt, max_tokens=60,
+        prompt, max_tokens=80,
         system_prompt="You are a JSON extraction utility. Return only the requested JSON, nothing else.",
     )
 
@@ -425,10 +467,7 @@ async def parse_and_save(user_input: str) -> str:
         elif reminder_type == "absolute":
             try:
                 hour, minute = map(int, str(value).split(":"))
-                remind_at = datetime(now.year, now.month, now.day, hour, minute)
-                # If time already passed today, roll to tomorrow
-                if remind_at <= now:
-                    remind_at += timedelta(days=1)
+                remind_at = _on_day(data.get("day"), now, hour, minute)
             except (ValueError, AttributeError):
                 return "I couldn't parse that time. Try: 'remind me at 9 PM to call mum'."
 
@@ -446,12 +485,17 @@ async def parse_and_save(user_input: str) -> str:
         add_reminder(remind_at, message)
 
         time_label = remind_at.strftime("%I:%M %p").lstrip("0")
-        when_str = (
-            f"today at {time_label}"
-            if remind_at.date() == date.today()
-            else remind_at.strftime(f"%A at {time_label}")
-        )
-        return f"Got it! I'll remind you to {message} {when_str}."
+        days_ahead = (remind_at.date() - date.today()).days
+        if days_ahead == 0:
+            day_label = "today"
+        elif days_ahead == 1:
+            day_label = "tomorrow"
+        elif days_ahead < 7:
+            day_label = remind_at.strftime("%A")
+        else:
+            day_label = f"{remind_at.strftime('%A, %B')} {remind_at.day}"
+        # The message follows a colon: it is often a noun phrase.
+        return f"Got it! I'll remind you {day_label} at {time_label}: {message}."
 
     except (json.JSONDecodeError, ValueError, KeyError) as e:
         logger.warning(f"[REMINDERS] Parse failed: {e} | response: {response[:100]}")
