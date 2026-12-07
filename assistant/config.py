@@ -754,6 +754,34 @@ PROACTIVE_VOICE_WINDOW_SECS = _runtime_setting(
     description="Seconds after your last voice command during which an offer may be spoken aloud.",
 )
 
+# ─── Task boundaries (recorded only, never spoken) ────
+BOUNDARY_LOG_ENABLED = _runtime_setting(
+    "boundary_log_enabled", False, cast=bool,
+    description="Record when media ends and when you return after a break, to judge later "
+                "whether those are good moments for an offer. Says nothing. Needs activity "
+                "awareness.",
+    needs_restart=True,
+    local_only=True,
+)
+BOUNDARY_AWAY_SECS = _runtime_setting(
+    "boundary_away_secs", 1200, cast=lambda v: max(60, int(v)),
+    description="Seconds without keyboard or mouse that count as being away (at least 60).",
+    needs_restart=True,
+    local_only=True,
+)
+BOUNDARY_MEDIA_SETTLE_SECS = _runtime_setting(
+    "boundary_media_settle_secs", 20, cast=lambda v: max(1, int(v)),
+    description="Seconds of silence after something finishes before it counts as ended.",
+    needs_restart=True,
+    local_only=True,
+)
+BOUNDARY_MEDIA_MIN_DURATION_SECS = _runtime_setting(
+    "boundary_media_min_duration_secs", 60, cast=lambda v: max(0, int(v)),
+    description="Media shorter than this many seconds is ignored.",
+    needs_restart=True,
+    local_only=True,
+)
+
 # ─── Activity awareness ────
 ACTIVITY_ENABLED = _runtime_setting(
     "activity_enabled", False, cast=bool,
@@ -1092,6 +1120,13 @@ def reload_runtime_settings(only: "set[str] | None" = None) -> None:
     global ACTIVITY_CLOUD_MODEL, ACTIVITY_LOCAL_MODEL, ACTIVITY_MIN_CHARS, ACTIVITY_PAUSE_SECS
     global ACTIVITY_MIN_GAP_SECS, ACTIVITY_EXPIRY_SECS, ACTIVITY_EXCERPT_CHARS, ACTIVITY_MIN_CONFIDENCE
     ACTIVITY_ENABLED = new_values.get("activity_enabled", ACTIVITY_ENABLED)
+    global BOUNDARY_LOG_ENABLED, BOUNDARY_AWAY_SECS
+    global BOUNDARY_MEDIA_SETTLE_SECS, BOUNDARY_MEDIA_MIN_DURATION_SECS
+    BOUNDARY_LOG_ENABLED = new_values.get("boundary_log_enabled", BOUNDARY_LOG_ENABLED)
+    BOUNDARY_AWAY_SECS = new_values.get("boundary_away_secs", BOUNDARY_AWAY_SECS)
+    BOUNDARY_MEDIA_SETTLE_SECS = new_values.get("boundary_media_settle_secs", BOUNDARY_MEDIA_SETTLE_SECS)
+    BOUNDARY_MEDIA_MIN_DURATION_SECS = new_values.get(
+        "boundary_media_min_duration_secs", BOUNDARY_MEDIA_MIN_DURATION_SECS)
     NOTCH_POSITION = new_values.get("notch_position", NOTCH_POSITION)
     NOTCH_AUTOHIDE = new_values.get("notch_autohide", NOTCH_AUTOHIDE)
     ACTIVITY_DEFAULT_POLICY = new_values.get("activity_default_policy", ACTIVITY_DEFAULT_POLICY)
