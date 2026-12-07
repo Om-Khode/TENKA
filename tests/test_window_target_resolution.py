@@ -224,5 +224,102 @@ class TestQuotedWindowNamesSurviveWordSplitting(unittest.TestCase):
                      f"goal-splitting sites")
 
 
+class TestAnAppNamedFirstIsATarget(unittest.TestCase):
+    """Reopened 2026-12-07: "open notepad and type hello world" planned as one
+    step named its app up front, so no target was seen and the text went into
+    the editor that happened to be focused."""
+
+    LEADING = [
+        ("open notepad and type hello world", "notepad", "type hello world"),
+        ("launch the notepad app and type hi", "notepad", "type hi"),
+        ("open notepad, then type hi", "notepad", "type hi"),
+        ("Open Visual Studio Code and type hi", "visual studio code", "type hi"),
+    ]
+    NOT_AN_APP = [
+        "open the file menu and click save as",
+        "open a new tab and type hello",
+        "open report.docx and type a line",
+        "open the settings panel and click about",
+        "open it and type hello",
+        "open notepad",
+        "type open sesame and press enter",
+    ]
+
+    def test_the_app_and_the_rest_are_split(self):
+        for goal, target, rest in self.LEADING:
+            with self.subTest(goal=goal):
+                self.assertEqual(router._extract_leading_app(goal),
+                                 (target, rest))
+
+    def test_things_inside_an_app_are_not_apps(self):
+        for goal in self.NOT_AN_APP:
+            with self.subTest(goal=goal):
+                self.assertEqual(router._extract_leading_app(goal),
+                                 (None, goal))
+
+
+class _ReachedAWindow(Exception):
+    pass
+
+
+class TestAnUnreachableLeadingTargetTouchesNothing(unittest.TestCase):
+
+    def test_the_foreground_window_is_not_used(self):
+        import asyncio
+        from unittest.mock import patch
+
+        import assistant.io.screen as screen_mod
+        from assistant.automation import native
+
+        asked: list[str] = []
+
+        async def _unreachable(name):
+            asked.append(name)
+            return None
+
+        async def _touch(*a, **k):
+            # The first thing done to a window once one has been picked.
+            raise _ReachedAWindow(a)
+
+        with patch.object(router, "_resolve_target_window", _unreachable),                 patch.object(native, "list_elements", _touch),                 patch.object(screen_mod, "get_open_windows",
+                             return_value=["a - Visual Studio Code"]),                 patch.object(screen_mod, "get_active_window",
+                             return_value="a - Visual Studio Code"):
+            result = asyncio.run(asyncio.wait_for(router._execute_native_task(
+                "open notepad and type hello world", _touch), 10))
+
+        self.assertEqual(asked, ["notepad"])
+        self.assertEqual(result, "__FALLBACK__")
+
+
+class TestTheAppIsMatchedNotADocumentName(unittest.TestCase):
+
+    def _resolve(self, windows):
+        import asyncio
+        from unittest.mock import patch
+
+        import assistant.io.screen as screen_mod
+        from assistant.automation import native
+
+        opened: list[str] = []
+
+        async def _open(name):
+            opened.append(name)
+            return "Opened"
+
+        with patch.object(screen_mod, "get_open_windows", return_value=windows),                 patch.object(native, "open_app", _open):
+            got = asyncio.run(asyncio.wait_for(
+                router._resolve_target_window("notepad"), 10))
+        return got, opened
+
+    def test_the_app_window_wins_over_a_file_of_that_name(self):
+        got, opened = self._resolve(
+            ["notepad.py - Visual Studio Code", "Untitled - Notepad"])
+        self.assertEqual((got, opened), ("Untitled - Notepad", []))
+
+    def test_a_file_of_that_name_is_not_the_app(self):
+        got, opened = self._resolve(["notepad.py - Visual Studio Code"])
+        self.assertIsNone(got)
+        self.assertEqual(opened, ["notepad"])
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
