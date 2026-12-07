@@ -10,15 +10,16 @@ class World:
     def __init__(self, tmp_path):
         self.now = 1000.0
         self.idle = 0.0
+        self.key = 0.0
         self.closed = ["typing"]
         self.path = tmp_path / "b.jsonl"
         self.watch = boundary_watch.BoundaryWatch(
             path=self.path, idle_fn=lambda: self.idle, gate_fn=lambda: self.closed,
-            busy_fn=lambda: False, snapshot_fn=lambda: True, clock=lambda: self.now,
+            key_fn=lambda: self.key, snapshot_fn=lambda: True, clock=lambda: self.now,
             media=MediaEndDetector(), returned=ReturnDetector())
 
     def at(self, now, idle=0.0):
-        self.now, self.idle = now, idle
+        self.now, self.idle, self.key = now, idle, idle
         self.watch.tick()
 
     def focus(self, app):
@@ -115,7 +116,7 @@ class Bus:
 
 
 def _deps():
-    return dict(idle_fn=lambda: 0.0, gate_fn=lambda: [], busy_fn=lambda: False,
+    return dict(idle_fn=lambda: 0.0, gate_fn=lambda: [], key_fn=lambda: 0.0,
                 snapshot_fn=lambda: False)
 
 

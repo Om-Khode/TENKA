@@ -4270,7 +4270,7 @@ async def async_main():
                 _event_bus,
                 idle_fn=seconds_since_any_input,
                 gate_fn=lambda: closed_reasons(proactive.gather_signals()),
-                busy_fn=lambda: any(_quiet_signals()[:2]),
+                key_fn=_world.seconds_since_input,
                 snapshot_fn=lambda: _world.snapshot() is not None)
 
     # Telemetry
