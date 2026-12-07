@@ -37,6 +37,22 @@ def test_pause_mid_track_is_not_an_end():
     assert d.tick(now=1000) is None
 
 
+def test_state_found_on_attaching_to_a_session_is_never_an_end():
+    # One browser tab closed mid-track; another, long finished, becomes current.
+    d = MediaEndDetector()
+    feed(d, (0, ev("playing", 100, 900)),
+         (5, {**ev("paused", 600, 600), "initial": True}))
+    assert d.tick(now=100) is None
+    feed(d, (6, ev("paused", 600, 600)))           # nor its repeats
+    assert d.tick(now=100) is None
+
+
+def test_attaching_to_a_stopped_session_keeps_a_real_end_waiting():
+    d = ended()
+    feed(d, (595, {**ev("paused", 3, 600, app="other"), "initial": True}))
+    assert d.tick(now=700) is not None
+
+
 def test_session_that_stops_reporting_is_not_an_end():
     d = MediaEndDetector()
     feed(d, (0, ev("playing", 590, 600)))

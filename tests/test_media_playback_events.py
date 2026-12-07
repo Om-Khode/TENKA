@@ -99,12 +99,36 @@ def test_identical_repeats_are_queued_once():
     assert len(of(got, "media_playback")) == 1
 
 
-def test_reattaching_leaves_one_handler_per_kind():
+def test_reattaching_does_not_stack_playback_handlers():
     s = Session()
     src, _ = source(s)
     src._attach_current_session()
     src._attach_current_session()
-    assert {k: len(v) for k, v in s.handlers.items()} == {"media": 1, "info": 1, "time": 1}
+    assert {k: len(s.handlers[k]) for k in ("info", "time")} == {"info": 1, "time": 1}
+
+
+def test_a_session_that_stops_being_current_still_reports_track_changes():
+    old, new = Session(), Session()
+    src, got = source(old)
+    src._manager = SimpleNamespace(get_current_session=lambda: new)
+    src._attach_current_session()
+    old.fire("media")
+    src.handle_queued_event()
+    assert len(of(got, "media_changed")) == 1
+
+
+def test_only_the_report_made_on_attaching_is_marked_initial():
+    s = Session()
+    src, got = source(s)
+    s.position = 20.0
+    s.fire("time")
+    src._attach_current_session()          # same state: still reported
+    src.handle_queued_event()
+    assert [e["initial"] for e in of(got, "media_playback")] == [True, False, True]
+
+
+def test_playback_is_not_offered_as_a_monitor_type():
+    assert media.MediaEventSource.event_types == frozenset({"media_changed"})
 
 
 def test_payload_holds_no_content():
@@ -112,7 +136,7 @@ def test_payload_holds_no_content():
     src, got = source(s)
     src.handle_queued_event()
     assert set(got[0]) == {"event_type", "source_app", "status", "position_secs",
-                           "duration_secs", "timestamp"}
+                           "duration_secs", "initial", "timestamp"}
 
 
 def test_broken_timeline_emits_nothing_and_leaves_track_changes_working():

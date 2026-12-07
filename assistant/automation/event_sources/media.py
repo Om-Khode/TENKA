@@ -25,7 +25,7 @@ def _map_playback_status(status_value: int) -> str:
 
 class MediaEventSource:
     name: str = "smtc"
-    event_types: frozenset[str] = frozenset({"media_changed", "media_playback"})
+    event_types: frozenset[str] = frozenset({"media_changed"})
 
     def __init__(self, dispatch_fn: Callable[[dict], None], thread_id: int) -> None:
         self._dispatch = dispatch_fn
@@ -37,7 +37,7 @@ class MediaEventSource:
         # above would let them overwrite a track change a monitor waits for.
         self._playback: deque[dict] = deque(maxlen=64)
         self._last_playback: dict[str, tuple] = {}
-        # (session, [(remover name, token)]) so re-attaching never stacks handlers.
+        # (session, [(remover name, token)]) for the playback handlers only.
         self._subscribed: tuple | None = None
 
     def start(self, dispatch_fn: Callable[[dict], None] | None = None, **kwargs) -> None:
@@ -71,9 +71,11 @@ class MediaEventSource:
             self._current_session = None
             return
         self._current_session = session
+        # Never removed: a session that stops being current can still change
+        # track, and monitors have always heard it.
+        session.add_media_properties_changed(self._on_media_changed)
         tokens = []
         for event_name, handler in (
-            ("media_properties_changed", self._on_media_changed),
             ("playback_info_changed", self._on_playback_changed),
             ("timeline_properties_changed", self._on_playback_changed),
         ):
@@ -83,7 +85,7 @@ class MediaEventSource:
             except Exception as e:
                 logger.debug("[event-monitor] SMTC subscribe %s failed: %s", event_name, e)
         self._subscribed = (session, tokens)
-        self._on_playback_changed(session, None)
+        self._on_playback_changed(session, None, initial=True)
         # DEBUG (was INFO) — SMTC fires this on every active-session swap,
         # which can be many times a minute when the user alt-tabs between
         # media apps. Keep diagnostic-reachable via logging level, off the
@@ -105,7 +107,7 @@ class MediaEventSource:
     def _wake_pump(self) -> None:
         ctypes.windll.user32.PostThreadMessageW(self._thread_id, WM_APP_MEDIA, 0, 0)
 
-    def _on_playback_changed(self, session, args) -> None:
+    def _on_playback_changed(self, session, args, *, initial: bool = False) -> None:
         """Queue what is playing and how far along. Never any title or artist."""
         try:
             info = session.get_playback_info()
@@ -115,7 +117,7 @@ class MediaEventSource:
                      round(timeline.position.total_seconds(), 1),
                      round(timeline.end_time.total_seconds(), 1))
             # One change arrives as dozens of callbacks.
-            if self._last_playback.get(app) == state:
+            if not initial and self._last_playback.get(app) == state:
                 return
             self._last_playback[app] = state
             self._playback.append({
@@ -124,6 +126,8 @@ class MediaEventSource:
                 "status": state[0],
                 "position_secs": state[1],
                 "duration_secs": state[2],
+                # Found on attaching, not something that just happened.
+                "initial": initial,
                 "timestamp": datetime.now().isoformat(),
             })
             self._wake_pump()

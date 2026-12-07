@@ -34,12 +34,12 @@ def _safe(fn: Callable, fallback):
 
 class BoundaryWatch:
     def __init__(self, *, path: Path, idle_fn: Callable, gate_fn: Callable,
-                 busy_fn: Callable, snapshot_fn: Callable,
+                 key_fn: Callable, snapshot_fn: Callable,
                  media: MediaEndDetector, returned: ReturnDetector,
                  clock: Callable[[], float] = time.time) -> None:
         self._path = path
         self._idle, self._gate = idle_fn, gate_fn
-        self._busy, self._snapshot = busy_fn, snapshot_fn
+        self._key, self._snapshot = key_fn, snapshot_fn
         self._media, self._returned = media, returned
         self._clock = clock
         self._front_app: str | None = None
@@ -62,7 +62,7 @@ class BoundaryWatch:
         found = [
             self._returned.tick(
                 now=now, idle_secs=_safe(self._idle, None),
-                busy=_safe(self._busy, True), front_app=self._front_app,
+                key_secs=_safe(self._key, None), front_app=self._front_app,
                 has_snapshot=_safe(self._snapshot, False)),
             self._media.tick(now=now),
         ]
