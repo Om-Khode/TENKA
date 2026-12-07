@@ -64,3 +64,56 @@ class MediaEndDetector:
                 return None
             self._pending = None
             return pending
+
+
+# ─── Returned ─────────────────────────────────────────────────────────────────
+
+# Input this recent means the user is at the desk, so what is on screen is
+# theirs. The activity snapshot expires long before an absence is declared.
+_ACTIVE_IDLE_SECS = 60.0
+
+
+class ReturnDetector:
+    """Input resumed after a long absence (or a sleep).
+
+    TENKA's own synthetic input resets the system idle timer, so nothing is
+    concluded while she is busy, and afterwards only input newer than that.
+    """
+
+    def __init__(self, *, away_secs: float = 1200.0) -> None:
+        self._away = away_secs
+        self._last_tick: float | None = None
+        self._away_since: float | None = None
+        self._was_busy = False
+        self._busy_ended_at: float | None = None
+        self._front_app: str | None = None
+        self._had_snapshot = False
+
+    def tick(self, *, now: float, idle_secs: float | None, busy: bool,
+             front_app: str | None, has_snapshot: bool) -> Boundary | None:
+        previous, self._last_tick = self._last_tick, now
+        if (self._away_since is None and previous is not None
+                and now - previous >= self._away):
+            self._away_since = previous
+        if busy:
+            self._was_busy = True
+            return None
+        if self._was_busy:
+            self._was_busy, self._busy_ended_at = False, now
+        if idle_secs is None:
+            return None
+        if self._away_since is None:
+            if idle_secs >= self._away:
+                self._away_since = now - idle_secs
+            elif idle_secs < _ACTIVE_IDLE_SECS:
+                self._front_app, self._had_snapshot = front_app, has_snapshot
+            return None
+        if idle_secs >= self._away:
+            return None
+        if self._busy_ended_at is not None and idle_secs >= now - self._busy_ended_at:
+            return None
+        away = now - self._away_since
+        self._away_since = self._busy_ended_at = None
+        return Boundary("returned", now, {
+            "away_secs": round(away), "front_app": self._front_app,
+            "had_snapshot": self._had_snapshot})
