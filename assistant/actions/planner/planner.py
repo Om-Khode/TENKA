@@ -1439,6 +1439,22 @@ def _split_references(text: str, plan: Plan, tool: str) -> tuple[str, str]:
     return instruction, context
 
 
+def _drops_reference(text: str, tool: str) -> bool:
+    """Would `_split_references` leave this step without what it refers to?
+
+    A tool that takes no prior output keeps only a bare "the output of step
+    two". Run on that, a typing step types those words and reports success
+    (KI-45), so the caller fails the step instead. The fence is unchanged:
+    this decides whether the step runs, never what it receives.
+    """
+    entry = TOOL_MANIFEST.get(tool, {})
+    inlines = (entry.get("inline_refs")
+               and entry.get("sink") in _EGRESS_SINKS | {SINK_LOCAL})
+    if inlines or entry.get("context_key") is not None:
+        return False
+    return bool(_STEP_REF_RE.search(text))
+
+
 def _evaluate_condition(condition: str, plan: Plan) -> bool:
     """
     Evaluate a step condition like "if $step_1 contains 'Mom'".

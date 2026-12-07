@@ -2056,3 +2056,19 @@ users on the most dangerous path in the system. The project rule -- TTS under
 **Root cause:** the regex fast path kept "the web for" in the query and has no knowledge of the last topic.
 
 **Fixed:** "the web for", "the internet for" and "online for" are no longer part of the query, and a query containing a pronoun goes to the classifier, which receives the topic.
+
+---
+
+## KI-45: ~~A plan that types an earlier step's text types the placeholder and reports success~~ FIXED
+
+**Priority:** was Medium
+**Discovered:** 2026-12-04, during an unrelated live test
+**Status:** the false success is fixed, 2026-12-07.
+
+**Symptom:** "open notepad and write about india in 1500 words" typed the words "the text generated in the output of step two into the currently open Notepad window." and every step reported success.
+
+**Root cause:** some tools are deliberately not given an earlier step's output (the planner's data fence). The reference was dropped and the step ran on the words left behind.
+
+**Fixed:** such a step now fails and says so, without running. The fence is unchanged.
+
+**Still open:** "generate something, then put it into an app" cannot be done through a plan. It needs a path that delivers earlier output to a typing action as literal text, never as part of a goal a model reads.
