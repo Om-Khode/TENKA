@@ -306,7 +306,27 @@ def is_connected(service: str) -> bool:
     return False
 
 
-def execute(service: str, action: str, params: dict | None = None) -> dict:
+# service -> (sender id, display name, when it was announced)
+_last_announced: dict[str, tuple[str, str, float]] = {}
+_ANNOUNCED_FOR_SECS = 30 * 60
+
+
+def note_announced(service: str, sender: str, name: str) -> None:
+    """Remember whose message the user was just told about."""
+    if service and sender:
+        _last_announced[service] = (sender, name or sender, time.time())
+
+
+def last_announced(service: str) -> tuple[str, str] | None:
+    """(sender id, name) of the latest announcement, if it is still recent."""
+    entry = _last_announced.get(service)
+    if entry is None or time.time() - entry[2] > _ANNOUNCED_FOR_SECS:
+        return None
+    return entry[0], entry[1]
+
+
+def execute(service: str, action: str, params: dict | None = None, *,
+            confirmed: bool = False) -> dict:
     """
     Execute a command on a connected service.
     Returns a dict with at least {"ok": bool, "result": ...}
@@ -321,8 +341,20 @@ def execute(service: str, action: str, params: dict | None = None) -> dict:
         if not is_connected(service):
             return {"ok": False, "error": f"Service '{service}' is not connected"}
 
+    # The confirmation gate lives here, so every adapter has it. `_confirmed`
+    # in the params is never believed: only the argument sends.
+    params = {k: v for k, v in (params or {}).items() if k != "_confirmed"}
     try:
-        result = _adapters[service].execute(action, params or {})
+        adapter = _adapters[service]
+        if action == "send_message" and not confirmed:
+            preview = getattr(adapter, "preview_send", None)
+            if preview is None:
+                return {"ok": False,
+                        "error": f"I can't send through {service} yet."}
+            return {"ok": True, "result": preview(params)}
+        if action == "send_message":
+            params["_confirmed"] = "true"
+        result = adapter.execute(action, params)
         return {"ok": True, "result": result}
     except Exception as e:
         logger.error(f"[BRIDGE] Execute failed for '{service}.{action}': {e}")
@@ -332,6 +364,14 @@ def execute(service: str, action: str, params: dict | None = None) -> dict:
 # ═══════════════════════════════════════════════════════════════════════════════
 #  HTTP SERVER — Tier 2 scripts call this via requests.get()
 # ═══════════════════════════════════════════════════════════════════════════════
+
+def _from_script(service: str, action: str, params) -> dict:
+    """What a generated script may ask for. Sending is not part of it."""
+    if action == "send_message":
+        return {"ok": False,
+                "error": "Scripts cannot send messages. Ask TENKA to send it."}
+    return execute(service, action, params if isinstance(params, dict) else {})
+
 
 class _BridgeHandler(BaseHTTPRequestHandler):
     """Handle HTTP requests from Tier 2 scripts."""
@@ -353,7 +393,7 @@ class _BridgeHandler(BaseHTTPRequestHandler):
                 self._respond(400, {"ok": False, "error": "Missing 'service' or 'action' parameter"})
                 return
 
-            result = execute(service, action, params)
+            result = _from_script(service, action, params)
             self._respond(200, result)
 
         elif parsed.path == "/status":
@@ -388,7 +428,7 @@ class _BridgeHandler(BaseHTTPRequestHandler):
                 self._respond(400, {"ok": False, "error": "Missing 'service' or 'action'"})
                 return
 
-            result = execute(service, action, params)
+            result = _from_script(service, action, params)
             self._respond(200, result)
         else:
             self._respond(404, {"ok": False, "error": "Unknown endpoint"})

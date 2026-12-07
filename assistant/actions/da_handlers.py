@@ -433,10 +433,8 @@ async def handle_code_executor(params: dict, llm_response: str, bridge=None,
                 confirm_data = _json.loads(payload_str)
                 try_arm(_act.pending_messaging_send, confirm_data)
 
-                resolved_name = confirm_data.get("resolved_name", confirm_data.get("phone", "someone"))
-                text_preview = confirm_data.get("text", "")
-                if len(text_preview) > 50:
-                    text_preview = text_preview[:47] + "..."
+                from .pending_handlers import _send_target
+                resolved_name, text_preview = _send_target(confirm_data)
 
                 return (
                     personality_say("msg_confirm") + f" (Send '{text_preview}' to {resolved_name}?)"

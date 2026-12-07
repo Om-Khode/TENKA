@@ -517,6 +517,11 @@ class Adapter:
                                reverse=True)
         return sorted_chats[:limit]
 
+    def preview_send(self, params: dict) -> dict | str:
+        """Resolve the recipient for the user to confirm. Never sends."""
+        return self._send_message(
+            {k: v for k, v in params.items() if k != "_confirmed"})
+
     def _send_message(self, params: dict) -> dict | str:
         """
         Send a text message — or return a confirmation dict.

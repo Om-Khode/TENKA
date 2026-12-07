@@ -837,6 +837,8 @@ async def _drain_and_announce_notifications(bridge: UnityBridge):
             announcement = f"You got {msg_count} {service_name} messages from {sender_name}."
 
         logger.info(f"[NOTIFY] {announcement}")
+        # So "send him ..." means this person (key is (service, sender)).
+        messaging_bridge.note_announced(key[0], key[1], sender_name)
 
         # Set pending state so user can say "read it"
         #

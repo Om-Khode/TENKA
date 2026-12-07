@@ -2133,3 +2133,17 @@ users on the most dangerous path in the system. The project rule -- TTS under
 | `test_reply_cannot_contradict_the_machine.py` | `note_context` is `None` |
 
 `tests/BASELINE.md` still lists at least two of these files as green. The first three look like tests left behind by a refactor; the fourth has not been examined.
+
+---
+
+## KI-58: ~~A message could be addressed to the wrong person and was reported as sent~~ FIXED
+
+**Priority:** was High
+**Discovered:** 2026-12-08, live test
+**Status:** fixed, 2026-12-08.
+
+**Symptom:** "send hello to him", after a message was announced, prepared the send for an unrelated contact and said it had been sent. Nothing was sent.
+
+**Root cause:** the send was handled by a generated script instead of the confirmation path, because the router named the recipient field differently than expected. The script chose a recipient of its own when the lookup failed.
+
+**Fixed:** every send is handled by TENKA's own path, never a script. The confirmation gate lives in the messaging bridge, so every adapter has it. A word such as "him" means the person whose message was last announced, or TENKA asks who. The question shows the end of the number, and a refusal such as "don't send" is no longer read as yes.

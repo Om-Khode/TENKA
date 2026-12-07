@@ -286,57 +286,11 @@ async def _execute_code_task(goal: str, llm_func, tts_func=None,
             env_vars["MESSAGING_BRIDGE_PORT"] = str(messaging_bridge.get_port())
             env_vars["MESSAGING_SERVICE"] = _msg_svc
 
-            # ── Messaging send interception ───────────────────────────────
-            # If the router detected a send (params has 'text'), call the
-            # bridge directly instead of generating a Tier 2 script.
-            # This avoids the problem of LLM scripts not handling the
-            # confirmation dict correctly.
-            # Non-send actions (read_messages, list_chats, get_contacts)
-            # still go through Tier 2 as normal.
-            _send_text = params.get("text", "").strip()
-            _send_target = params.get("contact_name", "") or params.get("phone", "")
-            if _send_text and _send_target:
-                logger.info(f"[CODE] Messaging send intercepted — calling bridge directly")
-                send_params = {"text": _send_text}
-                if params.get("contact_name"):
-                    send_params["contact_name"] = params["contact_name"]
-                elif params.get("phone"):
-                    send_params["phone"] = params["phone"]
-
-                try:
-                    send_result = messaging_bridge.execute(_msg_svc, "send_message", send_params)
-                    if send_result.get("ok"):
-                        # Adapter returned a result — could be confirmation dict or success string
-                        inner = send_result["result"]
-                        if isinstance(inner, dict) and inner.get("needs_confirmation"):
-                            # Return sentinel for actions.py to set pending state
-                            import json as _json
-                            return f"__CONFIRM_SEND__|{_json.dumps(inner)}"
-                        else:
-                            # Direct success (shouldn't happen without _confirmed, but handle it)
-                            return str(inner)
-                    else:
-                        # Error from adapter (multiple matches, not found, group blocked, etc.)
-                        error_msg = send_result.get("error", "Unknown error")
-                        import json as _json
-                        is_disambig = "multiple contacts" in error_msg.lower()
-                        err_payload = _json.dumps({
-                            "service": _msg_svc,
-                            "text": _send_text,
-                            "error": error_msg,
-                            "is_disambiguation": is_disambig,
-                        })
-                        return f"__SEND_ERROR__|{err_payload}"
-                except Exception as e:
-                    logger.error(f"[CODE] Messaging send failed: {e}")
-                    import json as _json
-                    err_payload = _json.dumps({
-                        "service": _msg_svc,
-                        "text": _send_text,
-                        "error": str(e),
-                        "is_disambiguation": False,
-                    })
-                    return f"__SEND_ERROR__|{err_payload}"
+            # A send never reaches a generated or saved script.
+            from . import messaging_send
+            signal = messaging_send.handle(_msg_svc, slug, params)
+            if signal is not None:
+                return signal
 
         scope_hint = ""
         if _svc:
