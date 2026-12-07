@@ -56,7 +56,7 @@ async def detect_intent(
     Classify the transcribed text into an intent using the LLM.
 
     Args:
-        transcribed_text: The user's speech as text (may be topic-resolved).
+        transcribed_text: The user's speech as text .
         scope: Active intent scope name from intent-scoping (e.g. "browser_mode").
         active_intents: Set of intents available in the current scope.
         topic_hint: Active topic string from topic-tracking (e.g. "Active topic: WW2").
@@ -78,7 +78,10 @@ async def detect_intent(
     try:
         user_prompt = f"User said: {transcribed_text.strip()}"
         if topic_hint:
-            user_prompt += f"\n[{topic_hint}]"
+            user_prompt += (
+                f"\n[{topic_hint}. Background only: use it to fill a parameter "
+                f"when the user's words clearly refer back to it. It never "
+                f"changes what they asked for.]")
 
         system_prompt = llm.build_intent_prompt(
             scope=scope, active_intents=active_intents,

@@ -2226,17 +2226,17 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                 intent_result = _regex_result
             else:
                 # Step 2: Intent Detection — classify the text
-                # resolve pronouns and get topic hint
-                _tracker_inst = _get_topic_tracker()
-                _resolved_input = _tracker_inst.resolve_query(intent_input)
-                _topic_hint = _tracker_inst.get_topic_hint()
+                # The topic goes beside the user's words, never into them: a
+                # splice turned "exactly this" into "exactly all reminders"
+                # and ran a cancel-all (KI-16).
+                _topic_hint = _get_topic_tracker().get_topic_hint()
 
                 # detect active scope from system state
                 from .intent_scopes import detect_scope
                 _scope_name, _active_intents = detect_scope(_turn_counter)
 
                 intent_result = await detect_intent(
-                    _resolved_input,
+                    intent_input,
                     scope=_scope_name,
                     active_intents=_active_intents,
                     topic_hint=_topic_hint,
