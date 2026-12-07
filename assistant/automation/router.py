@@ -1552,6 +1552,36 @@ def _extract_target_app(goal: str) -> tuple[Optional[str], str]:
     return candidate, goal[:m.start()].rstrip()
 
 
+# "open X and ...": the app is named first and the suffix pattern cannot see it
+# (KI-39, reopened).
+_LEADING_APP_RE = re.compile(
+    r"^\s*(?:open|launch)\s+(?:up\s+)?(?:the\s+)?"
+    r"(.+?)(?:\s+(?:app|application|window))?"
+    r"(?:\s*,\s*(?:and\s+)?(?:then\s+)?|\s+and\s+(?:then\s+)?|\s+then\s+)"
+    r"(\S.*)$",
+    re.IGNORECASE | re.DOTALL,
+)
+# A phrase holding one of these names something inside an app, or no app at all.
+_NOT_AN_APP_WORDS = frozenset({
+    "a", "an", "new", "my", "it", "that", "this", "them", "file", "folder",
+    "document", "menu", "tab", "dialog", "panel", "page", "link", "button",
+})
+
+
+def _extract_leading_app(goal: str) -> tuple[Optional[str], str]:
+    """Parse `open <app> and <rest>`. Returns (app, rest) or (None, goal)."""
+    m = _LEADING_APP_RE.match(goal)
+    if not m:
+        return None, goal
+    candidate = m.group(1).strip(_WORD_PUNCT).lower()
+    words = candidate.split()
+    if (len(candidate) <= 2 or len(words) > 3 or "." in candidate
+            or candidate in _GENERIC_CATEGORY_WORDS
+            or any(w in _NOT_AN_APP_WORDS for w in words)):
+        return None, goal
+    return candidate, m.group(2).strip()
+
+
 async def _resolve_target_window(target_app: str) -> Optional[str]:
     """Find or open `target_app`; return its window title or None.
 
@@ -1563,9 +1593,19 @@ async def _resolve_target_window(target_app: str) -> Optional[str]:
     from . import native as app_automation
 
     needle = target_app.lower()
+
+    def _matches(title: str) -> bool:
+        # The app's own part of the title, as `_detect_running_app` reads it:
+        # an editor holding a file of the same name is not the app. A needle
+        # that is itself a full title is compared with the full title.
+        hay = title.lower()
+        if " - " not in needle:
+            hay = hay.rsplit(" - ", 1)[-1]
+        return needle in hay
+
     try:
         for w in screen.get_open_windows():
-            if needle in w.lower():
+            if _matches(w):
                 logger.info(f"[DA] Target app '{target_app}' already running: '{w}'")
                 return w
     except Exception:
@@ -1582,7 +1622,7 @@ async def _resolve_target_window(target_app: str) -> Optional[str]:
     await asyncio.sleep(1.0)
     try:
         for w in screen.get_open_windows():
-            if needle in w.lower():
+            if _matches(w):
                 logger.info(f"[DA] Target app '{target_app}' opened: '{w}'")
                 return w
     except Exception:
@@ -1642,9 +1682,11 @@ async def _execute_native_task(goal: str, llm_func) -> str:
     # Notepad closed used to fall back to whatever was foreground (the user's
     # IDE), focus it, fire Ctrl+N (new tab in IDE), and type into the IDE.
     target_app, goal_for_planner = _extract_target_app(goal)
+    if not target_app:
+        target_app, goal_for_planner = _extract_leading_app(goal)
     running_window: Optional[str] = None
     if target_app:
-        logger.info(f"[DA] Target app from suffix: '{target_app}', stripped goal: '{goal_for_planner}'")
+        logger.info(f"[DA] Target app from goal: '{target_app}', stripped goal: '{goal_for_planner}'")
         running_window = await _resolve_target_window(target_app)
         if not running_window:
             logger.warning(

@@ -1539,9 +1539,9 @@ Same family: [KI-16](#ki-16) — weak matching claiming ordinary speech.
 
 ---
 
-## KI-39: Recovery typed into the wrong window and reported success (REOPENED)
+## KI-39: ~~Recovery typed into the wrong window and reported success~~ FIXED
 
-**Reopened 2026-12-07.** `"open notepad and type hello world"`, planned as a single step, typed into a Visual Studio Code document and the reply said it had typed into Notepad. The guard below recognises a target only when the goal ends in "in/into/on <app>". A goal that names the app first has no detected target, so the resolver falls back to the active window.
+**Reopened and fixed again 2026-12-07.** `"open notepad and type hello world"`, planned as a single step, typed into a Visual Studio Code document and the reply said it had typed into Notepad. A target was recognised only when the goal ended in "in/into/on <app>". "open <app> and ..." now names a target too, an unreachable target no longer falls back to the active window, and a window is matched on the app's part of its title rather than a document name. A goal that names no app still uses the active window, on purpose.
 
 **Priority:** Medium-High (correctness — keystrokes land in an unintended
 application, and the turn reports success)
@@ -1556,7 +1556,7 @@ live test showed the first round was incomplete: `into` added to the target
 prepositions, and `native.type_text` now honours the `window` it is given.
 `tests/test_window_target_resolution.py`,
 `tests/test_typing_honours_its_target.py`.
-**Status:** the two faults below are fixed; reopened for the case above.
+**Status:** FIXED
 
 **Correction, and it is the point of this entry.** The first round struck fault
 3 below as "wrong — the check exists and fired". The check that fired was the
