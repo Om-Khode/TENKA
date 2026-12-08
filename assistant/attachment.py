@@ -63,7 +63,7 @@ def clear() -> None:
         _item = None
 
 
-def _begin() -> "_Item":
+def begin() -> "_Item":
     """Replace whatever was held with a new, not yet readable, item."""
     global _item
     with _lock:
@@ -88,8 +88,12 @@ def _fail(item: "_Item", name: str, reason: str) -> "Status | None":
 # ─── Loading ─────────────────────────────────────────────────────────────────
 # Each returns None if something else was chosen while it was working.
 
-def load_file(path: str) -> "Status | None":
-    item = _begin()
+def load_file(path: str, item: "_Item | None" = None) -> "Status | None":
+    """`item` is from `begin()`, for a caller that reads on another thread: a
+    removal in between then wins."""
+    item = item or begin()
+    if not _current(item):
+        return None
     file = Path(path)
     name = file.name
     if file.is_dir():
@@ -152,9 +156,12 @@ def load_file(path: str) -> "Status | None":
     return Status("ready", name, " · ".join(notes))
 
 
-def grab(left: int, top: int, width: int, height: int) -> "Status | None":
+def grab(left: int, top: int, width: int, height: int,
+         item: "_Item | None" = None) -> "Status | None":
     """A rectangle of the screen, in physical pixels, straight into memory."""
-    item = _begin()
+    item = item or begin()
+    if not _current(item):
+        return None
     name = "Screen area"
     if not (0 < width <= _MAX_GRAB and 0 < height <= _MAX_GRAB):
         return _fail(item, name, "That area could not be captured.")

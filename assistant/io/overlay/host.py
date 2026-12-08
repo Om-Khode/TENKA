@@ -378,6 +378,7 @@ class NotchHost(QObject):
         window.destroyed.connect(self._covered_poll.stop)
 
         bridge.changed.connect(self.sync)
+        bridge.selectorOpened.connect(exclude_from_capture)
         bridge.heldChanged.connect(self._on_held)
         bridge.focusWanted.connect(self._focus)
         bridge.dragFinished.connect(self._on_drag)

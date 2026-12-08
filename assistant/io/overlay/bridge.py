@@ -213,6 +213,23 @@ def _set_clipboard(text: str) -> None:
     from PySide6.QtGui import QGuiApplication
     QGuiApplication.clipboard().setText(text)
 
+ATTACH_ACK_MS = 5000       # TENKA says it is reading within this
+ATTACH_READ_MS = 25000     # and finishes reading within this
+CROP_SETTLE_MS = 150
+
+
+def physical_rect(origin, ratio, drag, size) -> "tuple[int, int, int, int]":
+    """A drag on one screen, in its own units, as screen pixels. Qt keeps a
+    screen's origin in physical pixels and its size scaled."""
+    x, y, w, h = drag
+    left, right = sorted((x, x + w))
+    top, bottom = sorted((y, y + h))
+    left, top = max(0, left), max(0, top)
+    right, bottom = min(size[0], right), min(size[1], bottom)
+    return (origin[0] + round(left * ratio), origin[1] + round(top * ratio),
+            max(0, round((right - left) * ratio)), max(0, round((bottom - top) * ratio)))
+
+
 
 # ─── Chat history ────────────────────────────────────────────────────────────
 
@@ -302,6 +319,7 @@ class NotchBridge(QObject):
     # `held` alone: it changes from inside QML updates (a lock closing a
     # dialog), where a `changed` would re-evaluate every binding mid-update.
     heldChanged = Signal()
+    selectorOpened = Signal(QObject)    # host keeps it out of captures
     # The settings tab's own: its layout (rebuilds the rows) and its values
     # (re-reads them). Not `changed`, which fires on every status line.
     layoutChanged = Signal()
@@ -339,6 +357,12 @@ class NotchBridge(QObject):
         self._reduced_motion = False
         self._focused = False
         self._held: set[str] = set()    # dialogs/popups of ours now open
+        self._attach: dict = {}         # the chip, as the engine reported it
+        self._attached = ""             # name of the last one that was ready
+        self._cropping = False
+        self._attach_timer = QTimer(self)
+        self._attach_timer.setSingleShot(True)
+        self._attach_timer.timeout.connect(self._attach_silent)
         self._reopen: "dict | None" = None  # private card collapsed while shown
         self._pending_sets: dict[str, object] = {}
         # A changed control's value, shown until TENKA answers for its key.
@@ -727,6 +751,7 @@ class NotchBridge(QObject):
         self._locked = bool(e.get("locked"))
         if self._locked:
             self._mode = "pill"
+            self._cropping = False
             self._collapse_timer.stop()
             # Changes not yet sent never will be: their controls go back.
             for key in self._pending_sets:
@@ -736,6 +761,102 @@ class NotchBridge(QObject):
             self._pending_sets.clear()
             self._set_timer.stop()
             self._release_focus()
+
+    def _on_attachment(self, e: dict) -> None:
+        state = str(e.get("state", ""))
+        self._attach_timer.stop()
+        if state == "none":
+            self._attach, self._attached = {}, ""
+            return
+        name = str(e.get("name", "")) or self._attach.get("name", "")
+        self._attach = {"state": state, "name": name, "note": str(e.get("note", ""))}
+        if state == "preparing":
+            self._attach_timer.start(ATTACH_READ_MS)
+        elif state == "ready":
+            if self._attached:
+                self.messages.append({"who": "notice", "title": "Attachment replaced",
+                                      "body": name})
+            self._attached = name
+
+    def _attach_silent(self) -> None:
+        """No word from TENKA: never leave it looking accepted."""
+        self._attach = {"state": "failed", "name": self._attach.get("name", ""),
+                        "note": "TENKA did not take it. Try again."}
+        self.changed.emit()
+
+    def _asked(self, name: str) -> None:
+        self._attach = {"state": "preparing", "name": name, "note": ""}
+        self._attach_timer.start(ATTACH_ACK_MS)
+        self.changed.emit()
+
+    @Property("QVariant", notify=changed)
+    def attachment(self) -> dict:
+        return self._attach
+
+    @Property(bool, notify=changed)
+    def cropping(self) -> bool:
+        return self._cropping
+
+    @Slot(str)
+    def attachFile(self, address: str) -> None:  # noqa: N802 (QML name)
+        if self._locked:
+            return
+        url = QUrl(address)
+        if not url.isLocalFile():
+            self._attach = {"state": "failed", "name": "",
+                            "note": "I can only attach files on this computer."}
+            self.changed.emit()
+            return
+        path = url.toLocalFile()
+        if self._emit({"type": "attach", "path": path}):
+            self._asked(path.rstrip("/").rsplit("/", 1)[-1])
+
+    @Slot()
+    def removeAttachment(self) -> None:  # noqa: N802 (QML name)
+        self._attach_timer.stop()
+        if self._emit({"type": "detach"}):
+            self._attach, self._attached = {}, ""
+            self.changed.emit()
+
+    @Slot()
+    def startCrop(self) -> None:  # noqa: N802 (QML name)
+        if self._locked or self._cropping:
+            return
+        self.collapse()
+        self._cropping = True
+        self.changed.emit()
+
+    @Slot()
+    def cancelCrop(self) -> None:  # noqa: N802 (QML name)
+        if self._cropping:
+            self._cropping = False
+            self.open()
+            self.changed.emit()
+
+    @Slot(int, int, float, int, int, int, int, int, int)
+    def cropped(self, ox, oy, ratio, screen_w, screen_h, x, y, w, h) -> None:
+        if not self._cropping:
+            return
+        left, top, width, height = physical_rect(
+            (ox, oy), ratio, (x, y, w, h), (screen_w, screen_h))
+        if width < 5 or height < 5:
+            self.cancelCrop()
+            return
+        self._cropping = False
+        self.changed.emit()
+
+        def _send() -> None:
+            if self._emit({"type": "grab", "left": left, "top": top,
+                           "width": width, "height": height}):
+                self._asked("Screen area")
+            self.open()
+
+        # After the dimming windows have really gone from the screen.
+        QTimer.singleShot(CROP_SETTLE_MS, self, _send)
+
+    @Slot(QObject)
+    def selectorShown(self, window) -> None:  # noqa: N802 (QML name)
+        self.selectorOpened.emit(window)
 
     def _on_mic_state(self, e: dict) -> None:
         self._mic_on = bool(e.get("on"))

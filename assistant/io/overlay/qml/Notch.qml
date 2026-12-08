@@ -3,6 +3,7 @@
 // from `notch` (bridge.py); everything it does goes back through it.
 import QtQuick
 import QtQuick.Window
+import QtQml.Models
 
 Window {
     id: win
@@ -45,6 +46,26 @@ Window {
         }
         Behavior on width { enabled: !notch.reducedMotion; NumberAnimation { duration: 420; easing.type: Easing.OutCubic } }
         Behavior on height { enabled: !notch.reducedMotion; NumberAnimation { duration: 420; easing.type: Easing.OutCubic } }
+
+        // The whole shape takes a file, the closed pill too: pressing on the
+        // file elsewhere has already collapsed an open chat.
+        DropArea {
+            id: drop
+            objectName: "fileDrop"
+            anchors.fill: parent
+            enabled: !notch.locked
+            keys: ["text/uri-list"]
+            onEntered: notch.open()
+            onDropped: function (event) {
+                if (event.urls.length) notch.attachFile(event.urls[0].toString())
+                event.accept()
+            }
+        }
+        Rectangle {
+            anchors.fill: parent; z: 5; radius: parent.radius
+            visible: drop.containsDrag
+            color: "transparent"; border.width: 2; border.color: Theme.cyan
+        }
 
         DragHandler {
             target: null
@@ -92,6 +113,15 @@ Window {
     }
     onXChanged: if (dragging) settle.restart()
     onYChanged: if (dragging) settle.restart()
+
+    Instantiator {
+        model: notch.cropping ? Qt.application.screens : 0
+        delegate: Selector {
+            required property var modelData
+            target: modelData
+            transientParent: null
+        }
+    }
 
     // While locked this window takes no clicks at all; Stop gets a window of
     // its own, exactly over its slot in the pill.

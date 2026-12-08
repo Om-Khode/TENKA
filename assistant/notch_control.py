@@ -75,6 +75,7 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
+from . import attachment
 from . import config
 from .core.abort import abort
 from .io.overlay.ipc import FROM_OVERLAY
@@ -109,6 +110,9 @@ RATE_LIMITS: dict[str, tuple[float, int]] = {
     "secret_input": (1.0, 3),
     "open_settings": (0.5, 2),
     "want_settings": (1.0, 3),
+    "attach": (1.0, 3),
+    "grab": (1.0, 3),
+    "detach": (3.0, 6),
 }
 WATCH_SECS = 3.0          # how often rows and prefs are compared for outside changes
 _BUCKET_OF = {"set_position": "set"}
@@ -325,8 +329,10 @@ class NotchControl:
 
     def child_gone(self) -> None:
         """The notch process died or is being replaced: whatever recording it
-        started is discarded. Thread-safe; for `overlay_manager.set_on_gone`."""
+        started is discarded, and so is what it had attached (its chip went with
+        it). Thread-safe; for `overlay_manager.set_on_gone`."""
         self._request_discard()
+        attachment.clear()
 
     def _request_discard(self) -> None:
         with self._lock:
@@ -374,6 +380,15 @@ class NotchControl:
             # Not input: it asks for the rows. Answered while acting too.
             self._on_loop(self._push_settings)
             return
+        if kind == "detach":
+            attachment.clear()
+            self._chip(attachment.Status("none"))
+            return
+        if kind in ("attach", "grab") and ui_bus.is_acting():
+            # Said, not dropped: the chip must not look accepted.
+            self._chip(attachment.Status(
+                "failed", "", "I'm busy. Try again when I've finished."))
+            return
         if kind == "mic" and message.get("on") is False and ui_bus.is_acting():
             # Not dropped like other input: the mic must not stay open.
             self._request_discard()
@@ -383,6 +398,8 @@ class NotchControl:
             return
         if kind == "chat":
             self._chat(message)
+        elif kind in ("attach", "grab"):
+            self._attach(kind, message)
         elif kind == "mic":
             on = message.get("on")
             if isinstance(on, bool):
@@ -408,6 +425,35 @@ class NotchControl:
             self._on_loop(self._open_settings)
         else:
             logger.debug("[notch] %s ignored", kind)
+
+    # ─── Attachments ─────────────────────────────────────────────────────────
+
+    def _chip(self, status: "attachment.Status") -> None:
+        self._send({"type": "attachment", "state": status.state,
+                    "name": status.name, "note": status.note})
+
+    def _attach(self, kind: str, message: dict) -> None:
+        if kind == "attach":
+            path = message.get("path")
+            if not (isinstance(path, str) and 0 < len(path) <= 4096):
+                logger.warning("[notch] malformed attach dropped")
+                return
+            load, args = attachment.load_file, (path,)
+        else:
+            args = tuple(message.get(k) for k in ("left", "top", "width", "height"))
+            if not all(type(v) is int and abs(v) < 1_000_000 for v in args):
+                logger.warning("[notch] malformed grab dropped")
+                return
+            load = attachment.grab
+        item = attachment.begin()
+        self._chip(attachment.Status("preparing"))
+
+        def _work() -> None:
+            status = load(*args, item=item)
+            if status is not None:
+                self._chip(status)
+
+        self._run_blocking(_work)
 
     # ─── Private cards ───────────────────────────────────────────────────────
 

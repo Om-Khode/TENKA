@@ -9,12 +9,13 @@ parent from before the pipe was two-way cannot be half-understood.
 To the overlay (`TO_OVERLAY`): `status`, `user_said`, `reply`, `lock`,
 `secret`, `ask_secret`, `close_card`, `card_refused`, `confirm`, `notice`,
 `settings`, `save_result`, `prefs`, `mic_state`, `open_settings_result`,
-`cmd`. The names and fields of the
+`cmd`, `attachment`. The names and fields of the
 conversation, card and mic events are `io/ui_bus.py`'s; this table only
 checks them.
 
 From the overlay (`FROM_OVERLAY`): `chat`, `mic`, `stop`, `set`, `card_done`,
-`secret_input`, `open_settings`, `want_settings`, `set_position`, `ready`.
+`secret_input`, `open_settings`, `want_settings`, `set_position`, `ready`,
+`attach`, `grab`, `detach`.
 
 **An error never quotes the line.** Lines carry replies and secrets, and an
 error is something its reader logs. Every message below is built from this
@@ -67,6 +68,7 @@ TO_OVERLAY: dict[str, dict[str, object]] = {
     "mic_state": {"on": bool},
     "open_settings_result": {"opened": bool, "text": str},
     "cmd": {"cmd": str},
+    "attachment": {"state": str, "name": str, "note": str},
 }
 
 FROM_OVERLAY: dict[str, dict[str, object]] = {
@@ -80,6 +82,9 @@ FROM_OVERLAY: dict[str, dict[str, object]] = {
     "want_settings": {},
     "set_position": {"value": _ANY},
     "ready": {},
+    "attach": {"path": str},
+    "grab": {"left": int, "top": int, "width": int, "height": int},
+    "detach": {},
 }
 
 _DEFAULTS: dict[str, dict[str, object]] = {

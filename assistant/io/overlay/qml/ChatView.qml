@@ -1,6 +1,7 @@
 // The chat tab: history, an open question's answers, and the input.
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Dialogs
 
 Column {
     id: chatView
@@ -129,6 +130,53 @@ Column {
         }
     }
 
+    // What is attached, as TENKA reported it.
+    Item {
+        objectName: "attachChip"
+        visible: !!notch.attachment.state
+        width: parent.width; height: visible ? chipBox.height + 6 : 0
+        Rectangle {
+            id: chipBox
+            x: 12; y: 6; width: parent.width - 24; height: chipText.height + 14; radius: 10
+            color: Theme.surface
+            border.color: notch.attachment.state === "failed" ? Theme.dim : Theme.line
+            Column {
+                id: chipText
+                x: 12; y: 7; width: parent.width - 48; spacing: 1
+                NText {
+                    width: parent.width; px: 12.5; font.weight: Font.DemiBold
+                    wrapMode: Text.NoWrap; elide: Text.ElideMiddle
+                    textFormat: Text.PlainText
+                    text: (notch.attachment.state === "preparing" ? "Reading… "
+                           : notch.attachment.state === "failed" ? "Not attached " : "")
+                          + (notch.attachment.name || "")
+                }
+                NText {
+                    width: parent.width; px: 11.5; color: Theme.soft
+                    visible: !!notch.attachment.note
+                    wrapMode: Text.Wrap; textFormat: Text.PlainText
+                    text: notch.attachment.note || ""
+                }
+            }
+            NText {
+                objectName: "attachRemove"
+                anchors.right: parent.right; anchors.rightMargin: 12
+                anchors.verticalCenter: parent.verticalCenter
+                text: "✕"; color: Theme.soft; px: 13; wrapMode: Text.NoWrap
+                TapHandler { margin: 8; onTapped: notch.removeAttachment() }
+            }
+        }
+    }
+
+    FileDialog {
+        id: attachDialog
+        objectName: "attachDialog"
+        title: "Attach a file"
+        fileMode: FileDialog.OpenFile
+        onAccepted: notch.attachFile(selectedFile.toString())
+        onVisibleChanged: notch.holdOpen(objectName, visible)
+    }
+
     Item {
         width: parent.width; height: box.height + 18
         // Where a link really goes, before it is clicked. Floats over the
@@ -155,8 +203,22 @@ Column {
             // Grows with what is typed, to about five lines, then scrolls.
             height: Math.min(Math.max(40, entry.implicitHeight), 118)
             color: Theme.surface; border.color: Theme.line
+            Rectangle {
+                objectName: "attachButton"
+                x: 4; anchors.bottom: parent.bottom; anchors.bottomMargin: 4
+                width: 30; height: 32; color: "transparent"
+                ClipIcon { anchors.centerIn: parent }
+                TapHandler { enabled: !notch.locked; onTapped: attachDialog.open() }
+            }
+            Rectangle {
+                objectName: "cropButton"
+                x: 34; anchors.bottom: parent.bottom; anchors.bottomMargin: 4
+                width: 30; height: 32; color: "transparent"
+                CropIcon { anchors.centerIn: parent }
+                TapHandler { enabled: !notch.locked; onTapped: notch.startCrop() }
+            }
             Flickable {
-                x: 6; width: parent.width - 84; height: parent.height
+                x: 66; width: parent.width - 144; height: parent.height
                 clip: true; boundsBehavior: Flickable.StopAtBounds
                 // Text that fits is never scrolled: it starts 10px low otherwise.
                 onContentYChanged: if (contentHeight <= height && contentY !== 0) contentY = 0
