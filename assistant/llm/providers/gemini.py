@@ -232,9 +232,9 @@ class GeminiProvider:
         except Exception as e:
             error_str = str(e).lower()
             if "429" in error_str or "rate" in error_str or "quota" in error_str:
-                logger.warning(f"[LLM] Gemini stream rate-limited: {e}")
+                logger.warning(f"[LLM] Gemini stream rate-limited: {safe_error(e)}")
             else:
-                logger.error(f"[LLM] Gemini stream error: {e}")
+                logger.error(f"[LLM] Gemini stream error: {safe_error(e)}")
         finally:
             _close_genai_client(client)
 
@@ -304,9 +304,9 @@ class GeminiProvider:
         except Exception as e:
             error_str = str(e).lower()
             if "429" in error_str or "rate" in error_str or "quota" in error_str or "resource_exhausted" in error_str:
-                logger.warning(f"[llm] Gemini vision rate-limited: {e}")
+                logger.warning(f"[llm] Gemini vision rate-limited: {safe_error(e)}")
             else:
-                logger.error(f"[llm] Gemini vision error: {e}")
+                logger.error(f"[llm] Gemini vision error: {safe_error(e)}")
             return None
         finally:
             _close_genai_client(client)

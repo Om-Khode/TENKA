@@ -208,9 +208,9 @@ class GroqProvider:
         except Exception as e:
             error_str = str(e).lower()
             if "429" in error_str or "rate" in error_str:
-                logger.warning(f"[LLM] Groq stream rate-limited: {e}")
+                logger.warning(f"[LLM] Groq stream rate-limited: {safe_error(e)}")
             else:
-                logger.error(f"[LLM] Groq stream error: {e}")
+                logger.error(f"[LLM] Groq stream error: {safe_error(e)}")
 
     def vision(
         self,
@@ -297,7 +297,7 @@ class GroqProvider:
             return ProviderResult(content.strip(), _tin, _tout)
 
         except Exception as e:
-            logger.warning(f"[llm] WARNING: Groq vision failed: {e}")
+            logger.warning(f"[llm] WARNING: Groq vision failed: {safe_error(e)}")
             return None
 
     def vision_yes_no_sync(self, image_base64: str, prompt: str) -> str:
@@ -338,7 +338,7 @@ class GroqProvider:
             logger.info(f"[llm] _vision_yes_no_sync → {result}")
             return "YES" if "YES" in result else "NO"
         except Exception as e:
-            logger.warning(f"[llm] _vision_yes_no_sync failed: {e}")
+            logger.warning(f"[llm] _vision_yes_no_sync failed: {safe_error(e)}")
             return "NO"
 
 

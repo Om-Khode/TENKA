@@ -139,7 +139,7 @@ class OllamaProvider:
         except requests.ConnectionError:
             logger.error(f"[LLM] Cannot connect to Ollama at {config.OLLAMA_URL} for streaming")
         except Exception as e:
-            logger.error(f"[LLM] Ollama stream error: {e}")
+            logger.error(f"[LLM] Ollama stream error: {safe_error(e)}")
 
 
 # ─── Registration ────────────────────────────────────────────────────────────

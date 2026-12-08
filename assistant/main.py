@@ -1984,8 +1984,10 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
         # Ahead of teaching, shortcuts, intent and every handler: what is in a
         # file must have nothing to act through. A question of TENKA's own that
         # this caller still owes an answer comes first, as on any turn.
-        if (source == "chat" and attachment.held()
-                and not _actions_module.teaching_session.active
+        if (source == "chat" and isinstance(transcription, attachment.NotchText)
+                and not replayed and attachment.held()
+                and not (_actions_module.teaching_session.active
+                         and _actions_module.teaching_session.owned_by(_principal))
                 and not any(state.active and state.owned_by(_principal)
                             for *_, state in _PENDING_HANDLERS)):
             if await _gate(Capability.FILES, "attachment", "small_talk"):

@@ -216,7 +216,8 @@ async def ask_about_image(
     """A question about a picture, answered in prose."""
     from .router import get_vision_response
     result = await get_vision_response(
-        image_base64, prompt, system_prompt=system_prompt, max_tokens=max_tokens)
+        image_base64, prompt, system_prompt=system_prompt, max_tokens=max_tokens,
+        text_fallback=False)
     return result.text
 
 

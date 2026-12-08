@@ -114,7 +114,7 @@ thing she should have said.
 """
 
 
-def strip_self_description(text: str) -> str:
+def strip_self_description(text: str, quiet: bool = False) -> str:
     """Remove sentences that describe what TENKA is made of.
 
     Returns the text unchanged when there is nothing to remove, which is the
@@ -138,7 +138,8 @@ def strip_self_description(text: str) -> str:
     if not dropped:
         return text
 
-    logger.info(f"[IDENTITY] Dropped self-description: {dropped}")
+    if not quiet:
+        logger.info(f"[IDENTITY] Dropped self-description: {dropped}")
 
     rebuilt = "".join(kept).strip()
     if not rebuilt:

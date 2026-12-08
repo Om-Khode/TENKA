@@ -773,7 +773,7 @@ class NotchBridge(QObject):
         if state == "preparing":
             self._attach_timer.start(ATTACH_READ_MS)
         elif state == "ready":
-            if self._attached:
+            if self._attached and name != self._attached:
                 self.messages.append({"who": "notice", "title": "Attachment replaced",
                                       "body": name})
             self._attached = name

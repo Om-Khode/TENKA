@@ -10,6 +10,8 @@ Nothing here logs or stores the contents, the file's name or the answer.
 from __future__ import annotations
 
 import base64
+import contextlib
+import ctypes
 import io
 import logging
 import threading
@@ -32,6 +34,11 @@ _TURNS, _TURN_CHARS = 6, 8000
 _CLOUD = "sent to cloud AI when you ask"
 
 
+class NotchText(str):
+    """Typed in the notch, where the chip is. Text typed in the terminal or the
+    avatar window is not asked of a file those places do not show."""
+
+
 class Status(NamedTuple):
     """What the chip shows: `preparing`, `ready`, `failed` or `none`."""
     state: str
@@ -46,6 +53,7 @@ class _Item:
     image: str = ""         # base64 JPEG
     partial: bool = False
     ready: bool = False
+    status: "Status | None" = None
     turns: list = field(default_factory=list)
 
 
@@ -55,6 +63,12 @@ _item: "_Item | None" = None
 
 def held() -> bool:
     return _item is not None
+
+
+def status() -> "Status | None":
+    """What is held and ready, as last reported."""
+    item = _item
+    return item.status if item else None
 
 
 def clear() -> None:
@@ -94,8 +108,16 @@ def load_file(path: str, item: "_Item | None" = None) -> "Status | None":
     item = item or begin()
     if not _current(item):
         return None
-    file = Path(path)
-    name = file.name
+    name = Path(path).name
+    try:
+        return _load(item, Path(path), name)
+    except Exception as e:
+        # Never left half loaded: that would answer "still reading" forever.
+        logger.info("[attach] loading failed: %s", type(e).__name__)
+        return _fail(item, name, "I couldn't read that file.")
+
+
+def _load(item: "_Item", file: Path, name: str) -> "Status | None":
     if file.is_dir():
         return _fail(item, name, "That is a folder, not a file.")
     if not file.is_file():
@@ -111,6 +133,7 @@ def load_file(path: str, item: "_Item | None" = None) -> "Status | None":
             logger.info("[attach] picture failed: %s", type(e).__name__)
             return _fail(item, name, "I couldn't open that picture.")
 
+    size = file.stat().st_size
     result: list = []
 
     def _read() -> None:
@@ -132,12 +155,16 @@ def load_file(path: str, item: "_Item | None" = None) -> "Status | None":
     if got.error:
         return _fail(item, name, got.error)
 
+    # Masked a little past the budget, so a value on the edge is still whole.
+    kept = got.text[:config.ATTACHMENT_CHAR_BUDGET + 4000]
+    got.cut = got.cut or len(kept) < len(got.text)
+    got.text = kept
     text = redact_secrets_strict(got.text)
     hidden = max(0, text.count(REDACTED) - got.text.count(REDACTED))
     kind = file.suffix.lstrip(".").upper()
     cut = len(text) > config.ATTACHMENT_CHAR_BUDGET
     text = text[:config.ATTACHMENT_CHAR_BUDGET]
-    notes = [kind, _size(file.stat().st_size)]
+    notes = [kind, _size(size)]
     if got.pages:
         notes.append(f"{got.pages} page{'s' if got.pages != 1 else ''}")
     if cut or got.cut:
@@ -152,8 +179,27 @@ def load_file(path: str, item: "_Item | None" = None) -> "Status | None":
             return None
         item.kind, item.text, item.ready = kind, text, True
         item.partial = cut or got.cut or got.partial
+        item.status = Status("ready", name, " · ".join(notes))
     logger.info("[attach] ready: %s, %d characters", kind, len(text))
-    return Status("ready", name, " · ".join(notes))
+    return item.status
+
+
+@contextlib.contextmanager
+def _per_monitor_pixels():
+    """This thread sees every monitor in its own pixels, which is what the
+    notch measured. The process may have been left less aware by an import."""
+    try:
+        user32 = ctypes.windll.user32
+        user32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+        user32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+        before = user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+    except (AttributeError, OSError):
+        user32, before = None, None
+    try:
+        yield
+    finally:
+        if before:
+            user32.SetThreadDpiAwarenessContext(before)
 
 
 def grab(left: int, top: int, width: int, height: int,
@@ -168,7 +214,7 @@ def grab(left: int, top: int, width: int, height: int,
     try:
         import mss
         from PIL import Image
-        with mss.mss() as screen:
+        with _per_monitor_pixels(), mss.mss() as screen:
             shot = screen.grab({"left": left, "top": top,
                                 "width": width, "height": height})
         return _picture(item, Image.frombytes("RGB", shot.size, shot.bgra,
@@ -188,9 +234,11 @@ def _picture(item: "_Item", image, name: str) -> "Status | None":
             return None
         item.kind, item.ready = "picture", True
         item.image = base64.b64encode(buffer.getvalue()).decode("ascii")
+        item.status = Status(
+            "ready", name,
+            f"{image.width}×{image.height} · {_CLOUD}, as it is, nothing hidden")
     logger.info("[attach] ready: picture %dx%d", *image.size)
-    return Status("ready", name,
-                  f"{image.width}×{image.height} · {_CLOUD}, as it is, nothing hidden")
+    return item.status
 
 
 def _size(count: int) -> str:
@@ -233,6 +281,7 @@ async def answer(question: str, bridge=None) -> str:
     """Show and speak an answer about the attachment. Returns the only thing
     that may be recorded about the turn besides the question."""
     from .core.speech_text import spoken_lead
+    from .core.written import filter_written
     from .io.audio import playback, tts
     from .io.ui_bus import ui_bus
     from .llm import contracts, parse_emotion_tag
@@ -269,7 +318,9 @@ async def answer(question: str, bridge=None) -> str:
                     end = max(raw.rfind("\n"), raw.rfind(". ")) + 1
                     if end > shown:
                         shown = end
-                        ui_bus.reply(head + _untagged(raw[:end]), reply_id, final=False)
+                        ui_bus.reply(head + filter_written(
+                            _untagged(raw[:end]), "small_talk", quiet=True),
+                            reply_id, final=False)
     except Exception as e:
         logger.warning("[attach] answer failed: %s", type(e).__name__)
         raw = ""
@@ -289,6 +340,8 @@ async def answer(question: str, bridge=None) -> str:
             await tts.speak(text, bridge, publish=False)
         return f"[attachment: {item.kind}]"
 
+    # A file can tell her to say she did something. She did nothing.
+    text = filter_written(text, "small_talk", quiet=True)
     item.turns.append((question, text))
     del item.turns[:-_TURNS]
     ui_bus.reply(head + text, reply_id, final=True)

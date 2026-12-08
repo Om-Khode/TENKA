@@ -332,9 +332,12 @@ def pipeline(monkeypatch):
     monkeypatch.setattr(main.memory, "save_turn",
                         lambda *a, **k: seen["saved"].append(a[:3]))
 
-    def run(source, text, grants=frozenset(Capability)):
+    def run(source, text, grants=frozenset(Capability), notch=True, **extra):
+        if notch and source == "chat":
+            text = getattr(attachment, "NotchText", str)(text)
         asyncio.run(asyncio.wait_for(main.process_text_from_queue(
-            source, text, _Bridge(), grants=grants, principal=LOCAL_PRINCIPAL), 20))
+            source, text, _Bridge(), grants=grants, principal=LOCAL_PRINCIPAL,
+            **extra), 20))
         return seen
 
     return run

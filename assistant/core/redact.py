@@ -148,7 +148,7 @@ _LABELLED_ASSIGNED = re.compile(
 # to a reader over a transport is the case where the credential half costs
 # more than the diagnostic half.
 _URL_USERINFO = re.compile(
-    r"(?i)\b([a-z][a-z0-9+.\-]*://)([^\s:/@]+):([^\s/@]+)@"
+    r"(?i)(?<![a-z0-9+.\-])([a-z][a-z0-9+.\-]*://)([^\s:/@]+):([^\s/@]+)@"
 )
 
 # ─── Unlabelled high-entropy tokens ──────────────────────────────────────
@@ -239,7 +239,7 @@ _PEM_PRIVATE_KEY_UNTERMINATED = re.compile(
 # `_identifier_tier` is, and it refuses `{ name: "Bob" }` and `{ key: "abc" }`
 # exactly as it refuses them everywhere else.
 _QUOTED_LABELLED = re.compile(
-    r'(?:"([A-Za-z][A-Za-z0-9_\-]*)"|\b([A-Za-z][A-Za-z0-9_\-]*))'
+    r'(?:"([A-Za-z][A-Za-z0-9_\-]*)"|(?<![A-Za-z0-9_\-])([A-Za-z][A-Za-z0-9_\-]*))'
     r'(\s*:\s*)"([^"\r\n]*)"'
 )
 

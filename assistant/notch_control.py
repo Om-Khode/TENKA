@@ -386,8 +386,15 @@ class NotchControl:
             return
         if kind in ("attach", "grab") and ui_bus.is_acting():
             # Said, not dropped: the chip must not look accepted.
-            self._chip(attachment.Status(
-                "failed", "", "I'm busy. Try again when I've finished."))
+            busy = "I'm busy. Try again when I've finished."
+            held = attachment.status()
+            if held is None:
+                self._chip(attachment.Status("failed", "", busy))
+            else:
+                # The earlier one is still attached: say so, and why not this.
+                self._chip(held)
+                self._send({"type": "notice", "kind": "attention",
+                            "title": "Not attached", "body": busy})
             return
         if kind == "mic" and message.get("on") is False and ui_bus.is_acting():
             # Not dropped like other input: the mic must not stay open.
@@ -559,7 +566,7 @@ class NotchControl:
                             "full (logged once per burst)")
             return False
         self._note_pass("queue")
-        self._queue.put((_CHAT_SOURCE, text))
+        self._queue.put((_CHAT_SOURCE, attachment.NotchText(text)))
         return True
 
     # ─── Mic ─────────────────────────────────────────────────────────────────
