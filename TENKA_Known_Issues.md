@@ -2149,3 +2149,16 @@ users on the most dangerous path in the system. The project rule -- TTS under
 **Fixed:** every send is handled by TENKA's own path, never a script. The confirmation gate lives in the messaging bridge, so every adapter has it. A word such as "him" means the person whose message was last announced, or TENKA asks who. The question shows the end of the number, and a refusal such as "don't send" is no longer read as yes.
 
 **Also fixed before merge:** a chat identified by a hidden ID rather than a phone number had that ID passed on as the number. The adapter now translates it, and offers no reply address when it cannot.
+
+---
+
+## KI-59: Asking about new messages searches chat history and invents an answer
+
+**Priority:** Medium
+**Discovered:** 2026-12-08, live test
+
+**Symptom:** "any message from <contact>?" was answered "No, nothing since you sent ... the other day". The messaging service was never checked, and the claim about an earlier message had no basis.
+
+**Root cause:** the question is classified as a memory query, which searches TENKA's own conversation history and composes a reply from whatever it finds.
+
+**Shape of a fix:** a question about received messages should read from the messaging bridge, and a memory answer should not state events its results do not contain.
