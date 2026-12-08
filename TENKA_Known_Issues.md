@@ -1957,13 +1957,13 @@ users on the most dangerous path in the system. The project rule -- TTS under
 
 ---
 
-## KI-47: Planner vision frames are written to `debug_captures`
+## KI-47: ~~Planner vision frames are written to `debug_captures`~~ FIXED
 
-**Priority:** Medium
-**Effort:** Small
+**Priority:** was Medium
 **Discovered:** 2026-12-06, final review of the notch build
+**Status:** fixed, 2026-12-09. A frame is saved only when `DEBUG_CAPTURES=true`. Frames saved earlier are still on disk. The frames are from the camera, not the screen.
 
-**Symptom:** Screen frames the planner sends to a vision model are also saved to disk under `debug_captures`. A frame can contain whatever was on screen at the time.
+**Symptom:** Camera frames the planner sends to a vision model are also saved to disk under `debug_captures`. A frame can contain whatever was in view at the time.
 
 **Root cause:** The save was added as a debugging aid and is not tied to a debug switch.
 

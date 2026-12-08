@@ -125,16 +125,17 @@ async def run_vision_analyze_step(goal: str, tts_func=None,
         if tts_func:
             await tts_func("Got it.")
 
-        try:
-            from datetime import datetime
-            debug_dir = _config.SANDBOX_DIR / "debug_captures"
-            debug_dir.mkdir(parents=True, exist_ok=True)
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            debug_path = debug_dir / f"vision_{timestamp}.jpg"
-            cv2.imwrite(str(debug_path), frame)
-            logger.info(f"[PLANNER] vision_analyze: debug saved → {debug_path}")
-        except Exception as e:
-            logger.debug(f"[PLANNER] debug save failed: {e}")
+        if _config.DEBUG_CAPTURES:
+            try:
+                from datetime import datetime
+                debug_dir = _config.SANDBOX_DIR / "debug_captures"
+                debug_dir.mkdir(parents=True, exist_ok=True)
+                timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                debug_path = debug_dir / f"vision_{timestamp}.jpg"
+                cv2.imwrite(str(debug_path), frame)
+                logger.info(f"[PLANNER] vision_analyze: debug saved → {debug_path}")
+            except Exception as e:
+                logger.debug(f"[PLANNER] debug save failed: {e}")
 
         _, jpeg_buf = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
         image_b64 = base64.b64encode(jpeg_buf).decode('utf-8')

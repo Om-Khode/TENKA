@@ -51,6 +51,9 @@ from .core.offer import OFFER_STATE_TIMEOUT_SECS as _OFFER_STATE_TIMEOUT_SECS
 # ─── Debug ───────────────────────────────────────────────────────────────────
 
 DEBUG_LOG: bool = os.getenv("DEBUG_LOG", "true").lower() in ("1", "true", "yes")
+# Keep a copy of camera frames the planner analyses. A frame can hold anything
+# in view, so this is off unless asked for.
+DEBUG_CAPTURES: bool = os.getenv("DEBUG_CAPTURES", "false").lower() in ("1", "true", "yes")
 
 # ─── Assistant Identity ──────────────────────────────────────────────────────
 # Single source of truth for the assistant's name. Used throughout:
