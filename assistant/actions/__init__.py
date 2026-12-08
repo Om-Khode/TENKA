@@ -94,7 +94,10 @@ pending_destructive = pending_registry.register(PendingState("destructive", time
 pending_camera_settings = pending_registry.register(PendingState("camera_settings", timeout=60.0,
                                                     answers=("yes", "no")))
 pending_forget_face = pending_registry.register(PendingState("forget_face", timeout=30.0))
-pending_oauth_setup = pending_registry.register(PendingState("oauth_setup", timeout=120.0))
+# Sensitive: its answers are an app's keys and an authorization code. Each step
+# .touch()es, so the timeout is per step.
+pending_oauth_setup = pending_registry.register(PendingState("oauth_setup", timeout=600.0,
+                                                sensitive_input=True))
 pending_device_auth = pending_registry.register(PendingState("device_auth", timeout=120.0))
 pending_knowledge_approval = pending_registry.register(PendingState("knowledge_approval", timeout=60.0,
                                                        answers=("yes", "no")))

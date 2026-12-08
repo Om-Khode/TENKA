@@ -1,6 +1,7 @@
 """Desktop automation and code execution handlers."""
 
 import logging
+import re
 
 from .registry import tool_registry
 from .responses import personality_say
@@ -19,6 +20,12 @@ async def _llm_text(prompt, **kwargs):
     from .. import llm as llm_module
     result = await llm_module.get_llm_response(prompt, **kwargs)
     return result.text
+
+
+def _numeric_loopback(uri: str) -> str:
+    """`localhost` as 127.0.0.1: the form RFC 8252 asks for, and the only one
+    some providers accept."""
+    return re.sub(r"^(https?://)localhost(?=[:/]|$)", r"\g<1>127.0.0.1", uri)
 
 
 @tool_registry.decorator("computer_task")
@@ -386,7 +393,7 @@ async def handle_code_executor(params: dict, llm_response: str, bridge=None,
                     "auth_url":      parts[2],
                     "token_url":     parts[3],
                     "scopes":        parts[4],
-                    "redirect_uri":  parts[5],
+                    "redirect_uri":  _numeric_loopback(parts[5]),
                     "original_goal": goal,
                     "step":          "has_app",
                 })
