@@ -173,11 +173,7 @@ def _default_browser() -> str:
 
 
 async def _ensure_foreground(window_title: str) -> bool:
-    """Force a window to foreground using the Win32 Alt-key trick.
-
-    Plain SetForegroundWindow fails silently when another process holds
-    the foreground lock.  Sending a synthetic Alt press before the call
-    convinces Windows to hand over focus.
+    """Bring the window with this title to the front, and say if it got there.
 
     No-ops if the window is already active — the Alt trick can disrupt
     focus on inner elements (address bar, search box) already focused
@@ -185,7 +181,7 @@ async def _ensure_foreground(window_title: str) -> bool:
     """
     try:
         import pygetwindow as gw
-        import ctypes
+        from .automation import foreground
 
         active = gw.getActiveWindow()
         if active is not None and window_title.lower() in (active.title or "").lower():
@@ -196,18 +192,10 @@ async def _ensure_foreground(window_title: str) -> bool:
         if not matches:
             return False
 
-        hwnd = matches[0]._hWnd
-        user32 = ctypes.windll.user32
-        user32.keybd_event(0x12, 0, 0, 0)   # VK_MENU down
-        if user32.IsIconic(hwnd):
-            user32.ShowWindow(hwnd, 9)       # SW_RESTORE
-        user32.SetForegroundWindow(hwnd)
-        user32.keybd_event(0x12, 0, 2, 0)   # VK_MENU up
-
+        focused = await foreground.bring_to_front(matches[0]._hWnd)
         await asyncio.sleep(0.3)
-        active = gw.getActiveWindow()
-        focused = active is not None and window_title.lower() in (active.title or "").lower()
         if not focused:
+            active = gw.getActiveWindow()
             logger.warning(f"[PROC] Focus verify failed for '{window_title}', "
                            f"active: {active.title if active else 'None'}")
         return focused

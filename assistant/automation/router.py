@@ -1634,6 +1634,7 @@ async def _resolve_target_window(target_app: str) -> Optional[str]:
 
 
 async def _execute_native_task(goal: str, llm_func) -> str:
+    from . import foreground
     from . import native as app_automation
     from . import verification
 
@@ -1641,6 +1642,9 @@ async def _execute_native_task(goal: str, llm_func) -> str:
         """Post-verify a single-step action. Returns the structured
         VERIFY_FAILED|... prefix on confident verification failure so the
         planner / actions layer parses it the same way as run_app_steps."""
+        if res == foreground.FOCUS_ERROR:
+            return (f"VERIFY_FAILED|step=1|tier=post_verify|"
+                    f"obs={foreground.FOCUS_FAILED_WORDS}\n{res}")
         try:
             vr = await verification.post_verify(
                 {"type": "app", "action": action, "params": {"name": name}},

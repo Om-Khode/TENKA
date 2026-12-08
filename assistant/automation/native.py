@@ -13,6 +13,7 @@ from typing import Optional, Dict, List
 
 from .. import config
 from ..core.verdict import Outcome
+from . import foreground
 
 logger = logging.getLogger("app_automation")
 
@@ -160,15 +161,11 @@ async def open_app(name: str) -> str:
     try:
         # P1: If the window is already open, focus it instead of launching again
         import pygetwindow as gw
-        import ctypes
         existing = [w for w in gw.getAllWindows()
                     if name.lower() in w.title.lower() and w.title.strip()]
         if existing:
-            hwnd = existing[0]._hWnd
-            user32 = ctypes.windll.user32
-            if user32.IsIconic(hwnd):
-                user32.ShowWindow(hwnd, 9)  # SW_RESTORE
-            user32.SetForegroundWindow(hwnd)
+            if not await foreground.bring_to_front(existing[0]._hWnd):
+                return foreground.FOCUS_ERROR
             await asyncio.sleep(0.3)
             logger.info(f"[APP] App already open, focused: {existing[0].title}")
             return f"Focused window: {existing[0].title}"
@@ -185,7 +182,6 @@ async def open_app(name: str) -> str:
 
         # Check if app actually opened + bring to foreground
         import pyautogui
-        import ctypes
         import pygetwindow as gw
 
         all_windows = gw.getAllWindows()
@@ -193,11 +189,8 @@ async def open_app(name: str) -> str:
                    if name.lower() in w.title.lower() and w.title.strip()]
 
         if matches:
-            hwnd = matches[0]._hWnd
-            user32 = ctypes.windll.user32
-            if user32.IsIconic(hwnd):
-                user32.ShowWindow(hwnd, 9)  # SW_RESTORE
-            user32.SetForegroundWindow(hwnd)
+            if not await foreground.bring_to_front(matches[0]._hWnd):
+                return foreground.FOCUS_ERROR
             await asyncio.sleep(0.5)
             logger.info(f"[APP] Focused window after open: {matches[0].title}")
             return f"Opened application: {matches[0].title}"
@@ -921,17 +914,13 @@ async def focus_window(name: str) -> str:
     # Primary: Win32 API — most reliable for bringing windows to foreground
     try:
         import pygetwindow as gw
-        import ctypes
 
         all_windows = gw.getAllWindows()
         matches = [w for w in all_windows
                    if name.lower() in w.title.lower() and w.title.strip()]
         if matches:
-            hwnd = matches[0]._hWnd
-            user32 = ctypes.windll.user32
-            if user32.IsIconic(hwnd):
-                user32.ShowWindow(hwnd, 9)  # SW_RESTORE
-            user32.SetForegroundWindow(hwnd)
+            if not await foreground.bring_to_front(matches[0]._hWnd):
+                return foreground.FOCUS_ERROR
             await asyncio.sleep(0.3)
             logger.info(f"[APP] Focused window via Win32: {matches[0].title}")
             return f"Focused window: {matches[0].title}"
@@ -1088,6 +1077,12 @@ async def run_app_steps(steps: List[Dict]) -> str:
                     results.append(f"Error pressing key {key}: {ke}")
             else:
                 results.append(f"Unknown action: {action}")
+
+            # A step that could not take focus ends the plan: the next one may
+            # type, and it would type into whatever is in front.
+            if action in ("open", "focus") and res == foreground.FOCUS_ERROR:
+                return (f"VERIFY_FAILED|step={i+1}|tier=post_verify|"
+                        f"obs={foreground.FOCUS_FAILED_WORDS}\n" + "\n".join(results))
 
             # Track active_window context for downstream pre-checks.
             if action in ("open", "focus") and params.get("name"):

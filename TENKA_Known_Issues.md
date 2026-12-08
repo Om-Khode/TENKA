@@ -2109,10 +2109,11 @@ users on the most dangerous path in the system. The project rule -- TTS under
 
 ---
 
-## KI-56: An already-open window does not always come to the front
+## KI-56: ~~An already-open window does not always come to the front~~ FIXED
 
-**Priority:** Medium
+**Priority:** was Medium
 **Discovered:** 2026-12-07, live test
+**Status:** fixed, 2026-12-09. A focus request is now checked and retried two stronger ways. If the window still does not move, the plan stops before typing and says so.
 
 **Symptom:** with the target app already open behind an editor, the focus step reported success but the editor stayed in front. Verification caught it and nothing was typed, so the task failed with "Step 1 didn't take". Seen three times in four runs. Opening the app fresh worked.
 
