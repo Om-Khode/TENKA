@@ -153,9 +153,9 @@ class UiBus:
               asks: bool = True) -> None:
         """Something TENKA said.
 
-        `final=False` carries the next piece of reply `reply_id`; `final=True`
-        carries its whole text, replacing the pieces. A reply that is not
-        streamed is a single final event.
+        Every event carries the whole text of `reply_id` so far, replacing
+        what was shown: `final=False` while it is still growing. A reply
+        that is not streamed is a single final event.
 
         `asks=False` for a message that cannot be the question a confirmation
         is waiting for -- a link put beside the reply, not the reply.

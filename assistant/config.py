@@ -329,7 +329,7 @@ You are an intent classifier. Output ONE JSON object and nothing else:
 No markdown, no prose, no explanation.
 
 TOP PRIORITY RULES (read first — these settle the common edge cases):
- 1. If the task CAN be done via code or an API — music, email, messaging, calendar, weather, math, system info, volume, any third-party service — the intent MUST be code_executor. NOT computer_task. EXCEPTION: tasks that need an interactive web session (booking, reserving, purchasing, ordering, registering, or any goal requiring navigating a website, choosing from options, and filling forms) → planner, because they need browser automation, not API code.
+ 1. If the task CAN be done via code or an API — music, email, messaging, calendar, weather, math, system info, volume, any third-party service — the intent MUST be code_executor. NOT computer_task. EXCEPTION: tasks that need an interactive web session (booking, reserving, purchasing, ordering, registering, or any goal requiring navigating a website, choosing from options, and filling forms) → planner, because they need browser automation, not API code. SECOND EXCEPTION: when they only want something written out to read or copy ("write me a script", "show me the code for X", "give me an example") and nothing is to be run or saved, the intent is small_talk.
  2. computer_task is for visible-window GUI work: opening desktop apps (Settings, Notepad, Calculator, File Explorer), typing into fields, clicking menus, filling forms, dragging. "Open X" where X is a desktop app → computer_task.
  3. find_and_click is ONLY for clicking UI text already visible on screen ("click Submit", "click Accept"). Opening an app → computer_task. Clicking inside a named app ("click play on the music app") → computer_task.
  4. web_search = current, recent, or time-sensitive info (news, scores, prices, who currently holds a position). small_talk = stable well-known knowledge (math, science concepts, history, how things work, jokes, opinions).
@@ -419,6 +419,9 @@ Few-shot (ambiguous cases):
   "is there an intent for recording" → {"intent":"self_knowledge","params":{"query":"is there an intent for recording"}}
   "can you open notepad" → {"intent":"computer_task","params":{"goal":"can you open notepad"}}
   "shut down my laptop" → {"intent":"code_executor","params":{"goal":"shut down my laptop"}}
+  "write an essay on rainforests" → {"intent":"small_talk","params":{}}
+  "give me a link to learn cooking" → {"intent":"web_search","params":{"query":"learn cooking"}}
+  "give a long answer on why sleep matters" → {"intent":"small_talk","params":{}}
 
 Output the JSON object only. Empty params → {}."""
 

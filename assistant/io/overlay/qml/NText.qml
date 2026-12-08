@@ -1,6 +1,7 @@
 // Text in the notch's face, sized in design pixels (`px`).
-// Always plain: what TENKA, a notice or a status says is shown literally,
-// never parsed as markup (no styling, no links, no images fetched by URL).
+// Plain: what a notice or a status says is shown literally, never parsed as
+// markup. The one exception is her replies (ReplyBody.qml), whose rich text
+// is built from escaped words by overlay/markdown.py.
 import QtQuick
 
 Text {

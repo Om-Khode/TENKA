@@ -29,6 +29,7 @@ uvicorn>=0.34        # ASGI server for the Studio daemon, started from main.py
 qrcode               # Pairing QR rendering (assistant/io/api/qr.py) -- SVG factory; adds no image-library dependency of its own
 
 # Desktop notch (assistant/io/overlay) -- Qt Quick + Controls only, not the full PySide6
+markdown-it-py>=3.0  # Notch: formats replies
 PySide6-Essentials>=6.5
 
 # Screen reading & OCR

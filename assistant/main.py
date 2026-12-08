@@ -75,6 +75,7 @@ from .notch_control import NotchControl, StudioStatus
 from .quick_settings import default_quick_settings
 from .io.audio.streaming import stop_streaming
 from .io.audio import playback as _playback
+from .core.written import written_turn
 
 # ─── Logging Setup ────────────────────────────────────────────────────────────
 
@@ -1600,6 +1601,7 @@ async def process_text_from_queue(source: str, transcription: str, bridge: Unity
 
     # A Stop pressed from here on silences what this turn says.
     _mark_token = _playback.turn_mark.set(_playback.mark())
+    _written_token = written_turn.set(source == "chat")
     try:
         with ui_bus.turn():
             return await _run_turn(
@@ -1611,6 +1613,7 @@ async def process_text_from_queue(source: str, transcription: str, bridge: Unity
             )
     finally:
         _playback.turn_mark.reset(_mark_token)
+        written_turn.reset(_written_token)
 
 
 async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
@@ -2673,11 +2676,15 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                             ", ".join(_ctx.fenced) or "none")
                 _tracker.note_context(_ctx.profile, _ctx.size_bytes)
 
+                # Typed at this machine: written in full, for reading.
+                _written = source == "chat"
+                _length = {"max_tokens": 2048} if _written else {}
+
                 if _ctx.fields or messages:
                     from .llm.prompts import build_personality_prompt
                     memory_context = _ctx.render()
                     system_prompt_with_context = (
-                        f"{build_personality_prompt()}\n\n"
+                        f"{build_personality_prompt(written=_written)}\n\n"
                         f"{memory_context}\n\n"
                         f"Use the above context to give personalized, consistent responses. "
                         f"If the user's name is known, use it naturally. "
@@ -2689,9 +2696,14 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                         transcription,
                         system_prompt=system_prompt_with_context,
                         messages=messages if messages else None,
+                        **_length,
                     )
                 else:
-                    _stream = llm.stream_for_small_talk(transcription)
+                    if _written:
+                        from .llm.prompts import build_personality_prompt
+                        _length["system_prompt"] = build_personality_prompt(
+                            written=_written)
+                    _stream = llm.stream_for_small_talk(transcription, **_length)
 
                 _use_streaming = True
                 _tracker.action_dispatched = intent_result.intent
@@ -3039,9 +3051,15 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
 
                 if source in _LOCAL_SOURCES:
                     _t0_tts = _time.monotonic()
-                    success, response_text = await speak_streaming(
-                        _resumed_stream(), bridge, emotion=emotion
-                    )
+                    if _written:
+                        from .io.audio.written import write_reply
+                        success, response_text = await write_reply(
+                            _resumed_stream(), bridge, emotion=emotion,
+                            intent=intent_result.intent)
+                    else:
+                        success, response_text = await speak_streaming(
+                            _resumed_stream(), bridge, emotion=emotion
+                        )
                     _tracker.latency_tts_ms = int(
                         (_time.monotonic() - _t0_tts) * 1000)
 
@@ -3067,9 +3085,12 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                 # which `speak_streaming` builds from the raw token stream on a
                 # separate path -- so without it the stored and logged text
                 # would say something she never said aloud.
+                # A written reply was filtered line by line already; the
+                # filters here would flatten its layout.
                 try:
                     from .core.identity import strip_self_description
-                    response_text = strip_self_description(response_text)
+                    if not _written:
+                        response_text = strip_self_description(response_text)
                 except Exception as e:
                     logger.debug(f"[IDENTITY] filter skipped: {e}")
 
@@ -3078,8 +3099,9 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                 # above for the three live claims this closes.
                 try:
                     from .core.claims import strip_effect_claims
-                    response_text = strip_effect_claims(
-                        response_text, intent_result.intent)
+                    if not _written:
+                        response_text = strip_effect_claims(
+                            response_text, intent_result.intent)
                 except Exception as e:  # never lose a reply to the filter
                     logger.debug(f"[CLAIMS] filter skipped: {e}")
 
@@ -3126,7 +3148,14 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                 # and every refusal `execute()` produced was played aloud.
                 if source in _LOCAL_SOURCES:
                     _t0_tts = _time.monotonic()
-                    await tts.speak(response_text, bridge, emotion=emotion)
+                    if written_turn.get() and intent_result.intent == "web_search":
+                        # Shown whole, said in brief.
+                        from .core.speech_text import spoken_lead
+                        tts._publish_reply(response_text)
+                        await tts.speak(spoken_lead(response_text), bridge,
+                                        emotion=emotion, publish=False)
+                    else:
+                        await tts.speak(response_text, bridge, emotion=emotion)
                     _tracker.latency_tts_ms = int(
                         (_time.monotonic() - _t0_tts) * 1000)
                 await bridge.send_command("set_expression", value="neutral")
@@ -3630,11 +3659,21 @@ async def _build_conversation_messages() -> tuple[list[dict], str | None]:
 
         messages.append({
             "role": "assistant",
-            "content": redact_secrets_strict(
-                _strip_name_prefix(t["response"])),
+            "content": _for_history(redact_secrets_strict(
+                _strip_name_prefix(t["response"]))),
         })
 
     return messages, summary
+
+
+_HISTORY_ANSWER_CHARS = 1500
+
+
+def _for_history(answer: str) -> str:
+    """A written answer can be pages long; later turns need only its gist."""
+    if len(answer) <= _HISTORY_ANSWER_CHARS:
+        return answer
+    return answer[:_HISTORY_ANSWER_CHARS].rstrip() + " …"
 
 
 def _build_facts_context() -> str:

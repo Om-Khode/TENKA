@@ -9,7 +9,7 @@ Column {
         id: list
         objectName: "chatList"
         width: parent.width
-        height: Math.min(contentHeight + 22, 320)
+        height: Math.min(contentHeight + 22, 480)
         boundsBehavior: Flickable.StopAtBounds
         topMargin: 14; bottomMargin: 8; spacing: 12; clip: true
         model: notch.messages
@@ -19,6 +19,7 @@ Column {
         // pieces, the thinking footer and cards then leave a scrolled-up
         // view where it is. Sending a message and reopening go to the end.
         property bool follow: true
+        property string address: ""
         property bool placing: false
         readonly property bool atEnd: contentY + height >= originY + contentHeight - 1
         // Laid out first, so the end is where the newest row really is.
@@ -55,6 +56,7 @@ Column {
             required property string who
             required property string body
             required property string title
+            required property var blocks
             readonly property bool mine: who === "me"
             width: list.width; height: who === "notice" ? note.height : bubble.height
             Rectangle {
@@ -63,17 +65,26 @@ Column {
                 anchors.right: row.mine ? parent.right : undefined
                 anchors.left: row.mine ? undefined : parent.left
                 anchors.leftMargin: 16; anchors.rightMargin: 16
-                width: msg.width + (row.mine ? 24 : 0); height: msg.height + (row.mine ? 16 : 0)
+                width: row.mine ? msg.width + 24 : hers.width
+                height: row.mine ? msg.height + 16 : hers.height
                 radius: 12; color: row.mine ? Theme.bubble : "transparent"
                 NText {
                     id: msg
                     objectName: "bubbleText"
+                    visible: row.mine
                     anchors.centerIn: parent
-                    text: row.body; px: 13.5
+                    text: row.mine ? row.body : ""; px: 13.5
                     // Breaks inside a word too, so a long link cannot run off.
                     wrapMode: Text.Wrap
                     lineHeightMode: Text.FixedHeight; lineHeight: 20
-                    width: Math.min(implicitWidth, (list.width - 32) * (row.mine ? 0.8 : 0.92))
+                    width: Math.min(implicitWidth, (list.width - 32) * 0.8)
+                }
+                ReplyBody {
+                    id: hers
+                    visible: !row.mine
+                    width: list.width - 32
+                    parts: row.mine ? [] : row.blocks
+                    onPointedAt: function (address) { list.address = address }
                 }
             }
             Rectangle {
@@ -120,6 +131,23 @@ Column {
 
     Item {
         width: parent.width; height: box.height + 18
+        // Where a link really goes, before it is clicked. Floats over the
+        // input, taking no room of its own.
+        Rectangle {
+            objectName: "linkAddress"
+            property string address: list.address
+            visible: !!address
+            z: 1
+            x: 12; y: 6; width: parent.width - 24; height: 24; radius: 8
+            color: Theme.raised; border.color: Theme.line
+            NText {
+                x: 10; width: parent.width - 20
+                anchors.verticalCenter: parent.verticalCenter
+                text: parent.address
+                color: Theme.soft; px: 11.5
+                wrapMode: Text.NoWrap; elide: Text.ElideMiddle
+            }
+        }
         Rectangle {
             id: box
             objectName: "chatBox"
@@ -130,6 +158,9 @@ Column {
             Flickable {
                 x: 6; width: parent.width - 84; height: parent.height
                 clip: true; boundsBehavior: Flickable.StopAtBounds
+                // Text that fits is never scrolled: it starts 10px low otherwise.
+                onContentYChanged: if (contentHeight <= height && contentY !== 0) contentY = 0
+                Component.onCompleted: Qt.callLater(function () { contentY = 0 })
                 TextArea.flickable: TextArea {
                     id: entry
                     objectName: "chatEntry"

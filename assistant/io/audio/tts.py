@@ -138,6 +138,11 @@ def _format_for_tts(text: str) -> str:
     e.g. "9876543210" → "9 8 7 6 5 4 3 2 1 0"
     """
     import re
+    from ...core.speech_text import speakable
+
+    # First: markup and addresses go before anything rewrites their digits.
+    text = speakable(text)
+
     def _space_digits(match):
         return " ".join(list(match.group(0)))
     # Match standalone digit sequences of 7 or more digits
@@ -301,7 +306,8 @@ def _publish_reply(text: str) -> None:
         logger.warning("[tts] reply not published: %s", type(e).__name__)
 
 
-async def speak(text: str, bridge=None, emotion: str = "neutral") -> bool:
+async def speak(text: str, bridge=None, emotion: str = "neutral",
+                publish: bool = True) -> bool:
     """
     Convert text to speech and play it through the speakers.
 
@@ -317,7 +323,8 @@ async def speak(text: str, bridge=None, emotion: str = "neutral") -> bool:
     # Shown before it is spoken, and whether or not it can be: a reply the
     # speaker cannot play is still a reply, and the notch is where it is read.
     # The written text, not the speech-shaped one below.
-    _publish_reply(text)
+    if publish:
+        _publish_reply(text)
     from . import playback
     since = playback.since_now()
 
