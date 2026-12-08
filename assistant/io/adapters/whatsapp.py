@@ -275,12 +275,17 @@ class Adapter:
                 bridge_mod = _sys.modules.get("assistant.io.messaging_bridge")
                 if not bridge_mod:
                     return
+                reply_to = self._reply_address(chat_jid) if is_private else ""
+                if reply_to and sender_name == sender_phone:
+                    sender_name = self._resolve_sender_name(reply_to)
+
                 bridge_mod.push_notification(
                     service="whatsapp",
                     event_type="incoming_message",
                     data={
                         "sender": sender_phone,
                         "sender_name": sender_name,
+                        "reply_to": reply_to,
                         "text": text,
                         "chat": chat,
                         "chat_type": "private" if is_private else "group",
@@ -289,6 +294,23 @@ class Adapter:
                 )
         except Exception as e:
             logger.warning(f"[WA] Unexpected error in message handler: {e}", exc_info=True)
+
+    def _reply_address(self, chat_jid) -> str:
+        """The phone number a reply can go to, or "" when it is not known.
+
+        A chat may be identified by a hidden ID that is all digits and is not
+        a phone number, so it is translated and never passed on as one.
+        """
+        try:
+            if chat_jid.Server == "lid":
+                chat_jid = self._client.get_pn_from_lid(chat_jid)
+            if not _is_user_contact_jid(chat_jid):
+                return ""
+            user = chat_jid.User
+            return user if user.isdigit() and 7 <= len(user) <= 15 else ""
+        except Exception as e:
+            logger.warning(f"[WA] No phone number for this chat: {type(e).__name__}")
+            return ""
 
     def _handle_history_sync(self, event) -> None:
         """Process history sync events."""
@@ -516,6 +538,11 @@ class Adapter:
                                key=lambda c: c.get("timestamp", ""),
                                reverse=True)
         return sorted_chats[:limit]
+
+    def preview_send(self, params: dict) -> dict | str:
+        """Resolve the recipient for the user to confirm. Never sends."""
+        return self._send_message(
+            {k: v for k, v in params.items() if k != "_confirmed"})
 
     def _send_message(self, params: dict) -> dict | str:
         """

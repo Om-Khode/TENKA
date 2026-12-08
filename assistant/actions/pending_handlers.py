@@ -394,8 +394,11 @@ async def handle_pending_messaging_send(text: str, bridge=None) -> str | None:
         return None
 
     lowered = text.strip().lower()
-    is_yes = any(w in lowered for w in ("yes", "yeah", "yep", "sure", "ok", "okay", "send", "do it"))
-    is_no = any(w in lowered for w in ("no", "nope", "nah", "cancel", "don't", "dont", "never mind", "forget it"))
+    # Whole words, and a refusal wins: "don't send" contains "send".
+    is_no = bool(re.search(
+        r"\b(no|not|nope|nah|cancel|don'?t|stop|never ?mind|forget it)\b", lowered))
+    is_yes = not is_no and bool(re.search(
+        r"\b(yes|yeah|yep|sure|ok|okay|send|do it)\b", lowered))
 
     if is_yes:
         from ..io import messaging_bridge
@@ -410,8 +413,7 @@ async def handle_pending_messaging_send(text: str, bridge=None) -> str | None:
         result = messaging_bridge.execute(service, "send_message", {
             "phone": phone,
             "text": msg_text,
-            "_confirmed": "true",
-        })
+        }, confirmed=True)
 
         if result.get("ok"):
             return personality_say("msg_sent", name=resolved_name)
@@ -441,6 +443,10 @@ def _send_target(payload: dict) -> "tuple[str, str]":
     preview = payload.get("text", "")
     if len(preview) > 50:
         preview = preview[:47] + "..."
+    # A name alone can be the wrong person's; show which number it is.
+    phone = str(payload.get("phone", ""))
+    if phone and name != phone:
+        name = f"{name}, number ending {phone[-4:]}"
     return name, preview
 
 
