@@ -1971,11 +1971,11 @@ users on the most dangerous path in the system. The project rule -- TTS under
 
 ---
 
-## KI-48: The browser extension's setup token is returned as an ordinary reply
+## KI-48: ~~The browser extension's setup token is returned as an ordinary reply~~ FIXED
 
-**Priority:** Medium
-**Effort:** Small
+**Priority:** was Medium
 **Discovered:** 2026-12-06, final review of the notch build (predates it)
+**Status:** fixed, 2026-12-09. The token is shown on a private card and the console only, and a request from a paired device mints nothing. Replies recorded before the fix still hold their token; running setup again replaces it.
 
 **Symptom:** When the user asks for the extension's setup token, it comes back through the normal reply path, so it is shown in chat and can reach the places a reply reaches.
 
