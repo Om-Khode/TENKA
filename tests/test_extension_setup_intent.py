@@ -67,7 +67,6 @@ def test_setup_mints_a_credential_and_shows_the_steps(home, handler):
     msg = _run(handler({"mode": "setup"}))
     token = ews.read_token(home)
     assert token, "setup did not store a credential"
-    assert token in msg, "the token was minted but never shown to the user"
     assert "Connect" in msg or "paste" in msg.lower(), "no install steps in the reply"
 
 
@@ -106,6 +105,97 @@ def test_the_reply_does_not_overclaim_what_was_installed(home, handler):
     msg = _run(handler({"mode": "setup"})).lower()
     for overclaim in ("shortcut", "start menu", "desktop", "--remote-debugging-port"):
         assert overclaim not in msg, f"the reply claims it created a {overclaim}"
+
+
+# ─── the token is private (KI-48) ────────────────────────────────────────
+
+
+class _Bus:
+    def __init__(self):
+        self.cards, self.closed = {}, []
+
+    def secret(self, card_id, kind, title, body, forbidden_dirs, **_):
+        self.cards[card_id] = (kind, body)
+
+    def close_card(self, card_id, reason):
+        self.closed.append(card_id)
+
+
+@pytest.fixture()
+def bus(monkeypatch):
+    from assistant.io import ui_bus as ui_bus_mod
+
+    fake = _Bus()
+    monkeypatch.setattr(ui_bus_mod, "ui_bus", fake)
+    return fake
+
+
+class _Thoughts:
+    def __init__(self):
+        self.sent = []
+
+    async def send_thought(self, *args):
+        self.sent.append(" ".join(args))
+
+    async def send_keyboard(self, _on):
+        pass
+
+
+def test_the_token_goes_to_a_private_card_and_the_console_only(
+        home, handler, bus, capsys, caplog):
+    avatar = _Thoughts()
+    with caplog.at_level("DEBUG"):
+        msg = _run(handler({"mode": "setup"}, bridge=avatar))
+    token = ews.read_token(home)
+
+    assert bus.cards == {"extension_token": ("extension_token", token)}
+    assert token in capsys.readouterr().out, "no way to read it without the notch"
+    assert token not in msg, "the reply is spoken, logged and saved"
+    assert token not in " ".join(avatar.sent)
+    assert token not in caplog.text
+
+
+def test_a_device_gets_no_token_and_the_live_one_survives(
+        home, handler, bus, capsys):
+    from assistant.core.principal import current_principal
+
+    _run(handler({"mode": "setup"}))
+    before = ews.read_token(home)
+    bus.cards.clear()
+    capsys.readouterr()
+
+    mark = current_principal.set("device:phone")
+    try:
+        msg = _run(handler({"mode": "setup"}))
+    finally:
+        current_principal.reset(mark)
+
+    assert ews.read_token(home) == before, "a device replaced the live credential"
+    assert bus.cards == {} and capsys.readouterr().out == ""
+    assert before not in msg
+
+
+def test_undo_closes_the_card(home, handler, bus):
+    _run(handler({"mode": "setup"}))
+    _run(handler({"mode": "undo"}))
+    assert bus.closed == ["extension_token"], "a dead token stayed on screen"
+
+
+def test_the_notch_can_copy_the_extension_token(monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    pytest.importorskip("PySide6")
+    from PySide6.QtGui import QGuiApplication
+
+    from assistant.io.overlay.bridge import NotchBridge
+
+    app = QGuiApplication.instance() or QGuiApplication([])
+    assert app.platformName() == "offscreen"
+    notch = NotchBridge()
+    notch.write_clipboard = lambda text: True
+    notch.apply(dict(type="secret", card_id="extension_token",
+                     kind="extension_token", title="Token", body="abc",
+                     forbidden_dirs=[]))
+    assert notch.privateCard["canCopy"] is True
 
 
 # ─── status ──────────────────────────────────────────────────────────────
