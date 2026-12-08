@@ -307,7 +307,7 @@ def _publish_reply(text: str) -> None:
 
 
 async def speak(text: str, bridge=None, emotion: str = "neutral",
-                publish: bool = True) -> bool:
+                publish: bool = True, private: bool = False) -> bool:
     """
     Convert text to speech and play it through the speakers.
 
@@ -354,7 +354,8 @@ async def speak(text: str, bridge=None, emotion: str = "neutral",
     # out the newline that would otherwise let spoken text -- a slash
     # command's response, a chat reply -- forge a whole extra line in
     # debug.log. Same shape as routes/pairing.py and intent.py.
-    logger.info(f"Speaking: {redact_secrets(text)!r}")
+    # `private`: words drawn from an attached file stay out of the log.
+    logger.info(f"Speaking: {'<private reply>' if private else redact_secrets(text)!r}")
 
     # surface "Speaking" in the notch status — set RIGHT BEFORE the
     # audio actually plays (not at function entry) so the status appears
@@ -410,11 +411,12 @@ async def speak(text: str, bridge=None, emotion: str = "neutral",
         # Tell Unity we're about to start talking
         if bridge:
             await bridge.send_command("set_talking", value=True)
-            await bridge.send_command("show_subtitle", text=text)
+            await bridge.send_command("show_subtitle", text=text,
+                                      _log_payload=not private)
 
         # show Speaking NOW (synthesis is done, audio about to play)
         if _status_bus is not None:
-            try: _status_bus.set(_StatusPhase.SPEAKING, detail=text[:48])
+            try: _status_bus.set(_StatusPhase.SPEAKING, detail="" if private else text[:48])
             except Exception: pass
 
         # Play audio on a thread so asyncio doesn't skip past sd.wait()

@@ -16,12 +16,13 @@ written_turn: "contextvars.ContextVar[bool]" = contextvars.ContextVar(
     "written_turn", default=False)
 
 
-def _line(line: str, intent: str) -> "tuple[str | None, str | None]":
+def _line(line: str, intent: str, quiet: bool) -> "tuple[str | None, str | None]":
     """(the line to keep, the fallback that replaced it)."""
     body = line.lstrip()
     if not body:
         return line, None
-    cleaned = claims.strip_effect_claims(identity.strip_self_description(body), intent)
+    cleaned = claims.strip_effect_claims(
+        identity.strip_self_description(body, quiet), intent, quiet)
     if cleaned == body:
         return line, None
     if cleaned in _FALLBACKS:
@@ -29,7 +30,8 @@ def _line(line: str, intent: str) -> "tuple[str | None, str | None]":
     return line[: len(line) - len(body)] + cleaned, None
 
 
-def filter_written(text: str, intent: str = "") -> str:
+def filter_written(text: str, intent: str = "", quiet: bool = False) -> str:
+    """`quiet`: log nothing of what was dropped."""
     code = unspoken_lines(text)
     kept: list[str] = []
     dropped: "str | None" = None
@@ -37,7 +39,7 @@ def filter_written(text: str, intent: str = "") -> str:
         if i in code:
             kept.append(line)
             continue
-        keep, fallback = _line(line, intent)
+        keep, fallback = _line(line, intent, quiet)
         if keep is not None:
             kept.append(keep)
         dropped = dropped or fallback

@@ -58,6 +58,11 @@ EXAMPLES = {
     "want_settings": {"type": "want_settings"},
     "set_position": {"type": "set_position", "value": {"x": 10, "y": 0}},
     "ready": {"type": "ready"},
+    "attach": {"type": "attach", "path": "C:/notes.txt"},
+    "grab": {"type": "grab", "left": -10, "top": 0, "width": 40, "height": 20},
+    "detach": {"type": "detach"},
+    "attachment": {"type": "attachment", "state": "ready", "name": "notes.txt",
+                   "note": "TXT"},
 }
 
 

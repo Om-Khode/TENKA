@@ -208,6 +208,19 @@ async def stream_for_small_talk(
         yield chunk
 
 
+async def ask_about_image(
+    image_base64: str, prompt: str, *,
+    system_prompt: str | None = None,
+    max_tokens: int = 2048,
+) -> str:
+    """A question about a picture, answered in prose."""
+    from .router import get_vision_response
+    result = await get_vision_response(
+        image_base64, prompt, system_prompt=system_prompt, max_tokens=max_tokens,
+        text_fallback=False)
+    return result.text
+
+
 # ─── Memory Classification ──────────────────────────────────────────────────
 
 _VALID_MEMORY_TYPES = frozenset({"preference", "identity", "fact", "how_to", "blocker"})

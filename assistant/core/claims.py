@@ -262,7 +262,7 @@ def _unbacked(sentence: str, allowed: "frozenset[str]", intent: str) -> bool:
                    for a in allowed)
 
 
-def strip_effect_claims(text: str, intent: str = "") -> str:
+def strip_effect_claims(text: str, intent: str = "", quiet: bool = False) -> str:
     """Remove sentences claiming an effect, and keep everything else.
 
     `intent` decides what the turn could have produced. Returns the text unchanged when there
@@ -288,7 +288,8 @@ def strip_effect_claims(text: str, intent: str = "") -> str:
     if not dropped:
         return text
 
-    logger.info(f"[CLAIMS] Dropped unbacked effect claim: {dropped}")
+    if not quiet:
+        logger.info(f"[CLAIMS] Dropped unbacked effect claim: {dropped}")
 
     rebuilt = "".join(kept).strip()
     if not rebuilt:

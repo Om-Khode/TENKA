@@ -17,6 +17,7 @@ via the provider_registry singleton.
 import json
 import logging
 import time as _time_mod
+from .providers.base import safe_error
 from dataclasses import dataclass
 
 from .. import config
@@ -393,6 +394,7 @@ async def get_vision_response(
     system_prompt: str | None = None,
     json_mode: bool = False,
     max_tokens: int = 4096,
+    text_fallback: bool = True,
 ) -> LLMResult:
     """
     Send a screenshot image + text prompt to a vision-capable LLM.
@@ -475,7 +477,14 @@ async def get_vision_response(
                     pass
                 return llm_result
         except Exception as e:
-            logger.warning(f"[llm] WARNING: Vision failed, falling back to text-only LLM: {e}")
+            logger.warning(f"[llm] WARNING: Vision failed, falling back to text-only LLM: {safe_error(e)}")
+
+    if not text_fallback:
+        return LLMResult(
+            text="__LLM_UNAVAILABLE__", provider="none", model="none",
+            tokens_in=None, tokens_out=None,
+            latency_ms=(_time_mod.monotonic() - _call_start) * 1000,
+            fallback_depth=2)
 
     fallback_prompt = "[Vision unavailable — reasoning from text only]\n" + prompt
     return await get_llm_response(fallback_prompt, system_prompt, json_mode)
