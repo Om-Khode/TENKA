@@ -19,6 +19,7 @@ Column {
         // pieces, the thinking footer and cards then leave a scrolled-up
         // view where it is. Sending a message and reopening go to the end.
         property bool follow: true
+        property string address: ""
         property bool placing: false
         readonly property bool atEnd: contentY + height >= originY + contentHeight - 1
         // Laid out first, so the end is where the newest row really is.
@@ -83,6 +84,7 @@ Column {
                     visible: !row.mine
                     width: list.width - 32
                     parts: row.mine ? [] : row.blocks
+                    onPointedAt: function (address) { list.address = address }
                 }
             }
             Rectangle {
@@ -129,6 +131,23 @@ Column {
 
     Item {
         width: parent.width; height: box.height + 18
+        // Where a link really goes, before it is clicked. Floats over the
+        // input, taking no room of its own.
+        Rectangle {
+            objectName: "linkAddress"
+            property string address: list.address
+            visible: !!address
+            z: 1
+            x: 12; y: 6; width: parent.width - 24; height: 24; radius: 8
+            color: Theme.raised; border.color: Theme.line
+            NText {
+                x: 10; width: parent.width - 20
+                anchors.verticalCenter: parent.verticalCenter
+                text: parent.address
+                color: Theme.soft; px: 11.5
+                wrapMode: Text.NoWrap; elide: Text.ElideMiddle
+            }
+        }
         Rectangle {
             id: box
             objectName: "chatBox"

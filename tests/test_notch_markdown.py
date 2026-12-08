@@ -139,3 +139,28 @@ def test_an_untouched_code_box_says_nothing(notch):
     ev(b, type="reply", text="```py\nx = 1\n```", reply_id="m2", final=True)
     pump(120)
     assert not _item(win, "maskedNote").isVisible()
+
+
+def test_hovering_a_link_shows_its_address_without_moving_anything(notch):
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from test_notch_bridge import _mouse
+
+    b, win, host, warnings = notch
+    b.open()
+    url = "https://example.org/a-fairly-long-address"
+    ev(b, type="reply", text=url, reply_id="h", final=True)
+    pump(150)
+    lst, text = _item(win, "chatList"), _item(win, "replyText")
+    before = (lst.property("contentHeight"), lst.height(), lst.property("contentY"))
+    over = text.mapToScene(QPointF(20, 8))
+    _mouse(win, QEvent.MouseMove, over, Qt.NoButton)
+    pump(150)
+    bar = _item(win, "linkAddress")
+    assert bar.isVisible() and bar.property("address") == url
+    assert (lst.property("contentHeight"), lst.height(), lst.property("contentY")) == before
+    # Clear of the chat, so it never covers the link being pointed at.
+    assert bar.mapToScene(QPointF(0, 0)).y() >= lst.mapToScene(QPointF(0, lst.height())).y()
+    _mouse(win, QEvent.MouseMove, QPointF(2, 2), Qt.NoButton)
+    pump(150)
+    assert not bar.isVisible()
+    assert warnings == []

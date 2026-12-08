@@ -8,6 +8,9 @@ import QtQuick.Controls.Basic
 Column {
     id: reply
     property var parts: []
+    // The address under the pointer, or "". Shown by the chat, outside the
+    // messages, so that pointing at a link moves nothing.
+    signal pointedAt(string address)
     spacing: 8
 
     Repeater {
@@ -29,17 +32,9 @@ Column {
                 px: 13.5
                 text: part.isCode ? "" : part.modelData.html
                 onLinkActivated: function (link) { notch.openLink(link) }
+                onLinkHovered: function (link) { reply.pointedAt(link) }
                 HoverHandler { enabled: !!rich.hoveredLink; cursorShape: Qt.PointingHandCursor }
             }
-            // Where a link really goes, before it is clicked.
-            NText {
-                visible: !part.isCode && !!rich.hoveredLink
-                width: parent.width
-                text: rich.hoveredLink
-                color: Theme.dim; px: 11.5
-                wrapMode: Text.NoWrap; elide: Text.ElideMiddle
-            }
-
             Rectangle {
                 visible: part.isCode
                 width: parent.width
