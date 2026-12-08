@@ -193,7 +193,8 @@ def test_user_said_adds_my_row_and_opens_the_activity_card(bridge):
 
 def test_reply_pieces_build_one_message_and_the_final_replaces_them(bridge):
     ev(bridge, type="reply", text="First sentence.", reply_id="r1", final=False)
-    ev(bridge, type="reply", text="Second one.", reply_id="r1", final=False)
+    ev(bridge, type="reply", text="First sentence. Second one.", reply_id="r1",
+       final=False)
     rows = [r for r in bridge.chat_rows() if r["who"] == "tenka"]
     assert [r["body"] for r in rows] == ["First sentence. Second one."]
     assert bridge.replyText == "First sentence. Second one."

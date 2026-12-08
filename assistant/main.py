@@ -2673,11 +2673,15 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                             ", ".join(_ctx.fenced) or "none")
                 _tracker.note_context(_ctx.profile, _ctx.size_bytes)
 
+                # Typed at this machine: written in full, for reading.
+                _written = source == "chat"
+                _length = {"max_tokens": 2048} if _written else {}
+
                 if _ctx.fields or messages:
                     from .llm.prompts import build_personality_prompt
                     memory_context = _ctx.render()
                     system_prompt_with_context = (
-                        f"{build_personality_prompt()}\n\n"
+                        f"{build_personality_prompt(written=_written)}\n\n"
                         f"{memory_context}\n\n"
                         f"Use the above context to give personalized, consistent responses. "
                         f"If the user's name is known, use it naturally. "
@@ -2689,9 +2693,14 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                         transcription,
                         system_prompt=system_prompt_with_context,
                         messages=messages if messages else None,
+                        **_length,
                     )
                 else:
-                    _stream = llm.stream_for_small_talk(transcription)
+                    if _written:
+                        from .llm.prompts import build_personality_prompt
+                        _length["system_prompt"] = build_personality_prompt(
+                            written=_written)
+                    _stream = llm.stream_for_small_talk(transcription, **_length)
 
                 _use_streaming = True
                 _tracker.action_dispatched = intent_result.intent
@@ -3039,9 +3048,15 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
 
                 if source in _LOCAL_SOURCES:
                     _t0_tts = _time.monotonic()
-                    success, response_text = await speak_streaming(
-                        _resumed_stream(), bridge, emotion=emotion
-                    )
+                    if _written:
+                        from .io.audio.written import write_reply
+                        success, response_text = await write_reply(
+                            _resumed_stream(), bridge, emotion=emotion,
+                            intent=intent_result.intent)
+                    else:
+                        success, response_text = await speak_streaming(
+                            _resumed_stream(), bridge, emotion=emotion
+                        )
                     _tracker.latency_tts_ms = int(
                         (_time.monotonic() - _t0_tts) * 1000)
 
@@ -3067,9 +3082,12 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                 # which `speak_streaming` builds from the raw token stream on a
                 # separate path -- so without it the stored and logged text
                 # would say something she never said aloud.
+                # A written reply was filtered line by line already; the
+                # filters here would flatten its layout.
                 try:
                     from .core.identity import strip_self_description
-                    response_text = strip_self_description(response_text)
+                    if not _written:
+                        response_text = strip_self_description(response_text)
                 except Exception as e:
                     logger.debug(f"[IDENTITY] filter skipped: {e}")
 
@@ -3078,8 +3096,9 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                 # above for the three live claims this closes.
                 try:
                     from .core.claims import strip_effect_claims
-                    response_text = strip_effect_claims(
-                        response_text, intent_result.intent)
+                    if not _written:
+                        response_text = strip_effect_claims(
+                            response_text, intent_result.intent)
                 except Exception as e:  # never lose a reply to the filter
                     logger.debug(f"[CLAIMS] filter skipped: {e}")
 

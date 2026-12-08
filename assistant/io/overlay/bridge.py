@@ -596,12 +596,8 @@ class NotchBridge(QObject):
         if i < 0:
             self._messages.append({"who": "tenka", "body": text,
                                    "reply_id": reply_id})
-        elif not final:
-            # A piece: pieces are sentences, joined as the final will be.
-            body = self._messages.rows()[i]["body"]
-            text = f"{body} {text}" if body else text
-            self._messages.update(i, body=text)
         else:
+            # Always the whole reply so far: joining would lose its layout.
             self._messages.update(i, body=text)
         self._reply = text
         self._voice = True

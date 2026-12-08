@@ -175,12 +175,26 @@ def _build_identity_block() -> str:
     return _IDENTITY_BLOCK.format(name=config.ASSISTANT_NAME_DISPLAY)
 
 
+_SPOKEN_LENGTH_RULE = (
+    "- Keep responses to 1-3 sentences. You talk out loud, so be concise.\n"
+)
+
+_WRITTEN_RULES = (
+    "\n\nThis message was typed and your answer is read on screen. Any rule "
+    "about keeping replies short because you speak out loud does not apply. "
+    "Answer as fully as the question needs, and keep small talk short. Use "
+    "markdown: fenced code blocks with a language for code and commands, lists "
+    "and tables where they help. Open with a plain sentence that sums up the "
+    "answer, because that is what gets said aloud."
+)
+
+
 def _build_personality_rules(emotion_mode: str) -> str:
     """Build personality rules block. Emotion tag rule only for 'full' mode."""
     rules = (
         "\nRules:\n"
         "- NEVER start a response with your name. Just respond directly.\n"
-        "- Keep responses to 1-3 sentences. You talk out loud, so be concise.\n"
+        f"{_SPOKEN_LENGTH_RULE}"
         # A class, not two phrases. This line used to read "Don't say 'as an
         # AI' or 'I'm just a program'", and she said "I'm a program, not a
         # person" -- one word away from the banned string and straight through
@@ -346,7 +360,15 @@ def _build_preference_prompt_block() -> str:
         return ""
 
 
-def build_personality_prompt() -> str:
+def build_personality_prompt(written: bool = False) -> str:
+    """The personality prompt; `written` for an answer that will be read."""
+    prompt = _build_spoken_prompt()
+    if not written:
+        return prompt
+    return prompt.replace(_SPOKEN_LENGTH_RULE, "") + _WRITTEN_RULES
+
+
+def _build_spoken_prompt() -> str:
     """Build the full personality system prompt.
 
     Combines:

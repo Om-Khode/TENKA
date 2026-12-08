@@ -300,7 +300,7 @@ async def speak_streaming(
 
     def _on_sentence(sentence: str) -> None:
         spoken.append(sentence)
-        ui_bus.reply(sentence, reply_id, final=False)
+        ui_bus.reply(" ".join(spoken), reply_id, final=False)
 
     def _publish_final() -> None:
         try:

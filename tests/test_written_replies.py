@@ -1,0 +1,173 @@
+"""A typed question gets a written answer; aloud she says only the gist.
+
+No model, no audio device: the stream and `tts.speak` are fakes.
+
+Run with:  py -3.11 -m pytest tests/test_written_replies.py -v
+"""
+import asyncio
+import pathlib
+import sys
+
+import pytest
+
+_ROOT = pathlib.Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from assistant.core.speech_text import speakable, spoken_lead  # noqa: E402
+from assistant.core.written import filter_written  # noqa: E402
+
+_CODE = "Here is the script.\n\n```python\nprint('hi')\n```\n\nRun it with Python."
+
+
+# ─── What is said aloud ──────────────────────────────────────────────────────
+
+def test_plain_speech_is_left_alone():
+    text = "It's 9:26 PM. Don't be late, a_b_c and 2 * 3."
+    assert speakable(text) == text
+
+
+def test_marks_code_tables_and_addresses_are_not_read_out():
+    said = speakable(
+        "# Title\n**Bold** and *soft* with `x = 1`.\n- first\n- second\n"
+        "See [the docs](https://example.org/a/b?c=1) or https://www.youtube.com/watch?v=abc.\n"
+        "| a | b |\n|---|---|\n| 1 | 2 |\n```\nsecret_code()\n```")
+    for gone in ("#", "**", "`", "|", "https", "watch?v", "secret_code", "- "):
+        assert gone not in said, gone
+    for kept in ("Title", "Bold", "soft", "x = 1", "first", "the docs", "youtube.com"):
+        assert kept in said, kept
+
+
+def test_a_short_plain_answer_is_said_whole():
+    assert spoken_lead("Sure. It is Tuesday.") == "Sure. It is Tuesday."
+
+
+def test_code_is_announced_not_read():
+    said = spoken_lead(_CODE)
+    assert said == "Here is the script. The rest is on screen."
+
+
+def test_a_long_answer_is_cut_at_a_sentence():
+    said = spoken_lead("This sentence has some words in it. " * 40)
+    assert said.endswith("The rest is on screen.")
+    assert len(said) < 340 and "it. The rest" in said
+
+
+def test_code_alone_still_says_something():
+    assert spoken_lead("```\nx\n```") == "It's on screen."
+
+
+# ─── What is shown ───────────────────────────────────────────────────────────
+
+def test_filtering_keeps_the_layout_and_the_code():
+    text = "Intro.\n\n- one\n    - nested\n\n```python\nif x:\n    y()\n```"
+    assert filter_written(text, "small_talk") == text
+
+
+def test_filtering_still_drops_a_false_claim():
+    from assistant.core import claims
+
+    bad = "I've sent the email to him."
+    assert claims.strip_effect_claims(bad, "small_talk") != bad, "control"
+    shown = filter_written(f"Here is a draft.\n{bad}\nChange what you like.",
+                           "small_talk")
+    assert bad not in shown
+    assert "Here is a draft." in shown and "Change what you like." in shown
+
+
+# ─── The turn ────────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def fakes(monkeypatch):
+    from assistant.io.audio import tts
+    from assistant.io.ui_bus import ui_bus
+
+    shown, said = [], []
+    monkeypatch.setattr(ui_bus, "reply",
+                        lambda text, rid, final=True, **k: shown.append((text, rid, final)))
+
+    async def _speak(text, bridge=None, emotion="neutral", publish=True):
+        said.append((text, publish))
+        return True
+
+    monkeypatch.setattr(tts, "speak", _speak)
+    return shown, said
+
+
+async def _tokens(*parts):
+    for part in parts:
+        yield part
+
+
+@pytest.mark.asyncio
+async def test_the_answer_appears_as_it_is_written_and_only_the_lead_is_said(fakes):
+    from assistant.io.audio.written import write_reply
+
+    shown, said = fakes
+    ok, text = await asyncio.wait_for(write_reply(_tokens(
+        "Here is the ", "script.\n\n```py", "thon\nprint('hi')\n",
+        "```\n\nRun it with Python."), intent="small_talk"), 10)
+    assert ok and text == _CODE
+    assert shown[-1] == (_CODE, shown[0][1], True)
+    assert len(shown) > 1 and not any(final for _, _, final in shown[:-1])
+    assert all(_CODE.startswith(t.rstrip()) for t, _, _ in shown)
+    assert said == [("Here is the script. The rest is on screen.", False)]
+
+
+@pytest.mark.asyncio
+async def test_half_a_word_is_never_shown(fakes):
+    """A secret split across chunks must reach the mask in one piece."""
+    from assistant.io.audio.written import write_reply
+
+    shown, _ = fakes
+    await asyncio.wait_for(write_reply(
+        _tokens("The key is sk-abc", "def123. ", "Done."), intent="small_talk"), 10)
+    for text, _, final in shown:
+        assert "sk-abc" not in text or "sk-abcdef123" in text
+
+
+@pytest.mark.asyncio
+async def test_stop_ends_the_writing(fakes):
+    from assistant.io.audio import playback
+    from assistant.io.audio.written import write_reply
+
+    shown, _ = fakes
+
+    async def _stream():
+        yield "First line.\n"
+        playback.stop()
+        yield "Second line.\n"
+        yield "Third line.\n"
+
+    ok, text = await asyncio.wait_for(write_reply(_stream(), intent="small_talk"), 10)
+    assert text == "First line."
+
+
+@pytest.mark.asyncio
+async def test_speak_can_stay_off_the_screen(monkeypatch):
+    from assistant.io.audio import tts
+
+    shown = []
+    monkeypatch.setattr(tts, "_publish_reply", shown.append)
+    monkeypatch.setattr(tts, "_pipeline", None)
+    monkeypatch.setattr(tts, "init_tts", lambda *a: False)
+    await asyncio.wait_for(tts.speak("Quiet one.", publish=False), 10)
+    assert shown == []
+
+
+# ─── The prompt and the wiring ───────────────────────────────────────────────
+
+def test_only_a_written_prompt_drops_the_spoken_length_rule():
+    from assistant.llm.prompts import build_personality_prompt
+
+    spoken, written = build_personality_prompt(), build_personality_prompt(written=True)
+    rule = "Keep responses to 1-3 sentences"
+    assert rule in spoken and rule not in written
+    assert "markdown" in written and "markdown" not in spoken
+
+
+def test_the_pipeline_writes_only_for_a_typed_local_turn():
+    src = (_ROOT / "assistant" / "main.py").read_text(encoding="utf-8")
+    assert '_written = source == "chat"' in src
+    assert "build_personality_prompt(written=_written)" in src
+    assert "write_reply(" in src

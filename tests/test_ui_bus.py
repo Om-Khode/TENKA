@@ -131,8 +131,9 @@ async def test_speak_streaming_publishes_deltas_then_one_final(events, mute):
     assert len({r["reply_id"] for r in replies}) == 1, "one reply, one id"
     for part in ("first sentence", "second one", "Done now."):
         assert part in finals[0]["text"]
-    assert "".join(d["text"] for d in deltas).replace(" ", "") == \
-        finals[0]["text"].replace(" ", "")
+    texts = [d["text"] for d in deltas]
+    assert all(b.startswith(a) for a, b in zip(texts, texts[1:])), "each is all so far"
+    assert texts[-1] == finals[0]["text"]
 
 
 @pytest.mark.asyncio
@@ -441,6 +442,11 @@ async def test_a_small_talk_turn_takes_no_lock(turn, events, monkeypatch):
         said.append("".join(parts))
         return True, said[-1]
     monkeypatch.setattr(streaming, "speak_streaming", _speak_streaming)
+
+    async def _write_reply(tokens, bridge=None, emotion="neutral", intent=""):
+        return await _speak_streaming(tokens)
+    from assistant.io.audio import written
+    monkeypatch.setattr(written, "write_reply", _write_reply)
     _detect_as(monkeypatch, "small_talk")
 
     await turn("how are you", _local_grants(), source="chat")
