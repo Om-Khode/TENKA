@@ -817,7 +817,7 @@ def _item(win, name):
     raise AssertionError(f"no {name} in the scene")
 
 
-def _fill_chat(b, n=40):
+def _fill_chat(b, n=60):
     for i in range(n):
         b.apply(dict(type="reply", text=f"line {i} " * (1 + i % 7),
                      reply_id=f"r{i}", final=True))
@@ -1597,3 +1597,11 @@ def test_a_long_unbroken_message_wraps_inside_its_bubble(notch):
     bubble = _item(win, "bubbleText")     # walked by childItems: stays alive
     assert bubble.property("contentWidth") <= width
     assert bubble.property("lineCount") > 1
+
+
+def test_an_untouched_input_sits_where_a_typed_one_does(notch):
+    b, win, host, _ = notch
+    b.open()
+    pump(120)
+    flick = _item(win, "chatEntry").parentItem().parentItem()
+    assert flick.property("contentY") == 0

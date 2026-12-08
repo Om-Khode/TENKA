@@ -64,7 +64,8 @@ from PySide6.QtCore import (QAbstractListModel, QByteArray, QMimeData,
                             QModelIndex, QObject, Qt, QTimer, QUrl, Property,
                             Signal, Slot)
 
-from . import secret_file
+from ...core.speech_text import speakable
+from . import markdown, secret_file
 from .secret_file import FileRefused
 
 MAX_MESSAGES = 200
@@ -203,12 +204,22 @@ def settings_groups(rows: list) -> list:
     return [{"title": title, "rows": items} for title, items in groups.items()]
 
 
+def _open_url(url: str) -> None:
+    from PySide6.QtGui import QDesktopServices
+    QDesktopServices.openUrl(QUrl(url))
+
+
+def _set_clipboard(text: str) -> None:
+    from PySide6.QtGui import QGuiApplication
+    QGuiApplication.clipboard().setText(text)
+
+
 # ─── Chat history ────────────────────────────────────────────────────────────
 
 class ChatModel(QAbstractListModel):
     """Rows: `who` is "me", "tenka" or "notice"; `title` only for notices."""
 
-    _ROLES = ("who", "body", "title", "kind")
+    _ROLES = ("who", "body", "title", "kind", "blocks")
 
     def __init__(self, cap: int = MAX_MESSAGES, parent: QObject | None = None):
         super().__init__(parent)
@@ -224,7 +235,12 @@ class ChatModel(QAbstractListModel):
             return None
         offset = role - Qt.UserRole - 1
         if 0 <= offset < len(self._ROLES):
-            return self._rows[index.row()].get(self._ROLES[offset], "")
+            row = self._rows[index.row()]
+            if self._ROLES[offset] == "blocks":
+                # Only her words are formatted; yours are shown as typed.
+                return (list(markdown.blocks(row["body"]))
+                        if row["who"] == "tenka" else [])
+            return row.get(self._ROLES[offset], "")
         return None
 
     def roleNames(self):  # noqa: N802 (Qt name)
@@ -308,6 +324,9 @@ class NotchBridge(QObject):
         self._tab = "chat"
         self._transcript = ""
         self._reply = ""
+        # Replaced by tests: neither a browser nor the clipboard is touched there.
+        self.open_url = _open_url
+        self.set_clipboard = _set_clipboard
         self._voice = False             # the activity card shows a spoken exchange
         self._cards: "OrderedDict[str, dict]" = OrderedDict()
         self._private: dict[str, dict] = {}
@@ -599,7 +618,7 @@ class NotchBridge(QObject):
         else:
             # Always the whole reply so far: joining would lose its layout.
             self._messages.update(i, body=text)
-        self._reply = text
+        self._reply = speakable(text) or text
         self._voice = True
         self._open_activity()
 
@@ -951,6 +970,19 @@ class NotchBridge(QObject):
             del self._cards[card_id]
             self._settle()
             self.changed.emit()
+
+    @Slot(str)
+    def openLink(self, url: str) -> None:  # noqa: N802 (QML name)
+        """A link in a reply was clicked."""
+        if self._locked or not markdown.web_link(url):
+            return
+        self.open_url(url)
+
+    @Slot(str)
+    def copyText(self, text: str) -> None:  # noqa: N802 (QML name)
+        """A code box's Copy."""
+        if not self._locked and text:
+            self.set_clipboard(text)
 
     @Slot(str, "QVariant")
     def setValue(self, key: str, value: object) -> None:  # noqa: N802 (QML name)
