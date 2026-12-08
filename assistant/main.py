@@ -74,6 +74,7 @@ from .overlay_manager import overlay_manager
 from .notch_control import NotchControl, StudioStatus
 from .quick_settings import default_quick_settings
 from .io.audio.streaming import stop_streaming
+from .io.audio import playback as _playback
 
 # ─── Logging Setup ────────────────────────────────────────────────────────────
 
@@ -1597,14 +1598,19 @@ async def process_text_from_queue(source: str, transcription: str, bridge: Unity
             return None
         return again
 
-    with ui_bus.turn():
-        return await _run_turn(
-            grants=frozenset() if grants is None else grants,
-            principal=principal,
-            raise_context=raise_context,
-            work=_work,
-            label=f"pipeline:{source}",
-        )
+    # A Stop pressed from here on silences what this turn says.
+    _mark_token = _playback.turn_mark.set(_playback.mark())
+    try:
+        with ui_bus.turn():
+            return await _run_turn(
+                grants=frozenset() if grants is None else grants,
+                principal=principal,
+                raise_context=raise_context,
+                work=_work,
+                label=f"pipeline:{source}",
+            )
+    finally:
+        _playback.turn_mark.reset(_mark_token)
 
 
 async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,

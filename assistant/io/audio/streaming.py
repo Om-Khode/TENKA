@@ -5,11 +5,12 @@ Stage 2 (TTS Worker):  sentence queue → Kokoro generation → audio queue
 Stage 3 (Audio Player): audio queue → sounddevice playback + bridge subtitles
 
 Barge-in: stop_streaming() sets a threading.Event that the audio player
-polls — sd.stop() is called from the SAME thread as sd.play(), avoiding
+polls — the playing thread aborts its own stream, avoiding
 concurrent PortAudio access.
 """
 
 import asyncio
+import contextvars
 import logging
 import threading
 from collections.abc import AsyncGenerator, Callable
@@ -18,6 +19,7 @@ import numpy as np
 import sounddevice as sd
 
 from ... import config
+from . import playback
 from .sentence_buffer import SentenceBuffer
 from .tts import (
     _format_for_tts,
@@ -189,44 +191,8 @@ async def _tts_worker(
 
 
 def _play_interruptible(audio: np.ndarray, sr: int) -> None:
-    """Play audio via an explicit OutputStream, polling _stop_event for abort.
-
-    We create the OutputStream ourselves so we hold a direct reference to
-    it — sd.play() does not expose the stream it creates, so the old
-    getattr(sd, "_last_stream") approach returned None every time.
-    """
-    data = audio.reshape(-1, 1) if audio.ndim == 1 else audio
-    duration = len(data) / sr
-    finished = threading.Event()
-    position = [0]
-
-    def _callback(outdata, frames, _time_info, _status):
-        end = position[0] + frames
-        if end >= len(data):
-            chunk = len(data) - position[0]
-            outdata[:chunk] = data[position[0]:]
-            outdata[chunk:] = 0
-            raise sd.CallbackStop()
-        outdata[:] = data[position[0]:end]
-        position[0] = end
-
-    stream = sd.OutputStream(
-        samplerate=sr,
-        channels=data.shape[1],
-        dtype=data.dtype,
-        callback=_callback,
-        finished_callback=finished.set,
-    )
-    stream.start()
-
-    while not finished.is_set():
-        if _stop_event.is_set():
-            stream.abort()
-            stream.close()
-            return
-        finished.wait(0.01)
-
-    stream.close()
+    """Play one chunk; barge-in sets `_stop_event`, Stop counts in playback."""
+    playback.play(audio, sr, since=playback.since_now(), cancel=_stop_event)
 
 
 # ─── Stage 3: Audio Player ───────────────────────────────────────────────────
@@ -265,8 +231,10 @@ async def _audio_player(
             logger.info(f'[streaming] Playing: "{text[:50]}..."')
 
             loop = asyncio.get_running_loop()
+            # The turn's context goes along: it holds the stop mark.
             await loop.run_in_executor(
                 None,
+                contextvars.copy_context().run,
                 _play_interruptible, audio, config.TTS_SAMPLE_RATE,
             )
 
@@ -383,25 +351,16 @@ async def speak_streaming(
 async def stop_streaming():
     """Stop both streaming AND one-shot TTS playback.
 
-    Streaming: sets the shared _stop_event (read by _play_interruptible
-    and _audio_player) and cancels the active pipeline tasks.
-
-    One-shot (tts.speak): the audio is queued via sounddevice.play(); we
-    call sounddevice.stop() to abort it immediately. This is what makes
-    ESC silence small-talk replies, proactive nudges, and reminders
-    (none of which go through the streaming pipeline).
+    Makes no PortAudio call: each player aborts its own stream when it sees
+    the stop (see `playback`, KI-44).
     """
     global _active_tasks
     _stop_event.set()
+    playback.stop()
     for task in _active_tasks:
         if not task.done():
             task.cancel()
     _active_tasks = []
-    # Kill any one-shot sounddevice playback (non-streaming TTS path).
-    try:
-        sd.stop()
-    except Exception:
-        pass
 
 
 def is_speaking() -> bool:
