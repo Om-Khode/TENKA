@@ -122,7 +122,8 @@ def _parse_intent_response(raw: str, original_text: str) -> IntentResult:
     json_str = extract_json_object(raw)
 
     if not json_str:
-        logger.warning(f"No JSON found in LLM response: {raw}")
+        # The reply can repeat what the person pasted.
+        logger.warning(f"No JSON found in LLM response: {redact_secrets(raw)!r}")
         return IntentResult(intent="small_talk", response=original_text)
 
     try:

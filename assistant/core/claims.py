@@ -132,6 +132,20 @@ _PRONOUN_CLAIM = re.compile(
     re.IGNORECASE,
 )
 
+# A login or a link to an account. Conversational turns only, like the two
+# above: nothing there can have signed in to anything.
+_LOGIN_CLAIM = re.compile(
+    r"\bi(?:'?ve|'?m|\s+have|\s+am)?\s+(?:(?:just|already|now|successfully)\s+)*"
+    r"(?:authenticated|authori[sz]ed|logged\s+in|signed\s+in"
+    r"|(?:connected|linked)\s+(?:to\s+)?(?:your|the)\s+(?:account|app|service)"
+    r"|[^.!?\n]{0,80}?\bexchanged\b[^.!?\n]{0,40}?\btoken)\b"
+    # "<Name> authentication is complete" -- only as the start of the sentence,
+    # so "once authentication is complete" survives.
+    r"|^\s*(?!(?:once|when|after|if|until|before|while)\b)(?:\w+\s+)?(?:authentication|authori[sz]ation|login|sign-?in|setup)\s+"
+    r"(?:is|was|has\s+been)\s+(?:now\s+)?(?:complete|successful|saved|done)\b",
+    re.IGNORECASE,
+)
+
 # There is deliberately no "but it was phrased as an offer" escape hatch.
 #
 # One existed, and a mutation proved it did nothing: removing it changed no
@@ -232,7 +246,8 @@ def _unbacked(sentence: str, allowed: "frozenset[str]", intent: str) -> bool:
     """Is this sentence an effect claim `intent` cannot back?"""
     if intent in _CONVERSATIONAL and (
             _BARE_COMPLETION.search(sentence)
-            or _PRONOUN_CLAIM.search(sentence)):
+            or _PRONOUN_CLAIM.search(sentence)
+            or _LOGIN_CLAIM.search(sentence)):
         return True
     match = _CLAIM.search(sentence)
     if not match:

@@ -1824,8 +1824,9 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                     else "That question expired. Ask me again.")
             _tracker.intent_detected = mem_intent
             _tracker.action_outcome = "success" if answered else "skipped"
+            mood, resp = llm.parse_emotion_tag(resp)
             if source in _LOCAL_SOURCES:
-                await tts.speak(resp, bridge, emotion="neutral")
+                await tts.speak(resp, bridge, emotion=mood or "neutral")
             # A restore has already closed the database; see the pending chain.
             from .core import shutdown_signal
             if shutdown_signal.is_requested():

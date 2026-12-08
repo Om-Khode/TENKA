@@ -188,6 +188,21 @@ async def handle_pending_oauth_setup(text: str, bridge=None) -> str | None:
     step     = _act.pending_oauth_setup.payload["step"]
     text_low = text.strip().lower()
 
+    from .backup_pending import _is_cancel
+    if _is_cancel(text):
+        _act.pending_oauth_setup.clear()
+        return f"Okay, {service.title()} setup is cancelled."
+
+    # Every step below advances or re-asks, and either can take minutes.
+    _act.pending_oauth_setup.touch()
+
+    # Keys and codes hold no spaces, so a sentence is not one of them.
+    wanted = {"client_id": "client ID", "client_secret": "client secret",
+              "auth_code": "code"}.get(step)
+    if wanted and len(text.split()) > 1:
+        return (f"I'm still waiting for the {service.title()} {wanted}. "
+                f"Paste it, or say cancel.")
+
     # — Step: has_app
     if step == "has_app":
         existing_cid = credentials.get_credential(service, "client_id")
@@ -224,10 +239,11 @@ async def handle_pending_oauth_setup(text: str, bridge=None) -> str | None:
             if dev_url:
                 open_setup_page(dev_url)
             _act.pending_oauth_setup.payload["step"] = "client_id"
+            redirect_uri = _act.pending_oauth_setup.payload["redirect_uri"]
             return (
                 f"I've opened the {service.title()} developer dashboard. "
-                f"Create a new app, set the redirect URI to http://127.0.0.1:8888/callback, "
-                f"then paste your client ID here."
+                f"Create a new app, add the redirect URI shown in the chat, "
+                f"then paste your client ID here.\n\n```\n{redirect_uri}\n```"
             )
         else:
             return f"Sorry, do you already have a {service.title()} developer app? Please say yes or no."
@@ -306,8 +322,8 @@ async def handle_pending_oauth_setup(text: str, bridge=None) -> str | None:
                 _act.pending_oauth_setup.payload["step"] = "auth_code"
                 return (
                     f"The redirect URI doesn't match your {service.title()} app settings. "
-                    f"Go to your developer console and add {redirect_uri} "
-                    f"to the Authorized redirect URIs, then paste a new code."
+                    f"Go to your developer console, add the redirect URI shown in "
+                    f"the chat, then paste a new code.\n\n```\n{redirect_uri}\n```"
                 )
             elif error_detail == "invalid_client":
                 _act.pending_oauth_setup.clear()
