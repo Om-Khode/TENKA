@@ -57,9 +57,11 @@ class _User32:
     def BringWindowToTop(self, _hwnd):
         pass
 
-    def keybd_event(self, _key, _scan, flags, _extra):
-        self.alt_down = not flags
-        self.calls.append("alt-down" if self.alt_down else "alt-up")
+    def keybd_event(self, key, _scan, flags, _extra):
+        name = {0x12: "alt", 0xE8: "mask"}[key]
+        if key == 0x12:
+            self.alt_down = not flags
+        self.calls.append(f"{name}-{'up' if flags else 'down'}")
 
     def SetForegroundWindow(self, hwnd):
         self.calls.append("set")
@@ -93,16 +95,17 @@ def test_a_window_already_in_front_is_left_alone():
     assert user32.calls == []
 
 
-def test_a_refused_request_is_retried_with_alt():
-    user32 = _User32(yields_to="alt")
-    assert _front(user32) is True
-    assert user32.calls == ["set", "alt-down", "set", "alt-up"]
-
-
-def test_attaching_is_the_last_resort_and_is_undone():
+def test_a_refused_request_is_retried_without_a_key_first():
     user32 = _User32(yields_to="attach")
     assert _front(user32) is True
-    assert user32.calls[-3:] == ["attach=True", "set", "attach=False"]
+    assert user32.calls == ["set", "attach=True", "set", "attach=False"]
+
+
+def test_alt_is_the_last_resort_and_cannot_open_a_menu():
+    user32 = _User32(yields_to="alt")
+    assert _front(user32) is True
+    assert user32.calls[-5:] == [
+        "alt-down", "set", "mask-down", "mask-up", "alt-up"]
 
 
 def test_a_dialog_owned_by_the_window_counts_as_in_front():
