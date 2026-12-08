@@ -167,6 +167,11 @@ SHORT and FLAT — under 40 lines. No classes, no nested functions.
 Use .get() for ALL dict access on API data. Never bracket notation.
 PARAM_* values are human-readable NAMES, not IDs — always resolve names to IDs first.
 Case-insensitive matching: name.lower() in target.lower().
+Never take the first search result unchecked: search ranking is not a name match.
+Ask for several (10), pick the one whose name equals what was asked for, else the
+first whose name contains it; if none does, print that it was not found.
+After acting, print the name of what was actually picked (and its maker, if the
+data has one), read from the result, never the words that were asked for.
 Encode all output as UTF-8. Use sys.stdout.reconfigure(encoding='utf-8') at top.
 For user-owned data, query the user's own library first — not public search.
 Available vs active state. Many APIs distinguish "available" (known/registered)

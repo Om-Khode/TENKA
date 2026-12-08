@@ -146,3 +146,11 @@ def test_a_chat_reply_cannot_claim_a_login_happened(text):
 ])
 def test_talking_about_logins_is_still_allowed(text):
     assert not claims.claims_an_effect(text, "small_talk")
+
+
+def test_the_code_writer_is_told_to_check_what_it_picked():
+    from assistant.code_executor.prompts import _CODE_GEN_SYSTEM_PROMPT_TIER2 as rules
+
+    rules = " ".join(rules.split())
+    assert "Never take the first search result unchecked" in rules
+    assert "print the name of what was actually picked" in rules
