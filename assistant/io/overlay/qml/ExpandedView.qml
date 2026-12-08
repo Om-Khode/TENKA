@@ -19,7 +19,6 @@ Column {
                 current: notch.tab
                 onPicked: function (value) { notch.selectTab(value) }
             }
-            SpeakerButton { objectName: "speakerButton"; anchors.verticalCenter: parent.verticalCenter }
             Chevron { anchors.verticalCenter: parent.verticalCenter }
         }
     }
