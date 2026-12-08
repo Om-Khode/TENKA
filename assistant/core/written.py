@@ -2,10 +2,10 @@
 
 `identity` and `claims` rebuild the text they are given and trim it, which is
 right for speech and would flatten a list or a code block. Here they see one
-line of prose at a time, and never the inside of a code fence.
+line of prose at a time, and never a line of code or of a table.
 """
 from . import claims, identity
-from .speech_text import FENCE
+from .speech_text import unspoken_lines
 
 _FALLBACKS = (identity._FALLBACK, claims._FALLBACK)
 
@@ -24,26 +24,18 @@ def _line(line: str, intent: str) -> "tuple[str | None, str | None]":
 
 
 def filter_written(text: str, intent: str = "") -> str:
-    out: list[str] = []
+    code = unspoken_lines(text)
+    kept: list[str] = []
     dropped: "str | None" = None
-
-    def _prose(chunk: str) -> None:
-        nonlocal dropped
-        kept = []
-        for line in chunk.split("\n"):
-            keep, fallback = _line(line, intent)
-            if keep is not None:
-                kept.append(keep)
-            dropped = dropped or fallback
-        out.append("\n".join(kept))
-
-    at = 0
-    for block in FENCE.finditer(text):
-        _prose(text[at:block.start()])
-        out.append(block.group(0))
-        at = block.end()
-    _prose(text[at:])
-    result = "".join(out)
+    for i, line in enumerate(text.split("\n")):
+        if i in code:
+            kept.append(line)
+            continue
+        keep, fallback = _line(line, intent)
+        if keep is not None:
+            kept.append(keep)
+        dropped = dropped or fallback
+    result = "\n".join(kept)
     if dropped and not result.strip():
         return dropped
     return result

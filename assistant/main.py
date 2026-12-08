@@ -3649,11 +3649,21 @@ async def _build_conversation_messages() -> tuple[list[dict], str | None]:
 
         messages.append({
             "role": "assistant",
-            "content": redact_secrets_strict(
-                _strip_name_prefix(t["response"])),
+            "content": _for_history(redact_secrets_strict(
+                _strip_name_prefix(t["response"]))),
         })
 
     return messages, summary
+
+
+_HISTORY_ANSWER_CHARS = 1500
+
+
+def _for_history(answer: str) -> str:
+    """A written answer can be pages long; later turns need only its gist."""
+    if len(answer) <= _HISTORY_ANSWER_CHARS:
+        return answer
+    return answer[:_HISTORY_ANSWER_CHARS].rstrip() + " …"
 
 
 def _build_facts_context() -> str:

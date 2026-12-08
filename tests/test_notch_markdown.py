@@ -121,3 +121,21 @@ def test_markup_in_a_reply_reaches_rich_text_only_as_words(notch):
     rich = [text for fmt, text in _texts_in_scene(win) if fmt != 0 and text]
     assert rich, "walked nothing"
     assert not any("<img" in t or "<b>bold" in t or "href='x'" in t for t in rich)
+
+
+def test_a_code_box_says_when_masking_changed_it(notch):
+    b, win, host, warnings = notch
+    b.open()
+    ev(b, type="reply", text="```py\napi_key = [REDACTED]\n```", reply_id="m1",
+       final=True)
+    pump(120)
+    assert _item(win, "maskedNote").isVisible()
+    assert warnings == []
+
+
+def test_an_untouched_code_box_says_nothing(notch):
+    b, win, host, warnings = notch
+    b.open()
+    ev(b, type="reply", text="```py\nx = 1\n```", reply_id="m2", final=True)
+    pump(120)
+    assert not _item(win, "maskedNote").isVisible()

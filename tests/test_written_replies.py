@@ -31,7 +31,7 @@ def test_marks_code_tables_and_addresses_are_not_read_out():
     said = speakable(
         "# Title\n**Bold** and *soft* with `x = 1`.\n- first\n- second\n"
         "See [the docs](https://example.org/a/b?c=1) or https://www.youtube.com/watch?v=abc.\n"
-        "| a | b |\n|---|---|\n| 1 | 2 |\n```\nsecret_code()\n```")
+        "\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```\nsecret_code()\n```")
     for gone in ("#", "**", "`", "|", "https", "watch?v", "secret_code", "- "):
         assert gone not in said, gone
     for kept in ("Title", "Bold", "soft", "x = 1", "first", "the docs", "youtube.com"):
@@ -171,3 +171,51 @@ def test_the_pipeline_writes_only_for_a_typed_local_turn():
     assert '_written = source == "chat"' in src
     assert "build_personality_prompt(written=_written)" in src
     assert "write_reply(" in src
+
+
+# ─── Found in review ─────────────────────────────────────────────────────────
+
+_CLAIM = "I've sent the email to him."
+
+
+@pytest.mark.parametrize("opening", [
+    "```ok``` is how you write code.", "~~~ is a tilde fence mark, ~~~ twice."])
+def test_inline_backticks_do_not_switch_the_filters_off(opening):
+    from assistant.io.overlay.markdown import blocks
+
+    shown = filter_written(f"{opening}\n{_CLAIM}", "small_talk")
+    if all(b["kind"] == "text" for b in blocks(f"{opening}\n{_CLAIM}")):
+        assert _CLAIM not in shown
+
+
+@pytest.mark.parametrize("code", [
+    f"````md\n```\nx\n```\n{_CLAIM}\n````",
+    f"Intro.\n\n    {_CLAIM}\n    y()\n",
+])
+def test_what_is_drawn_as_code_is_never_edited(code):
+    assert filter_written(code, "small_talk") == code
+
+
+def test_hostile_brackets_do_not_stall_speech():
+    import time
+
+    start = time.perf_counter()
+    speakable("[" * 4000 + "](" * 4000)
+    speakable("[a](" * 2000)
+    assert time.perf_counter() - start < 2
+
+
+@pytest.mark.parametrize("text", [
+    "x is 2 ** 10 and 3 ** 2.", "Open __init__.py first.", "| means or in a shell."])
+def test_ordinary_symbols_survive(text):
+    assert speakable(text) == text
+
+
+def test_a_long_old_answer_is_shortened_in_history(monkeypatch):
+    from assistant import main
+
+    turns = [{"user_input": "write it", "response": "word " * 2000, "timestamp": "9"}]
+    monkeypatch.setattr(main.memory, "get_recent", lambda *a, **k: turns)
+    messages, _ = asyncio.run(main._build_conversation_messages())
+    (answer,) = [m for m in messages if m["role"] == "assistant"]
+    assert 500 < len(answer["content"]) < 1600

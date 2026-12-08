@@ -43,7 +43,7 @@ Column {
             Rectangle {
                 visible: part.isCode
                 width: parent.width
-                height: visible ? head.height + scroll.height + 8 : 0
+                height: visible ? head.height + scroll.height + 8 + (masked.visible ? 18 : 0) : 0
                 radius: 8; color: Theme.surface; border.color: Theme.line
                 Item {
                     id: head
@@ -68,6 +68,15 @@ Column {
                         }
                         Timer { id: reset; interval: 1500; onTriggered: copy.done = false }
                     }
+                }
+                // Copy would hand over the placeholder: say so.
+                NText {
+                    id: masked
+                    objectName: "maskedNote"
+                    visible: part.isCode && part.modelData.code.indexOf("[REDACTED]") >= 0
+                    x: 10; y: head.height + scroll.height + 3
+                    text: "Something that looked like a secret is hidden here."
+                    color: Theme.amber; px: 11.5
                 }
                 Flickable {
                     id: scroll

@@ -6,11 +6,15 @@ the eyes; a voice reading them out is noise.
 import re
 from urllib.parse import urlsplit
 
-# A fence runs to its closing line, or to the end if it never closes.
-FENCE = re.compile(r"^[ \t]*(```|~~~)[^\n]*(?:\n.*?)??(?:^[ \t]*\1[ \t]*$|\Z)",
-                   re.M | re.S)
-_TABLE = re.compile(r"^[ \t]*\|.*$", re.M)
-_LINK = re.compile(r"!?\[([^\]]*)\]\(([^)\s]*)[^)]*\)")
+from markdown_it import MarkdownIt
+
+# What is code or a table is decided by the same parser that draws the reply, so
+# what is skipped here is exactly what is shown as such. Block level only.
+_BLOCKS = MarkdownIt("commonmark").enable("table").disable(["inline", "text_join"],
+                                                           ignoreInvalid=True)
+_LINK = re.compile(
+    r'!?\[([^\[\]\n]{0,500})\]\((?:[^()\s]|\([^()\s]{0,500}\)){0,2000}'
+    r'(?:[ \t]+"[^"\n]{0,500}")?\)')
 _URL = re.compile(r"\bhttps?://[^\s<>()\[\]]+", re.I)
 _REST = "The rest is on screen."
 _ONLY = "It's on screen."
@@ -26,18 +30,28 @@ def _host(match: "re.Match") -> str:
     return (host[4:] if host.startswith("www.") else host or "a link") + tail
 
 
+def unspoken_lines(text: str) -> "set[int]":
+    """Line numbers belonging to code blocks and tables."""
+    out: set[int] = set()
+    for token in _BLOCKS.parse(text):
+        if token.type in ("fence", "code_block", "table_open") and token.map:
+            out.update(range(*token.map))
+    return out
+
+
 def speakable(text: str) -> str:
     """`text` as it should sound."""
-    text = FENCE.sub("", text)
-    text = _TABLE.sub("", text)
+    skip = unspoken_lines(text)
+    if skip:
+        text = "\n".join(line for i, line in enumerate(text.split("\n"))
+                         if i not in skip)
     text = _LINK.sub(r"\1", text)
     text = _URL.sub(_host, text)
     text = re.sub(r"^[ \t]*#{1,6}[ \t]+", "", text, flags=re.M)
     text = re.sub(r"^[ \t]*(?:>[ \t]?)+", "", text, flags=re.M)
     text = re.sub(r"^[ \t]*[-*+][ \t]+", "", text, flags=re.M)
     text = re.sub(r"^[ \t]*(?:[-*_][ \t]*){3,}$", "", text, flags=re.M)
-    text = re.sub(r"\*\*(.+?)\*\*|__(?=\S)(.+?)(?<=\S)__",
-                  lambda m: m.group(1) or m.group(2), text)
+    text = re.sub(r"\*\*(?=\S)([^\n]+?)(?<=\S)\*\*", r"\1", text)
     text = re.sub(r"(?<![\w*])\*(?=\S)([^*\n]+?)(?<=\S)\*(?![\w*])", r"\1", text)
     text = re.sub(r"~~(.+?)~~", r"\1", text)
     text = re.sub(r"`+([^`\n]*)`+", r"\1", text)
@@ -46,18 +60,14 @@ def speakable(text: str) -> str:
 
 def spoken_lead(text: str, limit: int = 300) -> str:
     """All of a short plain answer; otherwise how it starts, and where to look."""
-    left_out = bool(FENCE.search(text) or _TABLE.search(text))
+    skip = unspoken_lines(text)
     whole = speakable(text)
-    if not left_out and len(whole) <= limit:
+    if not skip and len(whole) <= limit:
         return whole
     # What comes before the code introduces it; what follows assumes it was seen.
-    start = len(text)
-    for pattern in (FENCE, _TABLE):
-        found = pattern.search(text)
-        if found:
-            start = min(start, found.start())
+    before = "\n".join(text.split("\n")[:min(skip)]) if skip else text
     lead = ""
-    for sentence in re.split(r"(?<=[.!?:])\s+", speakable(text[:start])):
+    for sentence in re.split(r"(?<=[.!?:])\s+", speakable(before)):
         if lead and len(lead) + len(sentence) >= limit:
             break
         lead = f"{lead} {sentence}".strip()
