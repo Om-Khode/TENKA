@@ -1882,10 +1882,12 @@ rather than against canned JSON.
 
 ---
 
-## KI-44: ESC during one-shot TTS can kill the process silently
+## KI-44: ~~ESC during one-shot TTS can kill the process silently~~ FIXED
 
 **Severity:** Medium. **Status:** open, root cause identified but not proven by
 repro.
+
+**Fixed 2026-12-08:** all speech plays through one player (`io/audio/playback.py`). Stopping only counts; the thread that owns a stream aborts it. No PortAudio call is made from a second thread. The original text follows.
 
 **Symptom.** Holding ESC to interrupt a long spoken reply ended the process. No
 traceback, no `Voice Assistant shut down`, nothing after

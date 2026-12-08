@@ -634,6 +634,19 @@ TTS_SPEED = _runtime_setting(
                      "slider", minimum=0.5, maximum=2.0, step=0.05, order=30),
     remote_live=True,
 )
+# Not remote_live: a paired device may not silence the room without a restart.
+TTS_MUTED = _runtime_setting(
+    "tts_muted", False, cast=bool,
+    description="Say nothing out loud. Replies still appear as text.",
+    quick=_QuickSpec("Mute voice", "Replies appear as text only.", "Voice",
+                     "toggle", order=31),
+)
+TTS_VOLUME = _runtime_setting(
+    "tts_volume", 1.0, cast=float,
+    description="How loud TENKA speaks (0.0-1.0).",
+    quick=_QuickSpec("Voice volume", "How loud she speaks.", "Voice",
+                     "slider", minimum=0.0, maximum=1.0, step=0.05, order=32),
+)
 VOCAL_VOICE_ENABLED = _runtime_setting(
     "vocal_voice_enabled", VOCAL_VOICE_ENABLED, cast=bool,
     description="Vocal voice post-processing (pitch shift, EQ, tremolo). Off = plain Kokoro voice.",
@@ -1077,6 +1090,7 @@ def reload_runtime_settings(only: "set[str] | None" = None) -> None:
     global LISTEN_TO_EVERYONE, FOLLOWUP_TIMER, FOLLOW_UP_LISTEN_SECONDS
     global WAKE_WORD_SENSITIVITY, WAKE_WORD_THRESHOLD, WAKE_WORD_COOLDOWN, WAKE_WORD_ENABLED
     global TTS_SPEED, VOCAL_VOICE_ENABLED, VOCAL_CASUAL_LANGUAGE
+    global TTS_MUTED, TTS_VOLUME
     global SPEAKER_VERIFY_ENABLED, SPEAKER_VERIFY_THRESHOLD
     global CAMERA_ENABLED, FACE_RECOGNITION_TOLERANCE
     global PROACTIVE_ENABLED, PROACTIVE_MODE, PROACTIVE_INTERVAL_MINUTES
@@ -1104,6 +1118,8 @@ def reload_runtime_settings(only: "set[str] | None" = None) -> None:
     WAKE_WORD_COOLDOWN = new_values.get("wake_word_cooldown", WAKE_WORD_COOLDOWN)
     WAKE_WORD_ENABLED = new_values.get("wake_word_enabled", WAKE_WORD_ENABLED)
     TTS_SPEED = new_values.get("tts_speed", TTS_SPEED)
+    TTS_MUTED = new_values.get("tts_muted", TTS_MUTED)
+    TTS_VOLUME = new_values.get("tts_volume", TTS_VOLUME)
     VOCAL_VOICE_ENABLED = new_values.get("vocal_voice_enabled", VOCAL_VOICE_ENABLED)
     VOCAL_CASUAL_LANGUAGE = new_values.get("vocal_casual_language", VOCAL_CASUAL_LANGUAGE)
     SPEAKER_VERIFY_ENABLED = new_values.get("speaker_verify_enabled", SPEAKER_VERIFY_ENABLED)

@@ -318,6 +318,11 @@ async def speak(text: str, bridge=None, emotion: str = "neutral") -> bool:
     # speaker cannot play is still a reply, and the notch is where it is read.
     # The written text, not the speech-shaped one below.
     _publish_reply(text)
+    from . import playback
+    since = playback.since_now()
+
+    if playback.mark() != since:
+        return False    # stopped: no audio to make
 
     text = _format_for_tts(text)
     text = _preprocess_for_speech(text)
@@ -413,7 +418,8 @@ async def speak(text: str, bridge=None, emotion: str = "neutral") -> bool:
         try:
             await loop.run_in_executor(
                 None,
-                lambda: (sd.play(full_audio, samplerate=config.TTS_SAMPLE_RATE), sd.wait())
+                lambda: playback.play(full_audio, config.TTS_SAMPLE_RATE,
+                                      since=since)
             )
         finally:
             _is_speaking = False

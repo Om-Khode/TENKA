@@ -13,7 +13,7 @@ from assistant.storage.db import _reset_for_testing, init_db
 QUICK_KEYS = {
     "wake_word_enabled", "vocal_voice_enabled", "tts_speed", "personality",
     "camera_enabled", "activity_enabled", "proactive_enabled",
-    "notch_position", "notch_autohide",
+    "notch_position", "notch_autohide", "tts_muted", "tts_volume",
 }
 
 
