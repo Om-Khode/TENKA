@@ -58,14 +58,30 @@ def speakable(text: str) -> str:
     return re.sub(r"\n{2,}", "\n", text).strip()
 
 
+_STRUCTURE = re.compile(r"^[ \t]*(?:[-*+][ \t]|\d+[.)][ \t]|#{1,6}[ \t]|>)")
+
+
+def _opening(lines: "list[str]") -> str:
+    found: list[str] = []
+    for line in lines:
+        if not found and (not line.strip() or line.lstrip().startswith("#")):
+            continue
+        if not line.strip() or _STRUCTURE.match(line):
+            break
+        found.append(line)
+    return "\n".join(found)
+
+
 def spoken_lead(text: str, limit: int = 300) -> str:
     """All of a short plain answer; otherwise how it starts, and where to look."""
     skip = unspoken_lines(text)
     whole = speakable(text)
     if not skip and len(whole) <= limit:
         return whole
-    # What comes before the code introduces it; what follows assumes it was seen.
-    before = "\n".join(text.split("\n")[:min(skip)]) if skip else text
+    # Only the opening paragraph: it sums the answer up, and what follows (lists,
+    # code, detail) is for reading.
+    lines = text.split("\n")
+    before = _opening(lines[:min(skip)] if skip else lines)
     lead = ""
     for sentence in re.split(r"(?<=[.!?:])\s+", speakable(before)):
         if lead and len(lead) + len(sentence) >= limit:

@@ -307,3 +307,19 @@ def test_the_classifier_is_shown_that_writing_is_not_running():
     prompt = (_ROOT / "assistant" / "config.py").read_text(encoding="utf-8")
     for line in ('"write an essay on', '"give me a link to', '"give a long answer on'):
         assert line in prompt, line
+
+
+@pytest.mark.parametrize("gap", ["\n\n", "\n"])
+def test_a_long_answer_is_introduced_not_listed(gap):
+    text = ("He runs a large company." + gap + "- Born: 1957\n- Education: St. "
+            "Xavier's College\n" + "- more detail here\n" * 30)
+    assert spoken_lead(text) == "He runs a large company. The rest is on screen."
+
+
+def test_a_heading_is_skipped_to_reach_the_opening():
+    text = "# Title\n\nThe opening line.\n\n## Part\n\n" + "Detail follows. " * 40
+    assert spoken_lead(text) == "The opening line. The rest is on screen."
+
+
+def test_an_answer_that_is_only_a_list_is_not_read_out():
+    assert spoken_lead("- item number one\n" * 40) == "It's on screen."
