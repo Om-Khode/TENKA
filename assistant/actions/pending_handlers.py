@@ -467,36 +467,30 @@ async def handle_pending_incoming_message(text: str, bridge=None) -> str | None:
 
     text_low = text.strip().lower()
 
-    read_triggers = (
-        "read it", "read them", "read that", "read message", "read messages",
-        "read the message", "read the messages",
-        "what did they say", "what do they say",
-        "what does it say", "what's it say", "what's the message",
-        "what did he say", "what did she say",
-        "tell me", "go ahead", "what is it",
-        "yes", "yeah", "sure", "yep",
-    )
-    is_read = any(trigger in text_low for trigger in read_triggers)
+    # Whole words only ("now" is not "no"), and a refusal wins over "read".
+    is_cancel = bool(re.search(
+        r"\b(no|nope|nah|don'?t|ignore|skip|cancel|never ?mind|leave it|not now)\b",
+        text_low))
+    is_read = bool(re.search(
+        r"\b(yes|yeah|yep|sure|ok|okay|go ahead|tell me|what is it|"
+        r"read (it|them|that|the messages?|messages?)|"
+        r"what (did|do) (he|she|they) say|what does it say|"
+        r"what's (it say|the message))\b",
+        text_low))
+    if not is_read:
+        words = set(text_low.rstrip("?.!").split())
+        is_read = bool(
+            words & {"message", "messages", "msg", "msgs", "text", "texts"}
+            and words & {"say", "said", "read", "tell", "show", "hear"})
+
+    if is_cancel:
+        _act.pending_incoming_messages.clear()
+        return personality_say("msg_ignore")
 
     if not is_read:
-        _msg_words = {"message", "messages", "msg", "msgs", "text", "texts"}
-        _query_words = {"say", "said", "read", "what", "tell", "show", "hear"}
-        _input_words = set(text_low.split())
-        if _msg_words & _input_words and _query_words & _input_words:
-            is_read = True
-
-    if not is_read:
-        cancel_triggers = ("no", "nope", "ignore", "skip", "cancel", "never mind", "leave it", "not now")
-        is_cancel = any(trigger in text_low for trigger in cancel_triggers)
-        if is_cancel:
-            _act.pending_incoming_messages.clear()
-            return personality_say("msg_ignore")
-
-        if len(text.strip().split()) > 5:
-            _act.pending_incoming_messages.clear()
-            return None
-
-        return personality_say("msg_read_prompt")
+        # Something else was asked: it is a command, not an answer.
+        _act.pending_incoming_messages.clear()
+        return None
 
     # — Read or summarize the messages
     from .. import config as _config

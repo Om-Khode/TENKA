@@ -833,9 +833,11 @@ async def _drain_and_announce_notifications(bridge: UnityBridge):
         service_name = batch["service"].title()
 
         if msg_count == 1:
-            announcement = f"You got a {service_name} message from {sender_name}."
+            announcement = (f"You got a {service_name} message from "
+                            f"{sender_name}. Should I read it?")
         else:
-            announcement = f"You got {msg_count} {service_name} messages from {sender_name}."
+            announcement = (f"You got {msg_count} {service_name} messages from "
+                            f"{sender_name}. Should I read them?")
 
         logger.info(f"[NOTIFY] {announcement}")
         # So "send him ..." means this person.

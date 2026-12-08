@@ -534,7 +534,7 @@ async def test_a_ready_message_batch_is_announced_while_an_offer_is_open(
     try:
         await main._drain_and_announce_notifications(None)
         assert [t for t, _ in fake_tts.spoken] == [
-            "You got a Chatapp message from Sam."], "the batch was held back"
+            "You got a Chatapp message from Sam. Should I read it?"], "the batch was held back"
         assert main._notification_debounce_buffer == {}
         assert offer_open_when_spoken == [False], (
             "the offer was still armed when the announcement was spoken")
@@ -592,7 +592,7 @@ async def test_with_no_offer_open_the_flusher_is_unchanged(drain_fakes, monkeypa
     try:
         await main._drain_and_announce_notifications(None)
         assert [t for t, _ in fake_tts.spoken] == [
-            "You got a Chatapp message from Sam."]
+            "You got a Chatapp message from Sam. Should I read it?"]
         assert main._notification_debounce_buffer == {}
         assert actions.pending_incoming_messages.active
         assert not actions.pending_offer.active
