@@ -4,10 +4,16 @@
 right for speech and would flatten a list or a code block. Here they see one
 line of prose at a time, and never a line of code or of a table.
 """
+import contextvars
+
 from . import claims, identity
 from .speech_text import unspoken_lines
 
 _FALLBACKS = (identity._FALLBACK, claims._FALLBACK)
+
+# True while the turn being answered was typed: its reply is read, not heard.
+written_turn: "contextvars.ContextVar[bool]" = contextvars.ContextVar(
+    "written_turn", default=False)
 
 
 def _line(line: str, intent: str) -> "tuple[str | None, str | None]":

@@ -419,6 +419,9 @@ Few-shot (ambiguous cases):
   "is there an intent for recording" → {"intent":"self_knowledge","params":{"query":"is there an intent for recording"}}
   "can you open notepad" → {"intent":"computer_task","params":{"goal":"can you open notepad"}}
   "shut down my laptop" → {"intent":"code_executor","params":{"goal":"shut down my laptop"}}
+  "write an essay on rainforests" → {"intent":"small_talk","params":{}}
+  "give me a link to learn cooking" → {"intent":"web_search","params":{"query":"learn cooking"}}
+  "give a long answer on why sleep matters" → {"intent":"small_talk","params":{}}
 
 Output the JSON object only. Empty params → {}."""
 

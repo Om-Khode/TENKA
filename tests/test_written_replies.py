@@ -219,3 +219,91 @@ def test_a_long_old_answer_is_shortened_in_history(monkeypatch):
     messages, _ = asyncio.run(main._build_conversation_messages())
     (answer,) = [m for m in messages if m["role"] == "assistant"]
     assert 500 < len(answer["content"]) < 1600
+
+
+# ─── Typed search ────────────────────────────────────────────────────────────
+
+_RESULTS = {"answer": "", "results": [
+    {"title": "Git [book]", "url": "https://git-scm.com/book", "content": "a"},
+    {"title": "Bad", "url": "file:///c:/x", "content": "b"},
+    {"title": "", "url": "https://learngitbranching.js.org/", "content": "c"},
+]}
+
+
+def _search(monkeypatch, written: bool):
+    import requests
+    from assistant.actions import web
+    from assistant.core.written import written_turn
+    from assistant.llm import contracts
+
+    asked = {}
+
+    async def _synth(prompt, **kw):
+        asked.update(prompt=prompt, **kw)
+        return "Two good places to start."
+
+    class _Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return _RESULTS
+
+    monkeypatch.setattr(requests, "post", lambda *a, **k: _Response())
+    monkeypatch.setattr(web, "_current_tavily_key", "k")
+    monkeypatch.setattr(contracts, "ask_for_synthesis", _synth)
+    token = written_turn.set(written)
+    try:
+        answer = asyncio.run(web._web_search_body(
+            {}, "", None, False, query="learn git"))
+    finally:
+        written_turn.reset(token)
+    return answer, asked
+
+
+def test_a_typed_search_is_written_in_full_with_its_real_sources(monkeypatch):
+    answer, asked = _search(monkeypatch, True)
+    assert "2-3 sentences" not in asked["prompt"] and "markdown" in asked["prompt"]
+    assert asked["max_tokens"] >= 1000
+    assert answer.startswith("Two good places to start.")
+    assert "](https://git-scm.com/book)" in answer
+    assert "](https://learngitbranching.js.org/)" in answer
+    assert "file:" not in answer
+    from assistant.io.overlay.markdown import blocks
+    assert "".join(b.get("html", "") for b in blocks(answer)).count("<a ") == 2
+
+
+def test_a_spoken_search_is_as_before(monkeypatch):
+    answer, asked = _search(monkeypatch, False)
+    assert "2-3 sentences" in asked["prompt"] and asked["max_tokens"] == 200
+    assert answer == "Two good places to start."
+
+
+@pytest.mark.parametrize("source,expected", [("chat", True), ("stt", False),
+                                             ("studio", False)])
+def test_only_a_typed_local_turn_is_marked_written(monkeypatch, source, expected):
+    from assistant import main
+    from assistant.brain import turn as brain_turn
+    from assistant.core.written import written_turn
+
+    seen = []
+
+    async def _run_turn(**kw):
+        seen.append(written_turn.get())
+
+    monkeypatch.setattr(brain_turn, "run_turn", _run_turn)
+    asyncio.run(main.process_text_from_queue(source, "hi", None))
+    assert seen == [expected] and written_turn.get() is False
+
+
+def test_a_written_search_reply_is_shown_whole_and_said_in_brief():
+    src = (_ROOT / "assistant" / "main.py").read_text(encoding="utf-8")
+    assert 'written_turn.get() and intent_result.intent == "web_search"' in src
+
+
+def test_the_classifier_is_shown_that_writing_is_not_running():
+    from assistant import config
+
+    prompt = (_ROOT / "assistant" / "config.py").read_text(encoding="utf-8")
+    for line in ('"write an essay on', '"give me a link to', '"give a long answer on'):
+        assert line in prompt, line

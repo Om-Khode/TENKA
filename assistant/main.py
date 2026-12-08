@@ -75,6 +75,7 @@ from .notch_control import NotchControl, StudioStatus
 from .quick_settings import default_quick_settings
 from .io.audio.streaming import stop_streaming
 from .io.audio import playback as _playback
+from .core.written import written_turn
 
 # ─── Logging Setup ────────────────────────────────────────────────────────────
 
@@ -1600,6 +1601,7 @@ async def process_text_from_queue(source: str, transcription: str, bridge: Unity
 
     # A Stop pressed from here on silences what this turn says.
     _mark_token = _playback.turn_mark.set(_playback.mark())
+    _written_token = written_turn.set(source == "chat")
     try:
         with ui_bus.turn():
             return await _run_turn(
@@ -1611,6 +1613,7 @@ async def process_text_from_queue(source: str, transcription: str, bridge: Unity
             )
     finally:
         _playback.turn_mark.reset(_mark_token)
+        written_turn.reset(_written_token)
 
 
 async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
@@ -3145,7 +3148,14 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                 # and every refusal `execute()` produced was played aloud.
                 if source in _LOCAL_SOURCES:
                     _t0_tts = _time.monotonic()
-                    await tts.speak(response_text, bridge, emotion=emotion)
+                    if written_turn.get() and intent_result.intent == "web_search":
+                        # Shown whole, said in brief.
+                        from .core.speech_text import spoken_lead
+                        tts._publish_reply(response_text)
+                        await tts.speak(spoken_lead(response_text), bridge,
+                                        emotion=emotion, publish=False)
+                    else:
+                        await tts.speak(response_text, bridge, emotion=emotion)
                     _tracker.latency_tts_ms = int(
                         (_time.monotonic() - _t0_tts) * 1000)
                 await bridge.send_command("set_expression", value="neutral")

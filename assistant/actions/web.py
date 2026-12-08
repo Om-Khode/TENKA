@@ -1,6 +1,7 @@
 """Web search (Tavily) and URL browsing (Jina) handlers."""
 
 import logging
+import re
 import itertools as _itertools
 
 from .. import config
@@ -174,22 +175,49 @@ async def _web_search_body(params: dict, llm_response: str, bridge,
         raise UserAborted(abort.reason)
     status.set(StatusPhase.THINKING, detail="synthesizing", cursor_follows=False)
 
+    from ..core.written import written_turn
+    written = written_turn.get()
+    if written:
+        shape = (
+            "Your answer is read on screen. Answer as fully as the question "
+            "needs, in markdown: lists, and a table when comparing things. Open "
+            "with a plain sentence that sums it up. Do not write links or a "
+            "list of sources; they are added for you. "
+        )
+    else:
+        shape = (
+            "Give a concise natural spoken answer in 2-3 sentences maximum. "
+            "Do not say 'according to the search results' or mention sources — "
+        )
     synthesis_prompt = (
-        f"{_date_ctx}\nThe user asked: \"{query}\"\n\n"
+        f"{_date_ctx}\nThe user asked: \"{params.get('query') or query}\"\n\n"
         f"Here are the web search results:\n\n"
         f"{search_context}\n\n"
-        f"Give a concise natural spoken answer in 2-3 sentences maximum. "
-        f"Do not say 'according to the search results' or mention sources — "
+        f"{shape}"
         f"just answer naturally and confidently. "
         f"If the results don't clearly answer the question, say so briefly."
     )
 
-    answer = await ask_for_synthesis(synthesis_prompt, max_tokens=200)
+    answer = await ask_for_synthesis(synthesis_prompt,
+                                     max_tokens=1500 if written else 200)
 
     if answer == "__LLM_UNAVAILABLE__":
         return tavily_answer or results[0].get("content", "I found results but couldn't summarize them.")
 
-    return answer
+    return answer + _sources(results) if written else answer
+
+
+def _sources(results: list) -> str:
+    """The addresses that were really read, not ones a model remembers."""
+    lines = []
+    for r in results:
+        url = str(r.get("url", ""))
+        if not url.startswith(("http://", "https://")):
+            continue
+        url = url.replace("(", "%28").replace(")", "%29").replace(" ", "%20")
+        title = re.sub(r"[\[\]\n]+", " ", str(r.get("title") or "")).strip()
+        lines.append(f"- [{title or url}]({url})")
+    return "\n\n**Sources**\n" + "\n".join(lines) if lines else ""
 
 
 @tool_registry.decorator("browse_url")
