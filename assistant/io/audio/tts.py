@@ -321,6 +321,9 @@ async def speak(text: str, bridge=None, emotion: str = "neutral") -> bool:
     from . import playback
     since = playback.since_now()
 
+    if playback.mark() != since:
+        return False    # stopped: no audio to make
+
     text = _format_for_tts(text)
     text = _preprocess_for_speech(text)
 

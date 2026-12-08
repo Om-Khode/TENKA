@@ -265,3 +265,21 @@ def test_stop_before_the_first_word_says_no_error():
     src = (_ROOT / "assistant" / "main.py").read_text(encoding="utf-8")
     head = src.split('await tts.speak("Sorry, something went wrong.", bridge)')[0]
     assert "stopped_this_turn()" in head[-300:]
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_reply_is_shown_but_not_synthesised(monkeypatch):
+    from assistant.io.audio import tts
+
+    shown, made = [], []
+    monkeypatch.setattr(tts, "_publish_reply", shown.append)
+    monkeypatch.setattr(tts, "init_tts", lambda *a: made.append("init"))
+    monkeypatch.setattr(tts, "_pipeline", lambda *a, **k: made.append("synth") or [])
+    token = playback.turn_mark.set(playback.mark())
+    try:
+        playback.stop()
+        played = await asyncio.wait_for(tts.speak("A long answer."), 10)
+    finally:
+        playback.turn_mark.reset(token)
+    assert shown == ["A long answer."]
+    assert made == [] and played is False
