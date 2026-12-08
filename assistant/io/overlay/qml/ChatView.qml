@@ -67,8 +67,11 @@ Column {
                 radius: 12; color: row.mine ? Theme.bubble : "transparent"
                 NText {
                     id: msg
+                    objectName: "bubbleText"
                     anchors.centerIn: parent
                     text: row.body; px: 13.5
+                    // Breaks inside a word too, so a long link cannot run off.
+                    wrapMode: Text.Wrap
                     lineHeightMode: Text.FixedHeight; lineHeight: 20
                     width: Math.min(implicitWidth, (list.width - 32) * (row.mine ? 0.8 : 0.92))
                 }
@@ -82,7 +85,7 @@ Column {
                     id: noteText
                     x: 12; y: 10; width: parent.width - 24; spacing: 2
                     NText { width: parent.width; text: row.title; px: 13; font.weight: Font.DemiBold }
-                    NText { width: parent.width; visible: !!row.body; text: row.body; color: Theme.soft; px: 12.5 }
+                    NText { width: parent.width; visible: !!row.body; text: row.body; color: Theme.soft; px: 12.5; wrapMode: Text.Wrap }
                 }
             }
         }
@@ -116,34 +119,65 @@ Column {
     }
 
     Item {
-        width: parent.width; height: 58
+        width: parent.width; height: box.height + 18
         Rectangle {
-            x: 12; y: 6; width: parent.width - 24; height: 40; radius: 12
+            id: box
+            objectName: "chatBox"
+            x: 12; y: 6; width: parent.width - 24; radius: 12
+            // Grows with what is typed, to about five lines, then scrolls.
+            height: Math.min(Math.max(40, entry.implicitHeight), 118)
             color: Theme.surface; border.color: Theme.line
-            TextField {
-                id: entry
-                objectName: "chatEntry"
-                x: 6; width: parent.width - 48; height: parent.height
-                background: null; color: Theme.fg
-                font.family: Theme.face; font.pointSize: 13.5 * Theme.pt
-                font.hintingPreference: Font.PreferNoHinting
-                placeholderText: notch.phase === "listening" ? "Listening…" : "Message TENKA"
-                placeholderTextColor: Theme.dim
-                enabled: !notch.locked
-                // The window takes the keyboard only from here (bridge.wantFocus).
-                onPressed: { notch.wantFocus(true); forceActiveFocus() }
-                onActiveFocusChanged: if (!activeFocus) notch.wantFocus(false)
-                onAccepted: { notch.sendChat(text); clear(); list.toEnd() }
-                Keys.onEscapePressed: notch.collapse()
+            Flickable {
+                x: 6; width: parent.width - 84; height: parent.height
+                clip: true; boundsBehavior: Flickable.StopAtBounds
+                TextArea.flickable: TextArea {
+                    id: entry
+                    objectName: "chatEntry"
+                    signal accepted()
+                    background: null; color: Theme.fg
+                    topPadding: 10; bottomPadding: 10
+                    wrapMode: TextEdit.Wrap
+                    textFormat: TextEdit.PlainText
+                    font.family: Theme.face; font.pointSize: 13.5 * Theme.pt
+                    font.hintingPreference: Font.PreferNoHinting
+                    placeholderText: notch.phase === "listening" ? "Listening…" : "Message TENKA"
+                    placeholderTextColor: Theme.dim
+                    enabled: !notch.locked
+                    // The window takes the keyboard only from here (bridge.wantFocus).
+                    onPressed: { notch.wantFocus(true); forceActiveFocus() }
+                    onActiveFocusChanged: if (!activeFocus) notch.wantFocus(false)
+                    onAccepted: {
+                        if (text.trim() === "") return
+                        notch.sendChat(text); clear(); list.toEnd()
+                    }
+                    // Shift+Enter is left to the editor: it makes a new line.
+                    function enter(event) {
+                        if (event.modifiers & Qt.ShiftModifier) event.accepted = false
+                        else accepted()
+                    }
+                    Keys.onReturnPressed: function(event) { enter(event) }
+                    Keys.onEnterPressed: function(event) { enter(event) }
+                    Keys.onEscapePressed: notch.collapse()
+                }
             }
             Rectangle {
                 objectName: "micButton"
-                anchors.right: parent.right; anchors.rightMargin: 4; anchors.verticalCenter: parent.verticalCenter
-                width: 32; height: 32; radius: 9
+                anchors.right: parent.right; anchors.rightMargin: 40
+                anchors.bottom: parent.bottom; anchors.bottomMargin: 4
+                width: 32; height: 32; radius: 16
                 // Drawn from mic_state, what the recorder really did, not the press.
-                color: notch.micOn ? Theme.cyan : Theme.raised
-                Rectangle { anchors.centerIn: parent; width: 6; height: 11; radius: 3; color: notch.micOn ? Theme.bg : Theme.soft }
+                color: notch.micOn ? Theme.cyan : "transparent"
+                MicIcon { anchors.centerIn: parent; ink: notch.micOn ? Theme.bg : Theme.soft }
                 TapHandler { enabled: !notch.locked; onTapped: notch.toggleMic() }
+            }
+            SendButton {
+                objectName: "sendButton"
+                anchors.right: parent.right; anchors.rightMargin: 4
+                anchors.bottom: parent.bottom; anchors.bottomMargin: 4
+                ready: entry.text.trim() !== ""
+                // Text typed while she is busy is an answer: it can still be sent.
+                stopping: !ready && ["thinking", "speaking", "working"].indexOf(notch.phase) >= 0
+                onSend: entry.accepted()
             }
         }
     }

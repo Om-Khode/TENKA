@@ -803,7 +803,7 @@ def test_a_real_engine_warning_reaches_stderr_only_as_a_location(app, tmp_path, 
 # ─── Live test round 1: scrolling, a press elsewhere, the copy message ───────
 
 from PySide6.QtCore import QEvent, QMetaObject, QPoint, QPointF  # noqa: E402
-from PySide6.QtGui import QMouseEvent, QWheelEvent  # noqa: E402
+from PySide6.QtGui import QKeyEvent, QMouseEvent, QWheelEvent  # noqa: E402
 
 
 def _item(win, name):
@@ -1489,3 +1489,148 @@ def test_the_probe_sees_a_full_screen_app_on_our_monitor():
 ])
 def test_the_probe_ignores(case, kw):
     assert _probe(**kw) is False, case
+
+
+# ─── Input row ───────────────────────────────────────────────────────────────
+
+def _key(win, key, mods=Qt.NoModifier, text=""):
+    for kind in (QEvent.KeyPress, QEvent.KeyRelease):
+        QGuiApplication.sendEvent(win, QKeyEvent(kind, key, mods, text))
+    pump()
+
+
+def _tap(win, item):
+    pos = item.mapToScene(QPointF(item.width() / 2, item.height() / 2))
+    _mouse(win, QEvent.MouseButtonPress, pos, Qt.LeftButton)
+    _mouse(win, QEvent.MouseButtonRelease, pos, Qt.NoButton)
+    pump()
+
+
+def _typing(notch, text=""):
+    b, win, host, warnings = notch
+    b.open()
+    pump()
+    entry = _item(win, "chatEntry")
+    entry.forceActiveFocus()
+    entry.setProperty("text", text)
+    entry.setProperty("cursorPosition", len(text))
+    pump()
+    b.sent.clear()
+    return b, win, entry
+
+
+def _chats(b):
+    return [e["text"] for e in b.sent if e["type"] == "chat"]
+
+
+@pytest.mark.parametrize("key", [Qt.Key_Return, Qt.Key_Enter])
+def test_enter_sends_and_clears(notch, key):
+    b, win, entry = _typing(notch, "hello")
+    _key(win, key, text="\r")
+    assert _chats(b) == ["hello"]
+    assert entry.property("text") == ""
+
+
+def test_shift_enter_makes_a_new_line_instead(notch):
+    b, win, entry = _typing(notch, "hello")
+    _key(win, Qt.Key_Return, Qt.ShiftModifier, "\r")
+    assert _chats(b) == []
+    assert entry.property("text").startswith("hello")
+    assert len(entry.property("text")) == 6
+
+
+def test_the_input_grows_with_the_text_and_then_stops(notch):
+    b, win, entry = _typing(notch)
+    box = _item(win, "chatBox")
+    one = box.height()
+    entry.setProperty("text", "word " * 30)
+    pump()
+    some = box.height()
+    entry.setProperty("text", "word " * 600)
+    pump()
+    assert one == 40 and some > one
+    assert some < box.height() <= 130
+
+
+@pytest.mark.parametrize("phase", ["THINKING", "SPEAKING", "CLICKING"])
+def test_busy_and_nothing_typed_makes_the_button_stop(notch, phase):
+    b, win, entry = _typing(notch)
+    b.apply(dict(type="status", phase=phase))
+    pump()
+    _tap(win, _item(win, "sendButton"))
+    assert [e["type"] for e in b.sent if e["type"] in ("stop", "chat")] == ["stop"]
+
+
+def test_busy_with_text_typed_still_sends(notch):
+    b, win, entry = _typing(notch, "yes")
+    b.apply(dict(type="status", phase="SPEAKING"))
+    pump()
+    _tap(win, _item(win, "sendButton"))
+    assert _chats(b) == ["yes"]
+    assert not [e for e in b.sent if e["type"] == "stop"]
+
+
+def test_idle_the_button_sends_and_does_nothing_when_empty(notch):
+    b, win, entry = _typing(notch)
+    _tap(win, _item(win, "sendButton"))
+    assert [e for e in b.sent if e["type"] in ("stop", "chat")] == []
+    entry.setProperty("text", "hi")
+    _tap(win, _item(win, "sendButton"))
+    assert _chats(b) == ["hi"]
+
+
+def test_mic_sits_left_of_send_and_still_toggles(notch):
+    b, win, entry = _typing(notch)
+    mic, send = _item(win, "micButton"), _item(win, "sendButton")
+    assert mic.mapToScene(QPointF(0, 0)).x() < send.mapToScene(QPointF(0, 0)).x()
+    _tap(win, mic)
+    assert [e for e in b.sent if e["type"] == "mic"] == [{"type": "mic", "on": True}]
+
+
+def test_a_long_unbroken_message_wraps_inside_its_bubble(notch):
+    b, win, host, warnings = notch
+    b.open()
+    b.apply(dict(type="user_said", text="a" * 300))
+    pump(80)
+    width = _item(win, "chatList").width()
+    bubble = _item(win, "bubbleText")     # walked by childItems: stays alive
+    assert bubble.property("contentWidth") <= width
+    assert bubble.property("lineCount") > 1
+
+
+# ─── Speaker button ──────────────────────────────────────────────────────────
+
+def _muted_row(value):
+    return dict(type="settings", rows=[dict(
+        key="tts_muted", label="Mute voice", help="", group="Voice",
+        control="toggle", value=value, writable=True)])
+
+
+def test_the_speaker_button_flips_mute_and_draws_the_stored_value(notch):
+    b, win, host, warnings = notch
+    b.apply(_muted_row(False))
+    b.open()
+    pump()
+    button = _item(win, "speakerButton")
+    assert button.property("muted") is False
+    _tap(win, button)
+    pump(bridge_mod.SET_DEBOUNCE_MS * 3)
+    sets = [e for e in b.sent if e["type"] == "set"]
+    assert [(e["key"], e["value"]) for e in sets] == [("tts_muted", True)]
+    b.apply(_muted_row(True))
+    pump()
+    assert button.property("muted") is True
+    assert warnings == []
+
+
+def test_the_speaker_button_does_nothing_while_locked(notch):
+    b, win, host, warnings = notch
+    b.apply(_muted_row(False))
+    b.open()
+    pump()
+    button = _item(win, "speakerButton")
+    b.apply(dict(type="lock", locked=True))
+    b.sent.clear()
+    _tap(win, button)
+    pump(bridge_mod.SET_DEBOUNCE_MS * 3)
+    assert [e for e in b.sent if e["type"] == "set"] == []
