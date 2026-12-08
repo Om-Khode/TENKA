@@ -232,11 +232,16 @@ async def _audio_player(
 
             loop = asyncio.get_running_loop()
             # The turn's context goes along: it holds the stop mark.
-            await loop.run_in_executor(
-                None,
-                contextvars.copy_context().run,
-                _play_interruptible, audio, config.TTS_SAMPLE_RATE,
-            )
+            # One failed chunk must not end the player: the queues behind
+            # it would fill and the turn would never finish.
+            try:
+                await loop.run_in_executor(
+                    None,
+                    contextvars.copy_context().run,
+                    _play_interruptible, audio, config.TTS_SAMPLE_RATE,
+                )
+            except Exception as e:
+                logger.error(f"[streaming] Player error: {e}")
 
     except asyncio.CancelledError:
         pass

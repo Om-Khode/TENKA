@@ -3045,7 +3045,9 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                     _tracker.latency_tts_ms = int(
                         (_time.monotonic() - _t0_tts) * 1000)
 
-                    if not success and not response_text:
+                    # Stopped before the first word is not a failure.
+                    if (not success and not response_text
+                            and not _playback.stopped_this_turn()):
                         await tts.speak("Sorry, something went wrong.", bridge)
                 else:
                     # A remote turn is drained, not played. `speak_streaming`

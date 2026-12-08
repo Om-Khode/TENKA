@@ -15,6 +15,7 @@ from ... import config
 
 _lock = threading.Lock()
 _stops = 0
+_latest = 0
 
 # The stop count when this turn began, so a Stop pressed while she was still
 # thinking also covers what the turn says afterwards.
@@ -41,6 +42,11 @@ def since_now() -> int:
     return mark() if turn is None else turn
 
 
+def stopped_this_turn() -> bool:
+    """Whether Stop was pressed since this turn began."""
+    return mark() != since_now()
+
+
 def _gain() -> float:
     """Read per block, so a change is heard at once."""
     if getattr(config, "TTS_MUTED", False):
@@ -50,13 +56,20 @@ def _gain() -> float:
 
 def play(audio: np.ndarray, sr: int, *, since: int,
          cancel: Optional[threading.Event] = None) -> None:
-    """Play and block. Silent if stopped after `since`, or if `cancel` is set."""
+    """Play and block. Silent if stopped after `since`, or if `cancel` is set.
+
+    One voice at a time: whatever is already playing gives way to this.
+    """
+    global _latest
 
     def _stopped() -> bool:
         return mark() != since or (cancel is not None and cancel.is_set())
 
     if _stopped():
         return
+    with _lock:
+        _latest += 1
+        mine = _latest
     data = np.asarray(audio)
     if data.dtype.kind == "f":
         data = data.astype(np.float32)
@@ -87,7 +100,7 @@ def play(audio: np.ndarray, sr: int, *, since: int,
     try:
         stream.start()
         while not finished.is_set():
-            if _stopped():
+            if _stopped() or _latest != mine:
                 stream.abort()
                 return
             finished.wait(0.01)

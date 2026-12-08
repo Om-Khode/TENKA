@@ -196,3 +196,72 @@ def test_muting_mid_sentence_takes_effect_at_once(monkeypatch):
     (stream,) = _Stream.instances
     sums = [float(b.sum()) for b in stream.heard]
     assert sums[:2] == [480.0, 480.0] and set(sums[2:]) == {0.0}
+
+
+# ─── Found in review ─────────────────────────────────────────────────────────
+
+def test_new_speech_cuts_off_the_old():
+    """One voice at a time: the old stream is aborted by its own thread."""
+    long_audio = np.ones(24000 * 20, dtype=np.float32)
+    first = threading.Thread(target=playback.play, args=(long_audio, 24000),
+                             kwargs={"since": playback.mark()}, daemon=True)
+    first.start()
+    time.sleep(0.05)
+    playback.play(_AUDIO, 24000, since=playback.mark())
+    first.join(5)
+    assert not first.is_alive()
+    old, new = _Stream.instances
+    assert ("abort", first.ident) in old.calls
+    assert sum(float(b.sum()) for b in new.heard) == pytest.approx(4800)
+
+
+def test_speech_that_is_already_stopped_cuts_off_nothing():
+    since = playback.mark()
+    playback.stop()
+    long_audio = np.ones(24000 * 20, dtype=np.float32)
+    first = threading.Thread(target=playback.play, args=(long_audio, 24000),
+                             kwargs={"since": playback.mark()}, daemon=True)
+    first.start()
+    time.sleep(0.05)
+    playback.play(_AUDIO, 24000, since=since)
+    time.sleep(0.05)
+    assert first.is_alive()
+    playback.stop()
+    first.join(5)
+
+
+@pytest.mark.asyncio
+async def test_a_dead_speaker_does_not_hang_a_streamed_reply(monkeypatch):
+    from assistant.io.audio import streaming
+
+    tried = []
+
+    def _no_device(audio, sr):
+        tried.append(1)
+        raise OSError("no output device")
+
+    monkeypatch.setattr(streaming, "_play_interruptible", _no_device)
+    streaming._stop_event.clear()
+    queue: asyncio.Queue = asyncio.Queue(maxsize=3)
+    player = asyncio.create_task(streaming._audio_player(queue, None))
+    for item in [("one", _AUDIO), ("two", _AUDIO), ("three", _AUDIO),
+                 ("four", _AUDIO), ("five", _AUDIO), None]:
+        await asyncio.wait_for(queue.put(item), 5)
+    await asyncio.wait_for(player, 5)
+    assert len(tried) == 5
+
+
+def test_a_stopped_turn_is_known_to_have_been_stopped():
+    token = playback.turn_mark.set(playback.mark())
+    try:
+        assert playback.stopped_this_turn() is False
+        playback.stop()
+        assert playback.stopped_this_turn() is True
+    finally:
+        playback.turn_mark.reset(token)
+
+
+def test_stop_before_the_first_word_says_no_error():
+    src = (_ROOT / "assistant" / "main.py").read_text(encoding="utf-8")
+    head = src.split('await tts.speak("Sorry, something went wrong.", bridge)')[0]
+    assert "stopped_this_turn()" in head[-300:]
