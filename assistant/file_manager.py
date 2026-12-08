@@ -3,6 +3,8 @@ file_manager.py — File search and read operations for TENKA.
 Windows-aware: uses SHGetKnownFolderPath to get real folder locations.
 """
 
+import zipfile
+from dataclasses import dataclass
 import os
 import logging
 import ctypes
@@ -359,6 +361,85 @@ def _extract_document_text(path: Path) -> str:
     if not text:
         return f"That {path.suffix} file opened, but I found no readable text in it."
     return text
+
+
+# ─── Attachments ─────────────────────────────────────────────────────────────
+# A larger reading than `read_file`'s, for a file the person hands over, with
+# failure kept apart from content so an error is never answered about as text.
+
+ATTACH_MAX_BYTES = 20_000_000
+ATTACH_MAX_UNPACKED = 200_000_000
+ATTACH_MAX_PAGES = 200
+_ZIPPED = frozenset({".docx", ".xlsx", ".xlsm", ".pptx"})
+
+
+@dataclass
+class Extracted:
+    text: str = ""
+    pages: "int | None" = None
+    cut: bool = False        # a limit stopped the reading
+    partial: bool = False    # some of it would not read
+    error: str = ""
+
+
+def extract_for_attachment(path: Path, limit: int) -> Extracted:
+    suffix = path.suffix.lower()
+    if suffix not in RICH_DOC_EXTENSIONS and suffix not in READABLE_EXTENSIONS:
+        return Extracted(error=f"I can't read {suffix or 'that kind of'} files.")
+    try:
+        if path.stat().st_size > ATTACH_MAX_BYTES:
+            return Extracted(error="That file is too big.")
+        if suffix in _ZIPPED:
+            with zipfile.ZipFile(path) as archive:
+                if sum(i.file_size for i in archive.infolist()) > ATTACH_MAX_UNPACKED:
+                    return Extracted(error="That file is too big once unpacked.")
+        got = Extracted()
+        if suffix == ".pdf":
+            _read_pdf(path, limit, got)
+        elif suffix in RICH_DOC_EXTENSIONS:
+            got.text = _DOC_EXTRACTORS[suffix][1](path)
+        else:
+            data = path.read_bytes()
+            if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+                got.text = data.decode("utf-16")
+            elif b"\x00" in data:
+                return Extracted(error="That looks like a binary file; I can't read it.")
+            else:
+                try:
+                    got.text = data.decode("utf-8-sig")
+                except UnicodeDecodeError:
+                    got.text = data.decode("cp1252", errors="replace")
+    except Exception as e:
+        logger.info(f"[FILE] Attachment would not read: {type(e).__name__}")
+        return Extracted(error="I couldn't read that file. It may be damaged "
+                               "or password-protected.")
+    got.text = (got.text or "").strip()
+    if not got.text:
+        return Extracted(error="I found no readable text in that file.")
+    # Kept a little over the limit, so the caller can tell it was cut.
+    if len(got.text) > limit * 2:
+        got.text, got.cut = got.text[:limit * 2], True
+    return got
+
+
+def _read_pdf(path: Path, limit: int, got: Extracted) -> None:
+    from pypdf import PdfReader
+    reader = PdfReader(str(path))
+    if reader.is_encrypted:
+        reader.decrypt("")
+    got.pages = len(reader.pages)
+    texts, length = [], 0
+    for number, page in enumerate(reader.pages):
+        if number >= ATTACH_MAX_PAGES or length > limit:
+            got.cut = True
+            break
+        try:
+            texts.append(page.extract_text() or "")
+        except Exception:
+            got.partial = True
+            continue
+        length += len(texts[-1])
+    got.text = "\n".join(texts)
 
 
 def read_file(path: Path) -> str:

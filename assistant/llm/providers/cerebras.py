@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 
 from ... import config
-from .base import ProviderResult
+from .base import ProviderResult, is_sensitive, safe_error
 
 logger = logging.getLogger("llm")
 
@@ -63,7 +63,8 @@ class CerebrasProvider:
             if content is None:
                 raise ValueError("Cerebras returned None content — possible rate limit or empty response")
             text = content.strip()
-            logger.info(f'[LLM] Falling back to Cerebras — response: "{text[:100]}..."')
+            if not is_sensitive():
+                logger.info(f'[LLM] Falling back to Cerebras — response: "{text[:100]}..."')
             _tin = _tout = None
             try:
                 _tin = response.usage.prompt_tokens
@@ -78,9 +79,9 @@ class CerebrasProvider:
         except Exception as e:
             error_str = str(e).lower()
             if "429" in error_str or "rate" in error_str or "quota" in error_str:
-                logger.warning(f"[LLM] Cerebras rate-limited: {e}")
+                logger.warning(f"[LLM] Cerebras rate-limited: {safe_error(e)}")
             else:
-                logger.error(f"[LLM] Cerebras error: {e}")
+                logger.error(f"[LLM] Cerebras error: {safe_error(e)}")
             return None
 
     async def stream(
@@ -132,9 +133,9 @@ class CerebrasProvider:
         except Exception as e:
             error_str = str(e).lower()
             if "429" in error_str or "rate" in error_str:
-                logger.warning(f"[LLM] Cerebras stream rate-limited: {e}")
+                logger.warning(f"[LLM] Cerebras stream rate-limited: {safe_error(e)}")
             else:
-                logger.error(f"[LLM] Cerebras stream error: {e}")
+                logger.error(f"[LLM] Cerebras stream error: {safe_error(e)}")
 
 
 # ─── Registration ────────────────────────────────────────────────────────────

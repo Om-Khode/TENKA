@@ -75,6 +75,7 @@ from .notch_control import NotchControl, StudioStatus
 from .quick_settings import default_quick_settings
 from .io.audio.streaming import stop_streaming
 from .io.audio import playback as _playback
+from . import attachment
 from .core.written import written_turn
 
 # ─── Logging Setup ────────────────────────────────────────────────────────────
@@ -1978,6 +1979,28 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
         # Replace single backslashes with forward slashes for LLM processing
         # The original transcription is preserved for display/memory purposes
         intent_input = transcription.replace("\\", "/")
+
+        # ─── A question about an attachment is only answered ─────────────
+        # Ahead of teaching, shortcuts, intent and every handler: what is in a
+        # file must have nothing to act through. A question of TENKA's own that
+        # this caller still owes an answer comes first, as on any turn.
+        if (source == "chat" and attachment.held()
+                and not _actions_module.teaching_session.active
+                and not any(state.active and state.owned_by(_principal)
+                            for *_, state in _PENDING_HANDLERS)):
+            if await _gate(Capability.FILES, "attachment", "small_talk"):
+                return
+            about = await attachment.answer(transcription, bridge)
+            _tracker.intent_detected = "attachment"
+            _tracker.action_outcome = "success"
+            _tracker.latency_intent_ms = int((_time.monotonic() - _t0_intent) * 1000)
+            # The answer is not stored: stored text is replayed to turns that
+            # can act.
+            memory.save_turn(f"{about} {_recorded}", "small_talk",
+                             "(answered about the attachment)",
+                             session_mod.get_current_session_id())
+            await _finish_turn(bridge, source)
+            return
 
         # ─── Teaching session (before shortcuts so they can't fire mid-session) ────
         # Skipped, not refused, for a caller without EXECUTE. `teaching_session`

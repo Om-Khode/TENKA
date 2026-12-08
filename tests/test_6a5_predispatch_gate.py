@@ -1051,6 +1051,7 @@ def _guard_signatures(region):
 _PINNED_GUARDS = {
     "_gate:sensitive_input": 1,
     "_gate:slash_command": 1,
+    "_gate:attachment": 1,
     "_gate:batch_teaching": 1,
     "_gate:teaching_trigger": 1,
     "_gate:procedure": 1,
