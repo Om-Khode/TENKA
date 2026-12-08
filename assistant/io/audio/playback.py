@@ -11,6 +11,8 @@ from typing import Optional
 import numpy as np
 import sounddevice as sd
 
+from ... import config
+
 _lock = threading.Lock()
 _stops = 0
 
@@ -39,6 +41,13 @@ def since_now() -> int:
     return mark() if turn is None else turn
 
 
+def _gain() -> float:
+    """Read per block, so a change is heard at once."""
+    if getattr(config, "TTS_MUTED", False):
+        return 0.0
+    return min(1.0, max(0.0, float(getattr(config, "TTS_VOLUME", 1.0))))
+
+
 def play(audio: np.ndarray, sr: int, *, since: int,
          cancel: Optional[threading.Event] = None) -> None:
     """Play and block. Silent if stopped after `since`, or if `cancel` is set."""
@@ -62,8 +71,10 @@ def play(audio: np.ndarray, sr: int, *, since: int,
             chunk = len(data) - position[0]
             outdata[:chunk] = data[position[0]:]
             outdata[chunk:] = 0
+            np.multiply(outdata, _gain(), out=outdata, casting="unsafe")
             raise sd.CallbackStop()
         outdata[:] = data[position[0]:end]
+        np.multiply(outdata, _gain(), out=outdata, casting="unsafe")
         position[0] = end
 
     stream = sd.OutputStream(

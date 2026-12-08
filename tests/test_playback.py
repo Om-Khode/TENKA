@@ -149,3 +149,50 @@ async def test_a_turn_carries_its_mark_and_leaves_none_behind(monkeypatch):
     await asyncio.wait_for(main.process_text_from_queue("chat", "hi", None), 10)
     assert seen == [playback.mark()]
     assert playback.turn_mark.get() is None
+
+
+# ─── Volume and mute ─────────────────────────────────────────────────────────
+
+def _heard():
+    (stream,) = _Stream.instances
+    return sum(float(b.sum()) for b in stream.heard)
+
+
+@pytest.mark.parametrize("muted,volume,expected", [
+    (True, 1.0, 0.0), (False, 0.5, 2400.0), (False, 0.0, 0.0),
+    (False, 1.0, 4800.0), (False, 7.0, 4800.0),
+])
+def test_mute_and_volume_scale_what_is_played(monkeypatch, muted, volume, expected):
+    from assistant import config
+
+    monkeypatch.setattr(config, "TTS_MUTED", muted, raising=False)
+    monkeypatch.setattr(config, "TTS_VOLUME", volume, raising=False)
+    playback.play(_AUDIO, 24000, since=playback.mark())
+    assert _heard() == pytest.approx(expected)
+
+
+def test_muting_mid_sentence_takes_effect_at_once(monkeypatch):
+    from assistant import config
+
+    monkeypatch.setattr(config, "TTS_MUTED", False, raising=False)
+    monkeypatch.setattr(config, "TTS_VOLUME", 1.0, raising=False)
+    real = _Stream._run
+
+    def _mute_after_two(self):
+        original = self.callback
+        count = [0]
+
+        def _cb(*a):
+            if count[0] == 2:
+                config.TTS_MUTED = True
+            count[0] += 1
+            return original(*a)
+
+        self.callback = _cb
+        real(self)
+
+    monkeypatch.setattr(_Stream, "_run", _mute_after_two)
+    playback.play(_AUDIO, 24000, since=playback.mark())
+    (stream,) = _Stream.instances
+    sums = [float(b.sum()) for b in stream.heard]
+    assert sums[:2] == [480.0, 480.0] and set(sums[2:]) == {0.0}
