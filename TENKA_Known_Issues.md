@@ -2109,10 +2109,11 @@ users on the most dangerous path in the system. The project rule -- TTS under
 
 ---
 
-## KI-56: An already-open window does not always come to the front
+## KI-56: ~~An already-open window does not always come to the front~~ FIXED
 
-**Priority:** Medium
+**Priority:** was Medium
 **Discovered:** 2026-12-07, live test
+**Status:** fixed, 2026-12-09. A focus request is now checked and retried two stronger ways. If the window still does not move, the plan stops before typing and says so.
 
 **Symptom:** with the target app already open behind an editor, the focus step reported success but the editor stayed in front. Verification caught it and nothing was typed, so the task failed with "Step 1 didn't take". Seen three times in four runs. Opening the app fresh worked.
 
@@ -2164,3 +2165,16 @@ users on the most dangerous path in the system. The project rule -- TTS under
 **Root cause:** the question is classified as a memory query, which searches TENKA's own conversation history and composes a reply from whatever it finds.
 
 **Shape of a fix:** a question about received messages should read from the messaging bridge, and a memory answer should not state events its results do not contain.
+
+---
+
+## KI-60: The reply after a desktop task can claim things that did not happen
+
+**Priority:** Medium
+**Discovered:** 2026-12-09, live test
+
+**Symptom:** "open notepad" opened Notepad and nothing else. The reply said text had been typed into it. In another run of the same command, the reply stated that nothing had been saved yet, which nothing had checked.
+
+**Root cause:** not confirmed. The success reply is written by a model from the goal and the automation result (`actions/da_handlers.py`), and nothing checks it against that result. A likely source of the extra claim is earlier turns reaching the model, since the previous commands had typed that text.
+
+**Shape of a fix:** first confirm what the model is given. For an action with no extracted data, reply with fixed words built from the result instead of asking a model. Where a model is used, its claims should be limited to what the result contains.

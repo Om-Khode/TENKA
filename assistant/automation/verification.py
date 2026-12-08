@@ -38,6 +38,7 @@ from typing import Any, Optional
 
 from .. import config
 from ..core.verdict import Outcome
+from .foreground import FOCUS_FAILED_WORDS
 
 logger = logging.getLogger("verification")
 
@@ -713,4 +714,6 @@ def parse_verify_failed(text: str) -> Optional[dict]:
 def format_failure_for_user(parsed: dict) -> str:
     """Build a one-sentence user-facing summary for TTS / chat output."""
     obs = parsed.get("observation") or "no detail available"
+    if obs == FOCUS_FAILED_WORDS:
+        return f"{obs}."
     return f"Step {parsed['step']} didn't take — {obs}."
