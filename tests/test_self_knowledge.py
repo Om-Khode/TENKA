@@ -616,3 +616,42 @@ class TestTheFactIsExplainedNotRecited:
             raise RuntimeError("quota")
 
         assert _run_handler(wired, "what can you do", synth).startswith("affordances:")
+
+
+class TestHerName:
+    """**Live (2026-12-09):** "what's your name?" routed to self_knowledge and
+    answered "I don't have reliable information about that part of my current
+    implementation" -- no fact claimed a question about her name."""
+
+    @pytest.fixture
+    def handler(self):
+        import assistant.actions as A
+        from assistant.actions.self_knowledge import set_reader
+        from assistant.brain.affordance import seed_from_handlers
+
+        seed_from_handlers()
+        set_reader(self_knowledge.answer)
+        token = A.set_grants(frozenset())          # no capability at all
+        yield A.tool_registry.get("self_knowledge")
+        A.current_grants.reset(token)
+
+    def test_a_question_about_her_name_gets_her_name(self, handler):
+        out = _run_handler(handler, "what's your name?")
+        assert out.startswith("identity:")
+
+    def test_the_name_is_the_configured_one_and_needs_no_grant(self, handler, monkeypatch):
+        """THE rule: nothing here may know the project's own name. And the name
+        is public, so an empty grant set still gets it."""
+        from assistant import config
+        monkeypatch.setattr(config, "ASSISTANT_NAME_DISPLAY", "Zorblax")
+        assert _run_handler(handler, "what are you called") == "identity: Zorblax"
+
+    def test_a_model_question_that_says_name_still_gets_the_model(self):
+        """"name" must not steal a question the model fact answers."""
+        from assistant.actions.self_knowledge import _select
+        assert _select("what is the name of the model you are using",
+                       skip=("mechanism",)) == "model_chain"
+
+    def test_a_capability_question_is_not_taken_by_the_name(self):
+        from assistant.actions.self_knowledge import _select
+        assert _select("what can you do", skip=("mechanism",)) == "affordances"
