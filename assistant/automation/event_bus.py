@@ -120,6 +120,19 @@ def render_payload(template: str, event: dict) -> str:
 
 # ─── EventBus Class ──────────────────────────────────────────────────────────
 
+def _probe_foreground() -> "tuple[str, str] | None":
+    """(process name, title) of the window that has focus now, or None."""
+    try:
+        from .event_sources.window import (
+            _get_foreground_hwnd, _get_process_name, _get_window_title)
+        hwnd = _get_foreground_hwnd()
+        app = _get_process_name(hwnd) if hwnd else ""
+        return (app, _get_window_title(hwnd)) if app else None
+    except Exception as e:
+        logger.debug("[event-monitor] foreground probe failed: %s", e)
+        return None
+
+
 class EventBus:
     def __init__(self) -> None:
         self._thread: threading.Thread | None = None
@@ -138,6 +151,11 @@ class EventBus:
         self._focus_lock = threading.Lock()
         self._focus_pending: dict | None = None
         self._focus_timer: threading.Timer | None = None
+        # The app that really had focus when the last burst settled, read from
+        # the system rather than inferred from events.
+        self._settled_app: str | None = None
+        # Tests substitute this; production asks Windows.
+        self._foreground_probe: Callable[[], "tuple[str, str] | None"] = _probe_foreground
 
     def add_event_listener(self, fn) -> None:
         """Observe every event. For in-process observers, not user monitors:
@@ -328,15 +346,33 @@ class EventBus:
         return True
 
     def _release_focus(self) -> None:
+        """Focus has held still: work out what actually changed, and deliver it.
+
+        **The last event is not the answer.** Live, every switch ended with a
+        phantom `<app> -> explorer` event a millisecond after the real one --
+        the shell re-announcing itself -- so the settled state read
+        `explorer -> explorer` and no monitor ever fired. Both ends are read
+        from the system instead: the app now in the foreground, and the app that
+        was in the foreground when the *previous* burst settled.
+        """
         with self._focus_lock:
             net, self._focus_pending, self._focus_timer = self._focus_pending, None, None
         if net is None:
             return
-        logger.info("[event-monitor] focus settled: %s -> %s",
-                    net.get("prev_app", "") or "?", net.get("source_app", "") or "?")
-        if net.get("source_app") == net.get("prev_app"):
+
+        probed = self._foreground_probe()
+        before = self._settled_app if self._settled_app is not None             else net.get("prev_app", "")
+        if probed:
+            net["source_app"], net["window_title"] = probed
+        net["prev_app"] = before
+        self._settled_app = net.get("source_app", "")
+
+        logger.info("[event-monitor] focus settled: %s -> %s%s",
+                    before or "?", net.get("source_app", "") or "?",
+                    "" if probed else " (foreground unreadable, last event used)")
+        if net.get("source_app") == before:
             logger.info("[event-monitor] focus bounce ignored: ended where it began (%s)",
-                        net.get("source_app", ""))
+                        before)
             return
         self._dispatch_to_monitors(net, time.time())
 

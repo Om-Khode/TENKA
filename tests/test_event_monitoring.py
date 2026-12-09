@@ -395,6 +395,10 @@ class TestFocusSettling:
         self.fired = []
         bus._fire_action = lambda m, e: self.fired.append(
             (m["id"], e["prev_app"], e["source_app"]))
+        # What Windows says has focus when the burst settles. Never the real
+        # desktop: a unit test has no business reading the machine it runs on.
+        self.foreground = None
+        bus._foreground_probe = lambda: self.foreground
         return bus
 
     @staticmethod
@@ -409,6 +413,7 @@ class TestFocusSettling:
         bus = self._bus(self.LEAVE, self.RETURN)
         bus._dispatch_event(self._focus("explorer", "firefox"))
         bus._dispatch_event(self._focus("firefox", "explorer"))
+        self.foreground = ("firefox", "t")
         self._wait()
         assert self.fired == [], f"a bounce fired monitors: {self.fired}"
 
@@ -419,6 +424,7 @@ class TestFocusSettling:
         bus = self._bus("True")
         bus._dispatch_event(self._focus("explorer", "firefox"))
         bus._dispatch_event(self._focus("firefox", "explorer"))
+        self.foreground = ("firefox", "t")
         self._wait()
         assert self.fired == []
 
@@ -428,6 +434,7 @@ class TestFocusSettling:
         bus = self._bus(self.LEAVE, self.RETURN)
         bus._dispatch_event(self._focus("explorer", "code"))
         bus._dispatch_event(self._focus("firefox", "explorer"))
+        self.foreground = ("firefox", "t")
         self._wait()
         assert self.fired == [(2, "code", "firefox")]
 
@@ -437,8 +444,50 @@ class TestFocusSettling:
         bus = self._bus(self.LEAVE, self.RETURN)
         bus._dispatch_event(self._focus("explorer", "firefox"))
         bus._dispatch_event(self._focus("code", "explorer"))
+        self.foreground = ("code", "t")
         self._wait()
         assert self.fired == [(1, "firefox", "code")]
+
+    def test_a_phantom_shell_event_after_the_real_one_is_ignored(self):
+        """**The live defect, as logged:** every switch ended with a spurious
+        `<app> -> explorer` a millisecond after the real change, so the burst
+        read `explorer -> explorer` and no monitor ever fired. The system's own
+        answer -- who has focus now -- is what counts."""
+        bus = self._bus(self.LEAVE, self.RETURN)
+        bus._settled_app = "code"                       # where focus was before
+        for ev in (self._focus("explorer", "explorer"),
+                   self._focus("explorer", "explorer"),
+                   self._focus("firefox", "explorer"),
+                   self._focus("explorer", "firefox")):      # the phantom
+            bus._dispatch_event(ev)
+        self.foreground = ("firefox", "t")              # what Windows says
+        self._wait()
+        assert self.fired == [(2, "code", "firefox")]
+
+    def test_the_next_burst_starts_from_where_the_last_one_settled(self):
+        bus = self._bus(self.LEAVE, self.RETURN)
+        bus._settled_app = "firefox"
+        bus._dispatch_event(self._focus("explorer", "firefox"))
+        bus._dispatch_event(self._focus("code", "explorer"))
+        bus._dispatch_event(self._focus("explorer", "code"))          # phantom
+        self.foreground = ("code", "t")
+        self._wait()
+        assert self.fired == [(1, "firefox", "code")]
+        assert bus._settled_app == "code"
+
+        self.fired.clear()
+        bus._dispatch_event(self._focus("explorer", "code"))
+        bus._dispatch_event(self._focus("firefox", "explorer"))
+        self.foreground = ("firefox", "t")
+        self._wait()
+        assert self.fired == [(2, "code", "firefox")]
+
+    def test_an_unreadable_foreground_falls_back_to_the_last_event(self):
+        bus = self._bus(self.RETURN)
+        bus._dispatch_event(self._focus("firefox", "code"))
+        self.foreground = None
+        self._wait()
+        assert self.fired == [(1, "code", "firefox")]
 
     def test_raw_and_settled_focus_are_logged_apps_only(self, caplog):
         import logging
@@ -447,6 +496,7 @@ class TestFocusSettling:
             bus._dispatch_event({**self._focus("explorer", "code"),
                                  "window_title": "SECRET TITLE"})
             bus._dispatch_event(self._focus("firefox", "explorer"))
+            self.foreground = ("firefox", "SECRET TITLE")
             self._wait()
         assert "focus raw: code -> explorer" in caplog.text
         assert "focus raw: explorer -> firefox" in caplog.text
