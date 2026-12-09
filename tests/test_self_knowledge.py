@@ -655,3 +655,58 @@ class TestHerName:
     def test_a_capability_question_is_not_taken_by_the_name(self):
         from assistant.actions.self_knowledge import _select
         assert _select("what can you do", skip=("mechanism",)) == "affordances"
+
+
+class TestGapQuestions:
+    """**Live (2026-12-09):** "what features do you want to have?" and "what
+    feature should you have but don't" both answered UNAVAILABLE, because "have"
+    selected `mechanism`, which named nothing, and the fallback knew no word for
+    a wish."""
+
+    @pytest.fixture
+    def wired(self):
+        import assistant.actions as A
+        from assistant.actions.self_knowledge import set_reader
+        from assistant.brain.affordance import seed_from_handlers
+
+        seed_from_handlers()
+        set_reader(self_knowledge.answer)
+        token = A.set_grants(_ALL)
+        yield A.tool_registry.get("self_knowledge")
+        A.current_grants.reset(token)
+
+    @pytest.mark.parametrize("query", [
+        "what features do you want to have?",
+        "what feature should you have but you don't have it yet?",
+        "anything you wish you could do?",
+        "what are you missing?",
+    ])
+    def test_a_gap_question_reads_the_registry_and_uses_the_gap_prompt(self, wired, query):
+        seen = []
+
+        async def synth(prompt, **kw):
+            seen.append(prompt)
+            return "I'd like X."
+
+        out = _run_handler(wired, query, synth)
+
+        assert out == "I'd like X."
+        assert len(seen) == 1 and "affordances:" in seen[0]
+        assert "MISSING" in seen[0], "the ordinary ONLY-the-facts prompt was used"
+
+    def test_an_ordinary_capability_question_keeps_its_prompt(self, wired):
+        seen = []
+
+        async def synth(prompt, **kw):
+            seen.append(prompt)
+            return "ok"
+
+        _run_handler(wired, "what features do you have", synth)
+        _run_handler(wired, "what can you do", synth)
+
+        assert seen and all("MISSING" not in p and "ONLY" in p for p in seen)
+
+    def test_a_named_capability_still_wins_over_a_gap_word(self, wired):
+        from assistant.actions.self_knowledge import _select
+        assert _select("how does file_task work, should I use it",
+                       skip=()) == "mechanism"

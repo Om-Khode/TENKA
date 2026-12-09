@@ -90,6 +90,20 @@ _VOCABULARY: "dict[str, tuple[str, ...]]" = {
 }
 
 
+# Questions about what she *lacks* or *wishes for*. Narrow on purpose: "feature"
+# alone is absent because "what features do you have" is an ordinary capability
+# question and already reaches `affordances`. These words ask for an opinion,
+# which the registry cannot supply -- but it can supply the list the opinion must
+# not repeat.
+_GAP_WORDS = frozenset({"missing", "lack", "lacking", "wish", "wishes",
+                        "want", "wants", "should"})
+
+
+def _is_gap_question(query: str) -> bool:
+    words = {w.strip(".,!?;:'\"").lower() for w in (query or "").split()}
+    return bool(words & _GAP_WORDS)
+
+
 def _select(query: str, skip: "tuple[str, ...]" = ()) -> Optional[str]:
     """Which fact answers this question, or None.
 
@@ -120,6 +134,10 @@ def _select(query: str, skip: "tuple[str, ...]" = ()) -> Optional[str]:
     words = {w.strip(".,!?;:'\"").lower() for w in (query or "").split()}
     if not skip and words & set(_VOCABULARY["mechanism"]):
         return "mechanism"
+    if words & _GAP_WORDS:
+        # The facts are what she has; the question is about what she lacks.
+        # Hand the model the list so its wishes are measured against it.
+        return "affordances"
     best, score = None, 0
     for key, vocabulary in _VOCABULARY.items():
         if key in skip or key == "mechanism":
@@ -203,6 +221,19 @@ _EXPLAIN_PROMPT = (
     "three short sentences, conversational, no markdown."
 )
 
+# A wish is not a fact, so K1's "ONLY the facts above" cannot apply -- but the
+# model still must not claim a listed ability as missing, or an unlisted one as
+# present. The wish is labelled as a wish.
+_GAP_PROMPT = (
+    'The user asked: "{query}"\n\n'
+    "Here is what I can already do, read from my own registry:\n{fact}\n\n"
+    "They want my opinion on what is MISSING. Name one or two things a desktop "
+    "assistant could plausibly add that are NOT covered by the list above, and "
+    "phrase them as wishes (\"I'd like...\"), never as things I can do. Never "
+    "suggest anything already covered by the list. Do not say identifiers like "
+    "'intent:file_task'. Two or three short sentences, conversational, no markdown."
+)
+
 
 @tool_registry.decorator("self_knowledge")
 async def handle_self_knowledge(params: dict, llm_response: str, bridge=None) -> str:
@@ -223,7 +254,8 @@ async def handle_self_knowledge(params: dict, llm_response: str, bridge=None) ->
     try:
         from ..llm.contracts import ask_for_synthesis
         phrased = await ask_for_synthesis(
-            _EXPLAIN_PROMPT.format(query=query, fact=raw), max_tokens=200)
+            (_GAP_PROMPT if _is_gap_question(query) else _EXPLAIN_PROMPT)
+            .format(query=query, fact=raw), max_tokens=200)
     except Exception as e:
         logger.debug(f"[SELF] explanation failed: {e}")
         return raw
