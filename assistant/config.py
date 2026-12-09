@@ -136,6 +136,17 @@ SPEED_TEST_DOWNLOAD_URL = os.getenv(
     "https://speed.cloudflare.com/__down?bytes=25000000",
 )
 
+# Let the intent classifier see the previous exchange, for a short reply only.
+# Classified alone, "no, it's Sydney" (a correction of an answer about
+# Australia's capital) read as an introduction and routed to `meet_face`. The
+# context is narrow on purpose -- every extra token is a chance to move a
+# classification that was fine: only a short utterance, only right after a
+# conversational turn, only recently. Set to false to switch it off entirely.
+INTENT_CONTEXT_ENABLED = os.getenv("INTENT_CONTEXT_ENABLED", "true").lower() in (
+    "1", "true", "yes")
+INTENT_CONTEXT_MAX_WORDS = 8
+INTENT_CONTEXT_MAX_AGE_SECS = 600
+
 STT_BACKEND = os.getenv("STT_BACKEND", "faster_whisper")
 
 # faster-whisper settings (only used if STT_BACKEND == "faster_whisper")

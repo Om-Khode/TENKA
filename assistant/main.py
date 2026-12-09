@@ -2279,11 +2279,27 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                 from .intent_scopes import detect_scope
                 _scope_name, _active_intents = detect_scope(_turn_counter)
 
+                # The previous exchange, for a short reply only (see
+                # `intent.pick_last_exchange`). Best-effort: a failure to read
+                # history must never stop a request being classified.
+                _last_exchange = None
+                try:
+                    from .intent import pick_last_exchange
+                    _recent_turns = memory.get_recent(1)
+                    _last_exchange = pick_last_exchange(
+                        _recent_turns[-1] if _recent_turns else None,
+                        intent_input)
+                except Exception as _le:
+                    logger.debug(f"[INTENT] no prior exchange: {_le}")
+                if _last_exchange:
+                    logger.info("[INTENT] classifying with the previous exchange")
+
                 intent_result = await detect_intent(
                     intent_input,
                     scope=_scope_name,
                     active_intents=_active_intents,
                     topic_hint=_topic_hint,
+                    last_exchange=_last_exchange,
                 )
         logger.info(f"Intent: {intent_result.intent}")
 
