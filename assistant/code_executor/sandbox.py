@@ -697,6 +697,17 @@ def _run_tier2(code: str, env_vars: dict | None = None, timeout: int = 30) -> st
                 return line.strip()
             if line.strip().startswith("NEEDS_DEVICE_AUTH|"):
                 return line.strip()
+        if proc.returncode == 0 and "Traceback (most recent call last)" in stderr:
+            # Exit 0 with a traceback on stderr is a crash the interpreter did
+            # not turn into a failing exit code -- a worker thread dying is the
+            # usual case (an uncaught exception in a `threading.Thread` is
+            # printed and the main thread carries on). Returning stdout here
+            # reported the script's own half-finished output as the answer: a
+            # speed test whose four download threads all crashed printed
+            # "0.0", which was spoken as a result and saved as a template.
+            # Reporting it as an error lets the retry loop see the real
+            # exception and repair the script, and keeps it out of the cache.
+            return f"ERROR: {stderr}"
         if proc.returncode == 0:
             # Success — return stdout, or a success indicator if empty.
             # Action commands (pause, play, mute, etc.) often produce no output.
