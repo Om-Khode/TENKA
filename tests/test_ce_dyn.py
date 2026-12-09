@@ -1181,3 +1181,14 @@ def test_knowledge_render_for_llm_unaffected_by_toggle(_isolated_sandbox):
     assert "CODE_EXECUTOR_INJECT_KNOWLEDGE" not in src, \
         "knowledge.render_for_llm should not check the injection toggle " \
         "— that gate belongs in the orchestrator caller."
+
+
+def test_speedtest_cli_is_allowed_and_its_import_name_resolves():
+    """The pip name and the import name differ; an allowlisted package whose
+    import name is missing from the inverse map cannot be recognised when the
+    generated code imports it."""
+    from assistant.code_executor import packages
+
+    assert "speedtest-cli" in packages.TIER2_ALLOWED_PACKAGES
+    assert packages._PACKAGE_IMPORT_NAMES["speedtest-cli"] == "speedtest"
+    assert packages._IMPORT_TO_PACKAGE["speedtest"] == "speedtest-cli"

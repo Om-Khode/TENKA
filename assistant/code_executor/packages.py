@@ -13,6 +13,7 @@ TIER2_ALLOWED_PACKAGES = frozenset({
     "requests", "beautifulsoup4", "httpx",
     "spotipy",
     "psutil",
+    "speedtest-cli",
     "pandas", "openpyxl",
     "python-docx",
     "google-api-python-client", "google-auth-oauthlib",
@@ -30,6 +31,7 @@ _PACKAGE_IMPORT_NAMES = {
     "google-auth-oauthlib": "google_auth_oauthlib",
     "python-docx": "docx",
     "opencv-python": "cv2",
+    "speedtest-cli": "speedtest",
 }
 
 # ─── Inverse map: import name → pip package name ──────────────────────────
