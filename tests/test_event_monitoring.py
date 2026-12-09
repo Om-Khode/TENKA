@@ -264,6 +264,67 @@ class TestMonitorCreation:
         assert result is None
 
 
+class TestPairedMonitors:
+    """**Live defect (2026-12-09):** "when I switch from firefox to vscode stop
+    the media, and when I come back start it" produced ONE monitor -- keyed on
+    the window that *gained* focus, so it paused media on the way *back*, and
+    the resume half was never created. One monitor has one trigger and one
+    action; a trigger with an opposite is two monitors."""
+
+    @staticmethod
+    def _defn(name, payload, cond):
+        return {"name": name, "event_type": "window_focus", "source_filter": None,
+                "condition_code": cond, "condition_prompt": None,
+                "action_type": "code_executor", "action_payload": payload,
+                "cooldown_secs": 5}
+
+    @pytest.mark.asyncio
+    async def test_a_trigger_and_its_opposite_become_two_monitors(self, repo):
+        import json
+        from assistant.event_monitoring import create_monitor
+
+        reply = json.dumps([
+            self._defn("Pause on leave", "pause media",
+                       "'firefox' in prev_app.lower() and 'firefox' not in source_app.lower()"),
+            self._defn("Resume on return", "resume media",
+                       "'firefox' in source_app.lower() and 'firefox' not in prev_app.lower()"),
+        ])
+        llm = AsyncMock(return_value=SimpleNamespace(text=reply))
+        with patch("assistant.llm.contracts.get_llm_response", llm),              patch("assistant.event_monitoring._get_repo", return_value=repo):
+            out = await create_monitor("pause when I leave firefox, resume when I return")
+
+        rows = repo.get_all()
+        assert sorted(r["action_payload"] for r in rows) == ["pause media", "resume media"]
+        assert "Pause on leave" in out and "Resume on return" in out
+
+    @pytest.mark.asyncio
+    async def test_the_parser_accepts_an_array_and_caps_it_at_two(self):
+        import json
+        from assistant.llm.contracts import ask_for_monitor_definitions
+
+        one = self._defn("a", "x", None)
+        llm = AsyncMock(return_value=SimpleNamespace(text=json.dumps([one, one, one])))
+        with patch("assistant.llm.contracts.get_llm_response", llm):
+            defns = await ask_for_monitor_definitions("goal")
+        assert len(defns) == 2
+
+    @pytest.mark.asyncio
+    async def test_a_malformed_entry_is_dropped_not_fatal(self):
+        import json
+        from assistant.llm.contracts import ask_for_monitor_definitions
+
+        llm = AsyncMock(return_value=SimpleNamespace(
+            text=json.dumps([self._defn("ok", "x", None), {"name": "no action"}])))
+        with patch("assistant.llm.contracts.get_llm_response", llm):
+            defns = await ask_for_monitor_definitions("goal")
+        assert [d["name"] for d in defns] == ["ok"]
+
+    def test_the_prompt_says_which_window_each_field_describes(self):
+        from assistant.llm.contracts import _MONITOR_PARSE_PROMPT as P
+        assert "JUST GAINED focus" in P and "JUST LEFT" in P
+        assert "leave" in P.lower() and "prev_app" in P
+
+
 class TestDisambiguation:
     def test_duplicate_names_show_ids(self, repo):
         from assistant.event_monitoring import delete_monitor

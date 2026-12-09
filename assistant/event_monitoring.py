@@ -73,24 +73,50 @@ def _validate_condition(expr: str, event_type: str) -> bool:
 
 
 async def create_monitor(goal: str) -> str:
-    from assistant.llm.contracts import ask_for_monitor_definition
+    """Create the monitor(s) a goal describes -- one, or a trigger and its opposite."""
+    from assistant.llm.contracts import ask_for_monitor_definitions
     from assistant.automation.event_bus import event_bus
 
-    defn = await ask_for_monitor_definition(goal)
-    if defn is None:
+    defns = await ask_for_monitor_definitions(goal)
+    if not defns:
         return "Sorry, I couldn't understand that monitor request."
+
+    repo = _get_repo()
+    from assistant import config
+    max_active = getattr(config, "EVENT_MONITOR_MAX_ACTIVE", 20)
+
+    created: list[str] = []
+    first_error = ""
+    for defn in defns:
+        active = repo.get_active()
+        if len(active) >= max_active:
+            first_error = first_error or (
+                f"You already have {len(active)} monitors. Delete some first.")
+            break
+        name, error = await _create_one(repo, defn, goal)
+        if name:
+            created.append(name)
+        else:
+            first_error = first_error or error
+
+    if not created:
+        return first_error
+    event_bus.reload_monitors()
+    if len(created) == 1 and not first_error:
+        return f"Done. I'll watch for that — monitor '{created[0]}' is active."
+    done = " and ".join(f"'{n}'" for n in created)
+    suffix = f" But part of it failed: {first_error}" if first_error else ""
+    return f"Done. I'll watch for that — {done} {'is' if len(created) == 1 else 'are'} active.{suffix}"
+
+
+async def _create_one(repo, defn: dict, goal: str) -> "tuple[str | None, str]":
+    """Validate and store one definition. `(name, "")` or `(None, reason)`."""
+    from assistant.llm.contracts import ask_for_monitor_definition
 
     event_type = defn.get("event_type")
     if not event_type or event_type not in _EVENT_TYPES:
         types = ", ".join(sorted(_EVENT_TYPES))
-        return f"I can't monitor that yet. I can watch for: {types}."
-
-    repo = _get_repo()
-    active = repo.get_active()
-    from assistant import config
-    max_active = getattr(config, "EVENT_MONITOR_MAX_ACTIVE", 20)
-    if len(active) >= max_active:
-        return f"You already have {len(active)} monitors. Delete some first."
+        return None, f"I can't monitor that yet. I can watch for: {types}."
 
     condition_mode = "code"
     condition_expr = defn.get("condition_code")
@@ -114,9 +140,9 @@ async def create_monitor(goal: str) -> str:
         if condition_prompt:
             condition_mode = "llm"
         elif validation_failed:
-            return "Sorry, I couldn't figure out the right condition for that."
+            return None, "Sorry, I couldn't figure out the right condition for that."
 
-    monitor_id = repo.create(
+    repo.create(
         name=defn["name"],
         event_type=event_type,
         source_filter=defn.get("source_filter"),
@@ -128,9 +154,7 @@ async def create_monitor(goal: str) -> str:
         cooldown_secs=defn.get("cooldown_secs", 5),
         user_goal=goal,
     )
-
-    event_bus.reload_monitors()
-    return f"Done. I'll watch for that — monitor '{defn['name']}' is active."
+    return defn["name"], ""
 
 
 def list_monitors() -> str:

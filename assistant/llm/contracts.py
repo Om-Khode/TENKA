@@ -445,10 +445,11 @@ Available event types:
   Event fields: title, artist, album, source_app, playback_status
 - window_focus: fires when the active window changes.
   Event fields: source_app, window_title, prev_app, prev_title
+  source_app / window_title describe the window that JUST GAINED focus; prev_app / prev_title describe the window that was JUST LEFT.
 - window_title: fires when the foreground window's title text changes.
   Event fields: source_app, window_title
 
-Return ONE JSON object:
+Return ONE JSON object -- or a JSON ARRAY of at most 2 such objects when the request names two separate triggers ("when X ... and when Y ..."). One monitor has exactly one trigger and one action, so a request with a trigger and an opposite trigger (leave/return, start/stop) is TWO objects, never one:
 {{
   "name": "short human-readable name for this monitor",
   "event_type": "one of: media_changed, window_focus, window_title",
@@ -469,13 +470,19 @@ Rules:
 - Prefer condition_code over condition_prompt when possible.
 - action_payload for code_executor: a natural language goal string.
 - action_payload for tts_notify: a message template with {{field}} placeholders.
+- "When I leave / switch away from APP": source_filter is null (source_filter scopes to the window that GAINED focus, which is the wrong window), and condition_code tests prev_app for APP and that source_app differs from it, e.g. `'APP' in prev_app.lower() and 'APP' not in source_app.lower()`. "When I come back to / return to APP": source_filter is APP and the condition tests that prev_app is not APP. Never invent the process name of a destination the user names loosely ("vscode", "the editor"); require only that focus moved to a different app.
+- Opposite actions get their own object: "pause X when I leave, resume X when I return" is two objects with action_payloads "pause X" and "resume X".
 - If you cannot map the request to any event_type, set event_type to null.
 
 Return ONLY the JSON object. No markdown, no explanation."""
 
 
-async def ask_for_monitor_definition(goal: str) -> dict | None:
-    """Decompose a natural language goal into a monitor definition. Returns None on failure."""
+async def ask_for_monitor_definitions(goal: str) -> list[dict]:
+    """Decompose a goal into one or two monitor definitions. `[]` on failure.
+
+    A goal with a trigger and its opposite ("pause when I leave, resume when I
+    return") needs two monitors -- one monitor has one trigger and one action.
+    """
     import json
 
     try:
@@ -483,20 +490,27 @@ async def ask_for_monitor_definition(goal: str) -> dict | None:
             _MONITOR_PARSE_PROMPT.format(goal=goal),
             system_prompt="You are a monitor definition utility. Return only JSON.",
             task_type="synthesis",
-            max_tokens=512,
+            max_tokens=1024,
             temperature=0.0,
         )
-        raw = raw_result.text
-        cleaned = raw.strip()
+        cleaned = raw_result.text.strip()
         if cleaned.startswith("```"):
             cleaned = cleaned.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
-        result = json.loads(cleaned)
-        required = ("name", "event_type", "action_type", "action_payload")
-        if all(k in result for k in required):
-            return result
-    except (json.JSONDecodeError, KeyError, TypeError, Exception):
-        pass
-    return None
+        parsed = json.loads(cleaned)
+    except Exception:
+        return []
+    candidates = parsed if isinstance(parsed, list) else [parsed]
+    required = ("name", "event_type", "action_type", "action_payload")
+    return [
+        c for c in candidates[:2]
+        if isinstance(c, dict) and all(k in c for k in required)
+    ]
+
+
+async def ask_for_monitor_definition(goal: str) -> dict | None:
+    """The first monitor definition for a goal, or None on failure."""
+    defns = await ask_for_monitor_definitions(goal)
+    return defns[0] if defns else None
 
 
 # ─── manifest-based contracts ─────────────────────────────────────────────────────────
