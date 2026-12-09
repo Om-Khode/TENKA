@@ -33,6 +33,10 @@ def load_face_recognition():
     try:
         import face_recognition as fr
     except (ImportError, SystemExit) as e:
+        logger.warning(
+            "[FACES] face_recognition cannot be imported (%s). If the cause is "
+            "'pkg_resources', run: pip install \"setuptools<81\"",
+            type(e).__name__)
         raise FaceRecognitionUnavailable(
             "face_recognition could not be imported") from e
     return fr
