@@ -10,6 +10,7 @@ copies of a security control drift.
 import re as _re
 import secrets as _secrets
 
+from .. import config as _config
 from .. import service_registry as _sr
 from . import router_examples
 
@@ -157,10 +158,13 @@ If MESSAGING_BRIDGE_PORT is not set, print NEEDS_DEVICE_AUTH|<service>|need_setu
 When the goal is to MEASURE something (internet speed, bandwidth, latency), the
 script must measure it itself and print the number. Never print advice to
 install or open another tool instead of measuring.
-Speed: stream a download of 10-25 MB from a public endpoint that serves a sized
-test payload, time it with time.perf_counter(), stop after ~10 seconds, and print
-Mbps = bytes * 8 / seconds / 1e6, rounded to one decimal. Optionally time a small
-upload the same way. Latency: time a few small requests and print the median in ms.
+Speed: download from exactly this URL, with 4 parallel streams (a short
+ThreadPoolExecutor, one requests.get(url, stream=True) each). Start the clock
+after the first bytes arrive so connection setup is not counted, stop every
+stream after ~8 seconds, and print Mbps = total bytes * 8 / seconds / 1e6,
+rounded to one decimal. Do not pick a different host.
+  URL: """ + _config.SPEED_TEST_DOWNLOAD_URL + """
+Latency: time a few small requests and print the median in ms.
 </measurement>
 
 <safety>

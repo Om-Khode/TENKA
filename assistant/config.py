@@ -127,6 +127,15 @@ UNITY_ENABLED: bool = _runtime_setting(
 #                        Downloads its own model on first run (~150 MB for "base.en").
 #   - "whisper_cpp"    : Calls your existing whisper.cpp HTTP server.
 #                        Reuses the ggml-base.bin model you already have.
+# Where "how fast is my internet" downloads from. A sized test payload on a
+# nearby CDN edge: left to itself the code writer picked a far-away host and
+# reported the distance to it (0.9 Mbps where a nearby edge gave ~6.5). Data,
+# not code -- point it at any URL that serves a large file.
+SPEED_TEST_DOWNLOAD_URL = os.getenv(
+    "SPEED_TEST_DOWNLOAD_URL",
+    "https://speed.cloudflare.com/__down?bytes=25000000",
+)
+
 STT_BACKEND = os.getenv("STT_BACKEND", "faster_whisper")
 
 # faster-whisper settings (only used if STT_BACKEND == "faster_whisper")

@@ -1206,4 +1206,27 @@ def test_code_generation_is_told_to_measure_not_to_send_the_user_elsewhere():
     assert "<measurement>" in p
     assert "Never print advice to" in p
     assert "install or open another tool instead of measuring" in p
-    assert "Mbps = bytes * 8 / seconds / 1e6" in p
+    assert "Mbps = total bytes * 8 / seconds / 1e6" in p
+    assert "4 parallel streams" in p
+
+
+def test_the_speed_test_endpoint_comes_from_config_not_from_the_model():
+    """Left to pick its own host, the model chose one in France and reported the
+    distance to it (0.9 Mbps; a nearby edge gave ~6.5). The URL is a setting and
+    the prompt carries exactly that value."""
+    import importlib
+    from assistant import config
+    from assistant.code_executor import prompts
+
+    assert config.SPEED_TEST_DOWNLOAD_URL.startswith("https://")
+    assert "URL: " + config.SPEED_TEST_DOWNLOAD_URL in prompts._CODE_GEN_SYSTEM_PROMPT_TIER2
+
+    original = config.SPEED_TEST_DOWNLOAD_URL
+    try:
+        config.SPEED_TEST_DOWNLOAD_URL = "https://mirror.example.test/big.bin"
+        importlib.reload(prompts)
+        assert ("URL: https://mirror.example.test/big.bin"
+                in prompts._CODE_GEN_SYSTEM_PROMPT_TIER2)
+    finally:
+        config.SPEED_TEST_DOWNLOAD_URL = original
+        importlib.reload(prompts)
