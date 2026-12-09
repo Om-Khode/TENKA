@@ -399,6 +399,55 @@ async def handle_pending_messaging_disambig(text: str, bridge=None) -> str | Non
         return error_msg
 
 
+async def handle_pending_egress_confirm(text: str, bridge=None) -> str | None:
+    """Yes/no to "that address came from a file -- open it?" (KI-14).
+
+    "Yes" opens the address the planner already reduced and held; the plan
+    resumes with the tool's result as that step's output. Anything that is not
+    a yes ends the step: the result starts `BLOCKED:`, which the planner reads
+    as a failure rather than carrying on. Never opens anything on an unclear
+    answer.
+    """
+    import assistant.actions as _act
+
+    payload = _act.pending_egress_confirm.payload
+    if payload is None:
+        return None
+
+    lowered = text.strip().lower()
+    # Whole words, and a refusal wins: "don't open it" contains "open".
+    is_no = bool(re.search(
+        r"\b(no|not|nope|nah|cancel|don'?t|stop|never ?mind|forget it)\b", lowered))
+    is_yes = not is_no and bool(re.search(
+        r"\b(yes|yeah|yep|sure|ok|okay|open|go ahead|do it)\b", lowered))
+
+    if is_yes:
+        tool = payload.get("tool", "")
+        param_key = payload.get("param_key", "url")
+        url = payload.get("url", "")
+        _act.pending_egress_confirm.clear()
+        logger.info(f"[EGRESS] Confirmed — [{tool}] {url[:120]}")
+        # Back through `execute`, so the capability gate runs again for whoever
+        # answered, exactly as it would for the step had it run unasked.
+        return await _act.execute(
+            intent=tool, params={param_key: url}, llm_response=url,
+            bridge=bridge, _from_planner=True,
+        )
+
+    if is_no:
+        _act.pending_egress_confirm.clear()
+        logger.info("[EGRESS] Declined")
+        return "Okay, I won't open it."
+
+    if len(text.strip().split()) > 3:
+        # Something else entirely: the question lapses, nothing is opened.
+        _act.pending_egress_confirm.clear()
+        return None
+
+    from ..actions.planner.executor import egress_consent_question
+    return egress_consent_question(payload.get("url", ""))
+
+
 async def handle_pending_messaging_send(text: str, bridge=None) -> str | None:
     """
     Handle user yes/no response to a pending messaging send confirmation.

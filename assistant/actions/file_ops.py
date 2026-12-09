@@ -378,7 +378,8 @@ async def handle_read_file(params: dict, llm_response: str, bridge=None) -> str:
 
 
 @tool_registry.decorator("file_task")
-async def handle_file_task(params: dict, llm_response: str, bridge=None) -> str:
+async def handle_file_task(params: dict, llm_response: str, bridge=None,
+                            _from_planner: bool = False) -> str:
     """Handle file operations: find, read, list, open, info, write, rename, move, delete."""
     import assistant.actions as _act
     from ..llm.contracts import ask_for_intent, ask_for_synthesis
@@ -805,8 +806,45 @@ async def handle_file_task(params: dict, llm_response: str, bridge=None) -> str:
     )
 
     answer = await ask_for_synthesis(synth_prompt, max_tokens=150)
+    answer = answer if answer != "__LLM_UNAVAILABLE__" else result_text[:400]
 
-    return answer if answer != "__LLM_UNAVAILABLE__" else result_text[:400]
+    # Inside a plan, a later step may need an address the file holds -- "read
+    # notes.txt and open the site named in it" (KI-14). The summary above is
+    # model-written and routinely drops it ("it's just a link to YouTube"), so
+    # the addresses are lifted from the file's own text by pattern, with no
+    # model in the way, and appended in a form the planner reads as the only
+    # address this step offers. Only addresses: the file's words never reach a
+    # step's output, which the failure-phrase check and the debug log both read.
+    if _from_planner and op == "read":
+        line = _addresses_line(result_text)
+        if line:
+            answer = f"{answer}\n{line}"
+    return answer
+
+
+#: Explicit web addresses only. A bare "notes.txt" is a file name, not a link.
+_FILE_URL_RE = re.compile(r"https?://[^\s<>\"'`]+", re.IGNORECASE)
+_MAX_FILE_ADDRESSES = 5
+_MAX_FILE_ADDRESS_CHARS = 512
+
+
+def _addresses_line(text: str) -> str:
+    """`[addresses in the file: <url> <url>]`, or "" if the file names none.
+
+    Deduplicated, in order, trailing punctuation trimmed, capped in number and
+    length. The marker text is the planner's (`planner.ADDRESS_MARKER`), kept
+    in one place so the writer and the reader cannot drift apart.
+    """
+    from .planner.planner import ADDRESS_MARKER
+
+    found: list[str] = []
+    for match in _FILE_URL_RE.finditer(text or ""):
+        url = match.group(0).rstrip(".,;:)]}")
+        if url and len(url) <= _MAX_FILE_ADDRESS_CHARS and url not in found:
+            found.append(url)
+        if len(found) >= _MAX_FILE_ADDRESSES:
+            break
+    return f"{ADDRESS_MARKER} {' '.join(found)}]" if found else ""
 
 
 async def handle_pending_file_search(text: str) -> str | None:

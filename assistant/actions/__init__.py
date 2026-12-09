@@ -63,6 +63,7 @@ from .pending_handlers import (
     handle_pending_device_auth, handle_pending_oauth_setup,
     handle_pending_messaging_disambig, handle_pending_messaging_send,
     handle_pending_incoming_message, handle_pending_knowledge_approval,
+    handle_pending_egress_confirm,
     handle_pending_offer,
 )
 from .backup import handle_manage_backup
@@ -101,6 +102,10 @@ pending_oauth_setup = pending_registry.register(PendingState("oauth_setup", time
 pending_device_auth = pending_registry.register(PendingState("device_auth", timeout=120.0))
 pending_knowledge_approval = pending_registry.register(PendingState("knowledge_approval", timeout=60.0,
                                                        answers=("yes", "no")))
+# KI-14. Armed by the planner's executor when a file chose the address a step
+# is about to open. Short: nobody should return to an old question.
+pending_egress_confirm = pending_registry.register(PendingState("egress_confirm", timeout=60.0,
+                                                    answers=("yes", "no")))
 pending_messaging_send = pending_registry.register(PendingState("messaging_send", timeout=60.0,
                                                    answers=("yes", "no")))
 pending_messaging_disambig = pending_registry.register(PendingState("messaging_disambig", timeout=60.0))
