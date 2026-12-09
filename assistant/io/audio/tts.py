@@ -149,6 +149,19 @@ def _format_for_tts(text: str) -> str:
     return re.sub(r'\b\d{7,}\b', _space_digits, text)
 
 
+def _spoken_name(name: str) -> str:
+    """How to write the assistant's name so the voice says it as a word.
+
+    The phonemizer reads an all-caps word letter by letter -- "TENKA" came out
+    as "T E N K A" -- and says the same word in title case as a word. A short
+    all-caps name (up to three letters: "DJ", "AI") is almost always meant as
+    letters, so it is left alone. Any other casing is the owner's choice.
+    """
+    if len(name) > 3 and name.isalpha() and name.isupper():
+        return name.capitalize()
+    return name
+
+
 def _preprocess_for_speech(text: str) -> str:
     """
     Clean up LLM-generated text for natural TTS output.
@@ -197,6 +210,12 @@ def _preprocess_for_speech(text: str) -> str:
     # Collapse any whitespace that resulted from the deletion.
     text = re.sub(r'\s{2,}', ' ', text)
     
+    # 5b. The assistant's own name, as a word rather than spelled out.
+    name = getattr(config, "ASSISTANT_NAME", "") or ""
+    spoken = _spoken_name(name)
+    if spoken != name:
+        text = re.sub(rf'\b{re.escape(name)}\b', spoken, text)
+
     # 6. Clean up whitespace
     text = re.sub(r'  +', ' ', text).strip()
     
