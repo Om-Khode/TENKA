@@ -394,10 +394,7 @@ class EventBus:
         elif action_type == "media_control":
             # Off the pump thread: the session calls are async and must not hold
             # up the next window or media event.
-            threading.Thread(
-                target=self._run_media_control, args=(payload,),
-                name="media-control", daemon=True,
-            ).start()
+            self._enqueue_media_control(payload)
             logger.info("[event-monitor] Media control fired: %s", payload[:80])
         elif action_type == "code_executor":
             if self._main_loop is not None:
@@ -409,6 +406,26 @@ class EventBus:
                 )
                 future.add_done_callback(self._on_action_complete)
                 logger.info("[event-monitor] Code executor fired: %s", payload[:80])
+
+    def _enqueue_media_control(self, command: str) -> None:
+        """One worker, strictly in event order.
+
+        A thread per action let "resume" (returning) overtake "pause" (leaving)
+        when the two events arrived in the same second -- resume found nothing
+        paused, pause ran after it, and the media stayed paused.
+        """
+        import queue
+        q = getattr(self, "_media_queue", None)
+        if q is None:
+            q = self._media_queue = queue.Queue()
+
+            def _worker() -> None:
+                while True:
+                    self._run_media_control(q.get())
+
+            threading.Thread(target=_worker, name="media-control",
+                             daemon=True).start()
+        q.put(command)
 
     @staticmethod
     def _run_media_control(command: str) -> None:

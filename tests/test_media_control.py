@@ -38,8 +38,11 @@ def _provider(*sessions):
     return get
 
 
-def run(cmd, *sessions):
-    return asyncio.run(asyncio.wait_for(mc.apply(cmd, _provider(*sessions)), 5))
+def run(cmd, *sessions, names=None):
+    async def _names():
+        return names or {}
+    return asyncio.run(asyncio.wait_for(
+        mc.apply(cmd, _provider(*sessions), _names), 5))
 
 
 @pytest.fixture(autouse=True)
@@ -140,3 +143,50 @@ def test_every_session_is_logged_so_a_filter_miss_is_diagnosable(caplog):
     with caplog.at_level(logging.INFO, logger="event_bus.media_control"):
         run("pause firefox", s)           # filter matches nothing
     assert "308046B0AF4A39CB=4" in caplog.text
+
+
+def test_an_opaque_app_id_is_matched_by_its_display_name():
+    """**The live defect:** Firefox's session id is a hash, so a filter of
+    "firefox" matched nothing and pause reported "nothing was playing" while
+    video played."""
+    ff = FakeSession("308046B0AF4A39CB", PLAYING)
+    other = FakeSession("SpotifyAB.SpotifyMusic_x!Spotify", PLAYING)
+    names = {"308046b0af4a39cb": "firefox", "spotifyab.spotifymusic_x!spotify": "spotify"}
+    run("pause firefox", ff, other, names=names)
+    assert ff.calls == ["pause"] and other.calls == []
+
+
+def test_a_private_window_id_uses_its_apps_name():
+    s = FakeSession("308046B0AF4A39CB;PrivateBrowsingAUMID", PLAYING)
+    run("pause firefox", s, names={"308046b0af4a39cb": "firefox"})
+    assert s.calls == ["pause"]
+
+
+def test_without_a_name_table_the_raw_id_still_matches():
+    s = FakeSession("firefox.exe", PLAYING)
+    run("pause firefox", s, names={})
+    assert s.calls == ["pause"]
+
+
+class TestOrdering:
+    def test_media_actions_run_one_at_a_time_in_event_order(self):
+        """Pause then resume, fired in the same instant, must run in that order."""
+        import threading
+        import time
+        from assistant.automation.event_bus import EventBus
+
+        order, done = [], threading.Event()
+
+        def slow(command):
+            if command == "pause":
+                time.sleep(0.3)         # the one that used to lose the race
+            order.append(command)
+            if len(order) == 2:
+                done.set()
+
+        bus = EventBus()
+        bus._run_media_control = slow
+        bus._enqueue_media_control("pause")
+        bus._enqueue_media_control("resume")
+        assert done.wait(5)
+        assert order == ["pause", "resume"]
