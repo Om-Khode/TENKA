@@ -14,6 +14,30 @@ logger = logging.getLogger("faces")
 
 _SCHEMA_VERSION = 1
 
+class FaceRecognitionUnavailable(ImportError):
+    """`face_recognition` cannot be imported on this machine."""
+
+
+def load_face_recognition():
+    """Import `face_recognition`, or raise `FaceRecognitionUnavailable`.
+
+    The library does not fail the way a library should. When its models
+    package cannot import (here: `face_recognition_models` needs `pkg_resources`,
+    which setuptools 81+ no longer ships) it prints an install hint and calls
+    `quit()`, which raises `SystemExit` -- and `SystemExit` is not an
+    `Exception`, so no handler or dispatcher catches it and the whole assistant
+    exits cleanly, with no traceback and no log line. Saying "no, it's Sydney"
+    was enough: the classifier read it as `meet_face`, and that handler imports
+    the library first. Every import of it goes through here.
+    """
+    try:
+        import face_recognition as fr
+    except (ImportError, SystemExit) as e:
+        raise FaceRecognitionUnavailable(
+            "face_recognition could not be imported") from e
+    return fr
+
+
 def get_faces_dir() -> Path:
     """Returns config.SANDBOX_DIR / "faces", creates it if needed."""
     faces_dir = _config.SANDBOX_DIR / "faces"
@@ -84,7 +108,7 @@ def save_encodings(entries: list[dict]) -> None:
 def add_face(name: str, encoding, frame_rgb) -> tuple[str, int]:
     """Add or accumulate a face encoding. Returns tuple: (status_str, encoding_count)."""
     from PIL import Image
-    import face_recognition as fr
+    fr = load_face_recognition()
 
     name_formatted = name.strip().title()
     encoding_list = encoding.tolist()
@@ -162,7 +186,7 @@ def find_faces(unknown_encodings: list, tolerance: float = 0.5) -> list[str | No
     if not entries:
         return [None] * len(unknown_encodings)
 
-    import face_recognition as fr
+    fr = load_face_recognition()
     import numpy as np
 
     all_encodings = []

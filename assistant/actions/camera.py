@@ -9,6 +9,8 @@ from .responses import personality_say
 
 logger = logging.getLogger("actions")
 
+_FACE_UNAVAILABLE = "Face recognition isn't set up on this machine, so I can't do that."
+
 
 async def handle_pending_camera_settings(text: str) -> str | None:
     import assistant.actions as _act
@@ -61,7 +63,10 @@ async def handle_camera_look(params: dict, llm_response: str, bridge=None) -> st
     from .. import llm as llm_module
     from .. import config as _config
     from ..pending import try_arm, try_clear
-    import face_recognition as fr
+    try:
+        fr = faces.load_face_recognition()
+    except faces.FaceRecognitionUnavailable:
+        return _FACE_UNAVAILABLE
 
     if not _config.CAMERA_ENABLED:
         return (
@@ -190,7 +195,10 @@ async def handle_meet_face(params: dict, llm_response: str, bridge=None) -> str:
     from ..io import camera
     from .. import faces
     from .. import config as _config
-    import face_recognition as fr
+    try:
+        fr = faces.load_face_recognition()
+    except faces.FaceRecognitionUnavailable:
+        return _FACE_UNAVAILABLE
 
     name = params.get("name", "").strip().title()
 
@@ -242,7 +250,10 @@ async def handle_recognize_face(params: dict, llm_response: str, bridge=None) ->
     from .. import faces
     from .. import llm as llm_module
     from .. import config as _config
-    import face_recognition as fr
+    try:
+        fr = faces.load_face_recognition()
+    except faces.FaceRecognitionUnavailable:
+        return _FACE_UNAVAILABLE
 
     if not _config.CAMERA_ENABLED:
         return "My camera is currently disabled. Type /set camera_enabled true to turn it on."
