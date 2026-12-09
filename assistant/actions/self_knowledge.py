@@ -64,6 +64,10 @@ _VOCABULARY: "dict[str, tuple[str, ...]]" = {
     "affordances": ("can", "capable", "capabilities", "able", "affordance",
                     "abilities", "skills", "tasks"),
     "intents": ("intent", "intents", "commands", "vocabulary"),
+    # Her name. Deliberately only the words about a *name*: "who are you" also
+    # asks what she is for, which `affordances` answers, and claiming it here
+    # would answer a bigger question with one word.
+    "identity": ("name", "called", "named"),
     # "What changed recently" -- development history, never a capability
     # claim. Placed before `mechanism` in the fallback loop's order so
     # "what changed" is not read as "how does change work".

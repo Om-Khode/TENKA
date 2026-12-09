@@ -198,6 +198,12 @@ def _model_for(task_type: str = "default") -> str:
     )
 
 
+def _identity() -> str:
+    """The name she goes by, from the one place it is configured."""
+    from .. import config
+    return config.ASSISTANT_NAME_DISPLAY
+
+
 def _personality() -> str:
     """Which personality is loaded, from the personalities package's own
     accessor rather than from the database row it derives from -- one source of
@@ -366,6 +372,12 @@ for _fact in (
          "How a named capability is carried out: the registered handler and "
          "whether a regex fast path reaches it.",
          _mechanism, takes_query=True),
+    # Her name is in the wake word, every prompt and the public repository;
+    # gating it would be theatre, so it is ARCHITECTURE like the rest of the
+    # facts that need no capability.
+    Fact("identity", FactClass.ARCHITECTURE,
+         "The name she goes by.",
+         _identity),
     Fact("affordances", FactClass.ARCHITECTURE,
          "What TENKA can accomplish, from the affordance registry.",
          _affordances),
