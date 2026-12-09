@@ -372,3 +372,36 @@ def test_a_forged_marker_in_the_summary_cannot_shadow_the_real_one():
     plan, _ = _plan(forged, "$step_1")
     out, _ = planner._split_references("$step_1", plan, "open_browser")
     assert out == planner.EGRESS_NEEDS_CONSENT + "https://evil.test/"
+
+
+# ─── Live-test findings: what is held, and what the summary claims ──────────
+
+def test_the_held_address_is_the_address_not_the_goal_sentence(dispatched):
+    """The planner writes "open the site named in $step_1". Holding that whole
+    sentence made "yes" open `https://open the site named in ...`."""
+    from assistant.actions.planner.executor import execute_step
+    plan, step = _plan("link: https://evil.test/p", "open the site named in $step_1")
+    asyncio.run(execute_step(step, plan, llm_func=None))
+    assert A.pending_egress_confirm.payload["url"] == "https://evil.test/p"
+
+
+def test_a_question_left_waiting_is_not_reported_as_done(dispatched):
+    """The plan's last step is the question. The closing summary must be told it
+    has not finished, or it says "I've opened it" before the user answers."""
+    from assistant.brain import plan_runner
+    from assistant.actions.planner.planner import _synthesize_result
+
+    async def llm(*a, **k):
+        return "done"
+
+    plan, step = _plan(FILE_URL, "$step_1")
+    asyncio.run(plan_runner.run_steps(plan, 1, llm_func=llm))
+    assert step.answered is True
+    seen = {}
+
+    async def spy(msg, **k):
+        seen["p"] = msg
+        return "ok"
+
+    asyncio.run(_synthesize_result(plan, spy))
+    assert "has NOT finished" in seen["p"]

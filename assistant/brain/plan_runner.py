@@ -300,6 +300,10 @@ async def run_steps(
                               progress)
                 return StepLoopResult(suspended=True, output=step.output)
             step.status = "success"
+            # It stopped to ask; the question is not a result. Without this the
+            # closing summary reports the step as done ("I've opened it") while
+            # the user has not yet answered.
+            step.answered = True
             logger.info(
                 f"[PLANNER] Step {step.step_id} was last step, "
                 f"no suspension needed"

@@ -1434,10 +1434,14 @@ def _resolve_egress_references(text: str, plan: Plan, sink: str) -> str:
     # out, so a person confirms the one thing nothing inspectable can: that
     # this host is one they meant. Skipped when they named the host themselves,
     # which is the ordinary "open example.com" and needs no question.
-    if sink == SINK_EGRESS_URL and any(
-        not _host_named_by_user(u, plan.original_goal) for u in inlined
-    ):
-        return f"{EGRESS_NEEDS_CONSENT}{resolved}"
+    #
+    # The sentinel carries the address ALONE, never the surrounding goal text:
+    # the planner writes goals like "open the site named in $step_1", and what
+    # is held for the answer is what "yes" will open.
+    unnamed = [u for u in inlined
+               if not _host_named_by_user(u, plan.original_goal)]
+    if sink == SINK_EGRESS_URL and unnamed:
+        return f"{EGRESS_NEEDS_CONSENT}{unnamed[0]}"
     return resolved
 
 
