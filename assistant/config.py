@@ -1070,6 +1070,10 @@ EVENT_MONITOR_ENABLED: bool = True
 EVENT_MONITOR_MAX_ACTIVE: int = 20
 EVENT_MONITOR_LLM_COOLDOWN: int = 10
 EVENT_MONITOR_DEBOUNCE_SECS: float = 1.0
+# A burst of window_focus events (a taskbar click passes through the shell, an
+# alt-tab through the switcher) is one change, not several. Monitors see the net
+# change once focus has held this long. 0 turns settling off.
+EVENT_MONITOR_FOCUS_SETTLE_SECS: float = 0.5
 
 # ─── Telemetry settings ───────────────────────────────────────────────────────
 TELEMETRY_RETENTION_DAYS: int = 90

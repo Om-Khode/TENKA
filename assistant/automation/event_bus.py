@@ -120,6 +120,19 @@ def render_payload(template: str, event: dict) -> str:
 
 # ─── EventBus Class ──────────────────────────────────────────────────────────
 
+def _probe_foreground() -> "tuple[str, str] | None":
+    """(process name, title) of the window that has focus now, or None."""
+    try:
+        from .event_sources.window import (
+            _get_foreground_hwnd, _get_process_name, _get_window_title)
+        hwnd = _get_foreground_hwnd()
+        app = _get_process_name(hwnd) if hwnd else ""
+        return (app, _get_window_title(hwnd)) if app else None
+    except Exception as e:
+        logger.debug("[event-monitor] foreground probe failed: %s", e)
+        return None
+
+
 class EventBus:
     def __init__(self) -> None:
         self._thread: threading.Thread | None = None
@@ -133,6 +146,16 @@ class EventBus:
         self._run_turn: Callable | None = None
         self._debounce_events: dict[int, tuple[dict, dict]] = {}
         self._listeners: list[Callable] = []
+        # The window_focus burst being settled: the net event so far, and the
+        # timer that releases it. One at a time -- focus is one thing.
+        self._focus_lock = threading.Lock()
+        self._focus_pending: dict | None = None
+        self._focus_timer: threading.Timer | None = None
+        # The app that really had focus when the last burst settled, read from
+        # the system rather than inferred from events.
+        self._settled_app: str | None = None
+        # Tests substitute this; production asks Windows.
+        self._foreground_probe: Callable[[], "tuple[str, str] | None"] = _probe_foreground
 
     def add_event_listener(self, fn) -> None:
         """Observe every event. For in-process observers, not user monitors:
@@ -161,6 +184,18 @@ class EventBus:
         """
         self._run_turn = dispatcher
 
+    def _seed_settled_app(self) -> None:
+        """Know where focus is before the first switch.
+
+        Without this the first burst after startup has no "before" -- it settled
+        as `? -> code` live -- so leaving the app you were in when TENKA started
+        was never noticed, and only the second switch worked.
+        """
+        probed = self._foreground_probe()
+        if probed:
+            self._settled_app = probed[0]
+            logger.info("[event-monitor] focus starts on: %s", probed[0])
+
     def start(self, loop: asyncio.AbstractEventLoop) -> None:
         from assistant.storage.db import get_db
         from assistant.storage.repos.monitor import MonitorRepo
@@ -172,6 +207,7 @@ class EventBus:
             return
 
         self._load_monitors(MonitorRepo(db))
+        self._seed_settled_app()
 
         # Browser events, from the extension. Started here rather than in the
         # message pump because it needs no Win32 pump: its events arrive on the
@@ -279,6 +315,82 @@ class EventBus:
                 listener(event)
             except Exception as e:
                 logger.debug("[event-monitor] listener raised: %s", type(e).__name__)
+        if etype == "window_focus" and self._settle_focus(event):
+            return
+        self._dispatch_to_monitors(event, now)
+
+    def _settle_focus(self, event: dict) -> bool:
+        """Hold a window_focus event until focus stops moving. True if held.
+
+        **Why:** switching windows is rarely one event. A taskbar click passes
+        through the shell, so vscode -> firefox arrives as vscode -> explorer ->
+        firefox, and a transient window that appears and goes away is a "leave"
+        followed by a "return". A monitor keyed on leaving an app then fires on
+        *arriving* at it -- the live defect: "pause when I leave Firefox, resume
+        when I return" paused and resumed on every single switch, ending in
+        whichever order the two raced.
+
+        The burst is collapsed to its net change: `prev_*` from the first event,
+        `source_*` and the title from the last. If focus ends where it began,
+        nothing changed and monitors hear nothing.
+        """
+        from assistant import config
+        settle = getattr(config, "EVENT_MONITOR_FOCUS_SETTLE_SECS", 0.5)
+        if not settle or settle <= 0:
+            return False
+        # Apps only, never titles. Every raw event, so a burst can be read back
+        # exactly as it arrived -- the settler's output is only as good as its
+        # idea of where one burst ends and the next begins.
+        logger.info("[event-monitor] focus raw: %s -> %s",
+                    event.get("prev_app", "") or "?", event.get("source_app", "") or "?")
+        with self._focus_lock:
+            if self._focus_timer is not None:
+                self._focus_timer.cancel()
+            first = self._focus_pending
+            net = dict(event)
+            if first is not None:
+                net["prev_app"] = first.get("prev_app", "")
+                net["prev_title"] = first.get("prev_title", "")
+            self._focus_pending = net
+            timer = threading.Timer(settle, self._release_focus)
+            timer.daemon = True
+            self._focus_timer = timer
+            timer.start()
+        return True
+
+    def _release_focus(self) -> None:
+        """Focus has held still: work out what actually changed, and deliver it.
+
+        **The last event is not the answer.** Live, every switch ended with a
+        phantom `<app> -> explorer` event a millisecond after the real one --
+        the shell re-announcing itself -- so the settled state read
+        `explorer -> explorer` and no monitor ever fired. Both ends are read
+        from the system instead: the app now in the foreground, and the app that
+        was in the foreground when the *previous* burst settled.
+        """
+        with self._focus_lock:
+            net, self._focus_pending, self._focus_timer = self._focus_pending, None, None
+        if net is None:
+            return
+
+        probed = self._foreground_probe()
+        before = self._settled_app if self._settled_app is not None             else net.get("prev_app", "")
+        if probed:
+            net["source_app"], net["window_title"] = probed
+        net["prev_app"] = before
+        self._settled_app = net.get("source_app", "")
+
+        logger.info("[event-monitor] focus settled: %s -> %s%s",
+                    before or "?", net.get("source_app", "") or "?",
+                    "" if probed else " (foreground unreadable, last event used)")
+        if net.get("source_app") == before:
+            logger.info("[event-monitor] focus bounce ignored: ended where it began (%s)",
+                        before)
+            return
+        self._dispatch_to_monitors(net, time.time())
+
+    def _dispatch_to_monitors(self, event: dict, now: float) -> None:
+        etype = event.get("event_type", "?")
         for monitor in self._active_monitors:
             if not check_dispatch(monitor, event, now=now):
                 continue
@@ -288,6 +400,15 @@ class EventBus:
                 logger.debug("[event-monitor] Condition=False for #%d '%s'",
                              monitor["id"], monitor.get("name", "?"))
                 continue
+
+            # Which event satisfied which monitor. Apps only, never titles: a
+            # window title is page content. Without this a monitor that fires
+            # when it should not (an action's own window stealing focus) is
+            # indistinguishable in the log from one that fired correctly.
+            logger.info(
+                "[event-monitor] #%d '%s' matched: source_app=%r prev_app=%r",
+                monitor["id"], monitor.get("name", "?"),
+                event.get("source_app", ""), event.get("prev_app", ""))
 
             monitor["_last_fire_time"] = now
             monitor["_last_dedup_key"] = make_dedup_key(event)
@@ -382,6 +503,11 @@ class EventBus:
             _notice("attention", f"Monitor: {_name}" if _name else "Monitor",
                     payload)
             logger.info("[event-monitor] TTS notify: %s", payload[:80])
+        elif action_type == "media_control":
+            # Off the pump thread: the session calls are async and must not hold
+            # up the next window or media event.
+            self._enqueue_media_control(payload)
+            logger.info("[event-monitor] Media control fired: %s", payload[:80])
         elif action_type == "code_executor":
             if self._main_loop is not None:
                 future = asyncio.run_coroutine_threadsafe(
@@ -392,6 +518,35 @@ class EventBus:
                 )
                 future.add_done_callback(self._on_action_complete)
                 logger.info("[event-monitor] Code executor fired: %s", payload[:80])
+
+    def _enqueue_media_control(self, command: str) -> None:
+        """One worker, strictly in event order.
+
+        A thread per action let "resume" (returning) overtake "pause" (leaving)
+        when the two events arrived in the same second -- resume found nothing
+        paused, pause ran after it, and the media stayed paused.
+        """
+        import queue
+        q = getattr(self, "_media_queue", None)
+        if q is None:
+            q = self._media_queue = queue.Queue()
+
+            def _worker() -> None:
+                while True:
+                    self._run_media_control(q.get())
+
+            threading.Thread(target=_worker, name="media-control",
+                             daemon=True).start()
+        q.put(command)
+
+    @staticmethod
+    def _run_media_control(command: str) -> None:
+        try:
+            from .media_control import apply
+            result = asyncio.run(apply(command))
+            logger.info("[event-monitor] Action completed: %s", result)
+        except Exception as e:
+            logger.warning("[event-monitor] Media control failed: %s", e)
 
     async def _run_code_executor(self, goal: str, installed_by: str = "") -> str:
         """Run a fired monitor's code_executor action on local authority.
