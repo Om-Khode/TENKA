@@ -90,6 +90,10 @@ send2trash
 opencv-python
 dlib
 face_recognition
+# face_recognition_models (a face_recognition dependency) imports pkg_resources,
+# which setuptools 81+ no longer ships. Without this pin the import fails and the
+# library exits the process (see faces.load_face_recognition).
+setuptools<81
 
 # Speaker Verification
 speechbrain

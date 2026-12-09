@@ -96,3 +96,19 @@ def test_nothing_imports_the_library_except_through_the_loader():
     assert walked > 100, "walked nothing"
     # exactly one: the loader's own import inside faces.py
     assert [name for name, _ in offenders] == ["faces.py"], offenders
+
+
+def test_the_failure_logs_the_fix_for_whoever_cloned_this(library_that_quits, caplog):
+    from assistant import faces
+    with caplog.at_level("WARNING", logger="faces"):
+        with pytest.raises(faces.FaceRecognitionUnavailable):
+            faces.load_face_recognition()
+    assert "setuptools<81" in caplog.text
+
+
+def test_requirements_pin_setuptools_below_the_pkg_resources_removal():
+    """A fresh clone must get a setuptools that still ships pkg_resources."""
+    req = (pathlib.Path(__file__).resolve().parents[1]
+           / "requirements.txt").read_text(encoding="utf-8")
+    lines = [l.split("#")[0].strip().replace(" ", "") for l in req.splitlines()]
+    assert "setuptools<81" in lines
