@@ -15,6 +15,58 @@ from ._utils import _syntax_check, _sanitize_oauth_imports, _strip_code_fences, 
 _MAX_RETRIES = 3
 
 
+# ─── Own-code errors and error digests ─────────────────────────────────────
+
+#: Exceptions only the script's own text can cause: a name it never defined.
+_OWN_CODE_EXCEPTIONS = ("NameError", "UnboundLocalError")
+
+#: What the model sees of the code when asked to fix it. The old 800-character
+#: cut hid the bug itself (a ~1,300-character script lost its tail, and the
+#: fixer then copied the cut-off text into its replacement, ending mid-string).
+_FIX_CODE_CHARS = 6000
+
+_EXC_LINE_RE = re.compile(r"^[\w.]*(?:Error|Exception|Interrupt|Exit)\b.*$", re.M)
+_SCRIPT_FRAME_RE = re.compile(r'^\s*File ".*mate_tier2_[^"]*", line \d+.*$', re.M)
+
+
+def _is_own_code_error(result: str) -> bool:
+    """True when the failure is in the script's own text, not a service call.
+
+    Deliberately narrow, because a wrong guess here costs an SDK error the
+    discovery pass that repairs it:
+
+    - `NameError` / `UnboundLocalError`: no service raises these.
+    - A `TypeError` whose message names `__main__.` -- Python qualifies a
+      function with its module, and `__main__` is the script, so the callee was
+      defined *in the generated code*. An SDK's wrong-argument error names its
+      own class or function instead, and keeps discovery.
+    """
+    if "Traceback (most recent call last)" not in result:
+        return False
+    if any(exc in result for exc in _OWN_CODE_EXCEPTIONS):
+        return True
+    return "TypeError" in result and "__main__." in result
+
+
+def _error_digest(result: str, limit: int = 700) -> str:
+    """The part of an error the fixer needs: the exceptions and the script's own
+    frames, not the first N characters.
+
+    A crashed worker thread prints "Exception in thread ..." and stdlib frames
+    first; the one line that says what went wrong comes after them. Cutting at
+    300 characters kept the noise and dropped the `TypeError`.
+    """
+    if "Traceback (most recent call last)" not in result:
+        return result[:limit]
+    seen: list[str] = []
+    for line in _SCRIPT_FRAME_RE.findall(result) + _EXC_LINE_RE.findall(result):
+        line = line.strip()
+        if line and line not in seen:
+            seen.append(line)
+    digest = "\n".join(seen)
+    return digest[:limit] if digest else result[:limit]
+
+
 def _classify_error(result: str) -> dict:
     """
     Classify an error deterministically from the script output.
@@ -44,6 +96,11 @@ def _classify_error(result: str) -> dict:
                     "needs_discovery": False}
         if "SyntaxError" in result:
             return {"category": "syntax", "diagnosis": "Script has syntax error (likely truncated)",
+                    "needs_discovery": False}
+        if _is_own_code_error(result):
+            digest = _error_digest(result, 160).replace("\n", " | ")
+            return {"category": "own_code",
+                    "diagnosis": f"Bug in the script itself: {digest}",
                     "needs_discovery": False}
         if "TypeError" in result and "argument" in r:
             return {"category": "api_endpoint", "diagnosis": f"Wrong arguments: {exc_line[:80]}",
@@ -200,7 +257,7 @@ async def _plan_fix(goal, code, result, diagnosis, discovery_data, web_context,
         if _kctx:
             parts.append(f"\n{_kctx}\n")
 
-    parts.append(f"\nBroken code:\n```python\n{code[:800]}\n```\n\nError output:\n{result[:300]}\n")
+    parts.append(f"\nBroken code:\n```python\n{code[:_FIX_CODE_CHARS]}\n```\n\nError output:\n{_error_digest(result, 700)}\n")
     if discovery_data:
         parts.append(f"\nDISCOVERY DATA (raw API response structure):\n{discovery_data[:2000]}\n")
     if web_context:
@@ -224,6 +281,27 @@ async def _plan_fix(goal, code, result, diagnosis, discovery_data, web_context,
     return plan
 
 
+def _dangling_definitions(original: str, fixed: str) -> list[str]:
+    """Functions/classes the fix deleted although the result still refers to them.
+
+    Live: asked to repair a crashing worker, the fixer replaced the whole
+    `worker` function with nothing while `Thread(target=worker)` stayed. Deleting
+    an unused helper is a fine fix; deleting something still called turns one
+    error into a `NameError`. Only the second is refused.
+    """
+    import ast
+    try:
+        before = {n.name for n in ast.walk(ast.parse(original))
+                  if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+        tree = ast.parse(fixed)
+    except SyntaxError:
+        return []
+    after = {n.name for n in ast.walk(tree)
+             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+    used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+    return sorted((before - after) & used)
+
+
 async def _execute_fix_plan(code, plan, llm_func) -> str | None:
     """
     Apply the XML fix blocks from the plan directly to the code.
@@ -242,6 +320,11 @@ async def _execute_fix_plan(code, plan, llm_func) -> str | None:
             return None
         if _looks_truncated(fixed):
             logger.warning("[CODE] Fix (from plan XML) looks truncated")
+            return None
+        dangling = _dangling_definitions(code, fixed)
+        if dangling:
+            logger.warning(
+                f"[CODE] Fix removes {dangling} but the code still uses it -- rejected")
             return None
         return fixed
 
