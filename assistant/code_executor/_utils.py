@@ -165,9 +165,15 @@ def _sanitize_oauth_imports(code: str) -> str:
     for var in orphaned_vars:
         code = re.sub(rf"^[^\n]*\b{re.escape(var)}\b[^\n]*$", "", code, flags=re.MULTILINE)
 
-    code = re.sub(r",\s*,", ",", code)
-    code = re.sub(r"\(\s*,", "(", code)
-    code = re.sub(r",\s*\)", ")", code)
+    # Tidy the commas a removal leaves behind -- but ONLY after something was
+    # removed. These three ran on every script, and `,\s*\)` -> `)` turns every
+    # one-element tuple `(i,)` into `(i)`: a worker thread started with
+    # `args=(i,)` became `args=(i)`, crashed on start, and the same corruption
+    # undid the repair meant to fix it.
+    if code != orig:
+        code = re.sub(r",\s*,", ",", code)
+        code = re.sub(r"\(\s*,", "(", code)
+        code = re.sub(r",\s*\)", ")", code)
     if code != orig:
         logger.warning(f"[CODE] Stripped banned OAuth imports/references (vars: {orphaned_vars or 'none'})")
     return code
