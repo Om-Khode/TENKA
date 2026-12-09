@@ -137,8 +137,13 @@ def test_secrets_in_the_replayed_exchange_are_scrubbed(sent):
 
 def test_the_replayed_text_is_capped(sent):
     asyncio.run(intent.detect_intent(
+        "no, it's Sydney", last_exchange=("u", "a")))
+    small = len(sent["prompt"])
+    asyncio.run(intent.detect_intent(
         "no, it's Sydney", last_exchange=("u" * 5000, "a" * 5000)))
-    assert len(sent["prompt"]) < 1500
+    # 10,000 replayed characters add at most the two caps (200 + 300), plus
+    # the repr/fence overhead -- not the 10,000.
+    assert len(sent["prompt"]) - small < 700
 
 
 # ─── The plumbing, end to end ───────────────────────────────────────────────
@@ -173,3 +178,20 @@ def test_main_passes_the_exchange_to_the_classifier():
     # best-effort: reading history may never stop a request being classified
     i = src.index("pick_last_exchange(")
     assert "except Exception" in src[i:i + 600]
+
+
+def test_a_store_memory_turn_can_be_corrected():
+    """Live: "my favourite colour is blue" -> "no wait, it's green" was
+    classified alone as chat, stored nothing, and she said "green it is"."""
+    turn = _turn(intent="store_memory", user_input="my favourite colour is blue",
+                 response="Got it, I'll remember that. Favorite Color: blue.")
+    assert intent.pick_last_exchange(turn, "no wait, it's green", NOW) == (
+        "my favourite colour is blue",
+        "Got it, I'll remember that. Favorite Color: blue.")
+
+
+def test_the_note_separates_correcting_an_answer_from_correcting_a_stored_fact(sent):
+    asyncio.run(intent.detect_intent("no wait, it's green", last_exchange=("q", "a")))
+    p = sent["prompt"]
+    assert "ANSWERED is small_talk" in p
+    assert "REMEMBER is store_memory" in p

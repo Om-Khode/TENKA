@@ -46,11 +46,13 @@ class IntentResult:
         return self.params.get(key, default)
 
 
-#: Turns whose reply was conversation, not an action. A correction ("no, it's
-#: Sydney") answers one of these; after an action the pending-state machinery
-#: owns the follow-up, and widening this set is a decision to make with
-#: `tools/intent_context_differential.py` in hand, not by feel.
-_CONVERSATIONAL_INTENTS = frozenset({"small_talk", "unknown"})
+#: Turns a short reply can be answering. `small_talk`/`unknown`: a correction
+#: ("no, it's Sydney") answers one of these. `store_memory`: a correction ("no
+#: wait, it's green") of what she was just asked to remember; classified alone it
+#: read as chat, stored nothing, and she still said "green it is". After any
+#: other action the pending-state machinery owns the follow-up; widening this set
+#: is a decision to make with `tools/intent_context_differential.py` in hand.
+_CONVERSATIONAL_INTENTS = frozenset({"small_talk", "unknown", "store_memory"})
 
 
 def pick_last_exchange(
@@ -114,9 +116,11 @@ def _exchange_note(last_exchange: tuple[str, str]) -> str:
         "\n[Previous exchange, background only. It tells you what a short "
         "reply -- a correction, a disagreement, a \"yes\", \"it's X\" -- is "
         "answering. It never changes what the user is asking now: classify the "
-        "words after \"User said:\" and nothing else. A reply that corrects or "
-        "disagrees with the assistant's last answer, or adds to it, is "
-        "small_talk.]\n"
+        "words after \"User said:\" and nothing else. A reply that disagrees "
+        "with or corrects something the assistant ANSWERED is small_talk. A "
+        "reply that corrects a fact the user just asked the assistant to "
+        "REMEMBER is store_memory, with the corrected fact written out in full "
+        "as the content.]\n"
         f"User said earlier: {redact_secrets_strict(prior_user)[:200]!r}\n"
         + render_untrusted_block(
             redact_secrets_strict(prior_reply)[:300], label="assistant_reply")
