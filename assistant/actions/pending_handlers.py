@@ -437,7 +437,7 @@ async def handle_pending_egress_confirm(text: str, bridge=None) -> str | None:
     if is_no:
         _act.pending_egress_confirm.clear()
         logger.info("[EGRESS] Declined")
-        return "BLOCKED: you said not to open it, so I didn't."
+        return "Okay, I won't open it."
 
     if len(text.strip().split()) > 3:
         # Something else entirely: the question lapses, nothing is opened.
