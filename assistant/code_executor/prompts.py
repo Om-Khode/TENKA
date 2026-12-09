@@ -158,11 +158,13 @@ If MESSAGING_BRIDGE_PORT is not set, print NEEDS_DEVICE_AUTH|<service>|need_setu
 When the goal is to MEASURE something (internet speed, bandwidth, latency), the
 script must measure it itself and print the number. Never print advice to
 install or open another tool instead of measuring.
-Speed: download from exactly this URL, with 4 parallel streams (a short
-ThreadPoolExecutor, one requests.get(url, stream=True) each). Start the clock
-after the first bytes arrive so connection setup is not counted, stop every
-stream after ~8 seconds, and print Mbps = total bytes * 8 / seconds / 1e6,
-rounded to one decimal. Do not pick a different host.
+Speed: download from exactly this URL, with 4 parallel streams. Use threading.Thread
+(concurrent.futures is NOT available), one requests.get(url, stream=True) per
+thread, each adding its byte count to its own slot in a shared list. All threads
+share ONE deadline (~8 seconds after the first bytes arrive, so connection setup
+is not counted). Then print Mbps = SUM of all streams' bytes * 8 / that one
+window in seconds / 1e6, rounded to one decimal. Do NOT average per-stream
+speeds: parallel streams add up. Do not pick a different host.
   URL: """ + _config.SPEED_TEST_DOWNLOAD_URL + """
 Latency: time a few small requests and print the median in ms.
 </measurement>

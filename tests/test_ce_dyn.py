@@ -1206,8 +1206,23 @@ def test_code_generation_is_told_to_measure_not_to_send_the_user_elsewhere():
     assert "<measurement>" in p
     assert "Never print advice to" in p
     assert "install or open another tool instead of measuring" in p
-    assert "Mbps = total bytes * 8 / seconds / 1e6" in p
+    assert "SUM of all streams' bytes * 8" in p
+    assert "Do NOT average per-stream" in p
     assert "4 parallel streams" in p
+
+
+def test_the_measurement_block_only_asks_for_modules_the_sandbox_allows():
+    """Live: the block asked for ThreadPoolExecutor, the model wrote
+    `from concurrent.futures import ...`, and the Tier 2 import scan refused it
+    ("import of 'concurrent' not allowed") -- the prompt and the sandbox
+    disagreed. Whatever the block tells the model to use must pass the scan."""
+    from assistant.code_executor.prompts import _CODE_GEN_SYSTEM_PROMPT_TIER2 as p
+    from assistant.code_executor.sandbox import _TIER2_ALLOWED_MODULES
+
+    assert "threading" in p and "threading" in _TIER2_ALLOWED_MODULES
+    assert "concurrent" not in _TIER2_ALLOWED_MODULES
+    assert "concurrent.futures is NOT available" in p
+    assert "ThreadPoolExecutor" not in p
 
 
 def test_the_speed_test_endpoint_comes_from_config_not_from_the_model():
