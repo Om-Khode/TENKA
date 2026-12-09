@@ -25,6 +25,7 @@ Full entry: [TENKA_Known_Issues_Archive.md](./TENKA_Known_Issues_Archive.md) (se
 **Fixed:** 2026-12-09 — see the archive for the root cause and live-test results.
 
 Full entry: [TENKA_Known_Issues_Archive.md](./TENKA_Known_Issues_Archive.md) (search `KI-3`).
+
 ---
 
 ## KI-6: ~~DA LLM hallucinates window names for desktop apps~~ FIXED
