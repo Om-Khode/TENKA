@@ -129,9 +129,11 @@ def _select(query: str, skip: "tuple[str, ...]" = ()) -> Optional[str]:
     return best
 
 
-@tool_registry.decorator("self_knowledge")
-def handle_self_knowledge(params: dict, llm_response: str) -> str:
-    """Answer a question about TENKA's own implementation, or say she cannot.
+def read_self_fact(params: dict, llm_response: str) -> str:
+    """Select and read the fact a question asks for, or say she cannot.
+
+    Returns the raw `key: value` the fact read -- a *datum*, not a reply. It is
+    never spoken as is: `handle_self_knowledge` hands it to the model to explain.
 
     The grant set is read from the turn's contextvar rather than passed in:
     every other capability decision on this path reads the same one, and a
@@ -180,3 +182,45 @@ def handle_self_knowledge(params: dict, llm_response: str) -> str:
     if isinstance(value, (tuple, list)):
         value = ", ".join(str(v) for v in value)
     return f"{key}: {value}"
+
+
+# ─── Explaining the fact ─────────────────────────────────────────────────────
+
+# K1's second half. The fact is read above; here the model only *phrases* it.
+# Before this existed the raw `affordances: intent:browse_url, ...` string was
+# the reply, and TTS read thirty-nine identifiers aloud (39 s of audio).
+_EXPLAIN_PROMPT = (
+    'The user asked: "{query}"\n\n'
+    "Here is what I know about myself, read from my own registry:\n{fact}\n\n"
+    "Answer the question using ONLY the facts above. Never claim an ability, "
+    "model or setting that is not listed. Summarise: group related items, name "
+    "a few that matter, and do not recite the list. Do not say identifiers like "
+    "'intent:file_task' -- describe what each does in plain words. Two or "
+    "three short sentences, conversational, no markdown."
+)
+
+
+@tool_registry.decorator("self_knowledge")
+async def handle_self_knowledge(params: dict, llm_response: str) -> str:
+    """Answer a question about TENKA herself: read the fact, then explain it.
+
+    The fact is selected and read deterministically (`read_self_fact`); the
+    model's only job is to put the value it was handed into words. When the
+    model is unavailable the raw fact is returned -- true, if ugly -- rather
+    than an invented answer.
+    """
+    raw = read_self_fact(params, llm_response)
+    if raw == UNAVAILABLE:
+        return raw
+    query = (params.get("query") or llm_response or "").strip()
+    try:
+        from ..llm.contracts import ask_for_synthesis
+        phrased = await ask_for_synthesis(
+            _EXPLAIN_PROMPT.format(query=query, fact=raw), max_tokens=200)
+    except Exception as e:
+        logger.debug(f"[SELF] explanation failed: {e}")
+        return raw
+    phrased = (phrased or "").strip()
+    if not phrased or phrased == "__LLM_UNAVAILABLE__":
+        return raw
+    return phrased

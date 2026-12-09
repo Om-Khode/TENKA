@@ -295,6 +295,23 @@ def test_seeding_twice_is_safe():
 #  The two gaps live testing found
 # ═════════════════════════════════════════════════════════════════════════
 
+def _run_handler(handler, query, synth=None):
+    """Drive the async handler with the explanation step stubbed.
+
+    `synth=None` makes the model unavailable, so the raw fact comes back and the
+    selection assertions see what the fact said. Patched on the real
+    `contracts` module, which is where the handler's deferred import looks.
+    """
+    import asyncio
+    from unittest.mock import patch
+
+    async def _unavailable(prompt, **kw):
+        return "__LLM_UNAVAILABLE__"
+
+    with patch("assistant.llm.contracts.ask_for_synthesis", synth or _unavailable):
+        return asyncio.run(handler({"query": query}, ""))
+
+
 class TestMechanismFact:
     """Gap 1. Asked "what do you use for searching files in file_task intent?"
     she recited **every intent she has**. §13.1's table has a row for
@@ -354,7 +371,7 @@ class TestFactSelection:
         set_reader(self_knowledge.answer)
         handler = A.tool_registry.get("self_knowledge")
         token = A.set_grants(_ALL)
-        yield lambda q: handler({"query": q}, "")
+        yield lambda q: _run_handler(handler, q)
         A.current_grants.reset(token)
 
     @pytest.mark.parametrize("query,expected", [
@@ -482,14 +499,14 @@ class TestTheHandlerWiring:
         A.current_grants.reset(token)
 
     def test_a_mechanism_question_answers_through_the_handler(self, wired):
-        answer = wired({"query": "how does file_task work"}, "")
+        answer = _run_handler(wired, "how does file_task work")
 
         assert "handle_file_task" in answer, (
             "the query did not reach the fact, so the mechanism could not know "
             "which capability was being asked about")
 
     def test_an_ungated_question_answers_through_the_handler(self, wired):
-        assert "small_talk" in wired({"query": "what commands do you know"}, "")
+        assert "small_talk" in _run_handler(wired, "what commands do you know")
 
     def test_the_handler_withholds_without_the_capability(self, monkeypatch):
         """The gate, through the real door rather than the reader."""
@@ -500,8 +517,8 @@ class TestTheHandlerWiring:
         set_reader(self_knowledge.answer)
         token = A.set_grants(frozenset())
         try:
-            answer = A.tool_registry.get("self_knowledge")(
-                {"query": "which model are you using"}, "")
+            answer = _run_handler(A.tool_registry.get("self_knowledge"),
+                                  "which model are you using")
         finally:
             A.current_grants.reset(token)
         assert answer == U
@@ -540,3 +557,62 @@ def test_only_the_best_matching_capabilities_are_returned():
     from assistant.brain.selfknowledge import _intents_named_by
 
     assert _intents_named_by("how do you open and read files") == ["file_task"]
+
+
+class TestTheFactIsExplainedNotRecited:
+    """**The live defect (2026-12-09):** "what can you do" returned the raw
+    `affordances: intent:browse_url, ...` string and TTS read all of it aloud
+    (39 s). K1 says the model explains the value on the way out; nothing did."""
+
+    @pytest.fixture
+    def wired(self):
+        import assistant.actions as A
+        from assistant.actions.self_knowledge import set_reader
+        from assistant.brain.affordance import seed_from_handlers
+
+        seed_from_handlers()
+        set_reader(self_knowledge.answer)
+        token = A.set_grants(_ALL)
+        yield A.tool_registry.get("self_knowledge")
+        A.current_grants.reset(token)
+
+    def test_the_reply_is_the_models_phrasing_not_the_raw_fact(self, wired):
+        seen = []
+
+        async def synth(prompt, **kw):
+            seen.append(prompt)
+            return "I can browse, take notes and set reminders."
+
+        out = _run_handler(wired, "what can you do", synth)
+
+        assert out == "I can browse, take notes and set reminders."
+        assert not out.startswith("affordances:")
+
+    def test_the_model_is_handed_the_fact_and_told_to_stay_inside_it(self, wired):
+        seen = []
+
+        async def synth(prompt, **kw):
+            seen.append(prompt)
+            return "ok"
+
+        _run_handler(wired, "what can you do", synth)
+
+        assert len(seen) == 1
+        assert "affordances:" in seen[0], "the fact never reached the model"
+        assert "ONLY" in seen[0]
+
+    def test_an_unavailable_answer_never_reaches_the_model(self, wired):
+        """No fact means nothing to explain -- and a model asked to explain
+        nothing invents something."""
+        from assistant.actions.self_knowledge import UNAVAILABLE
+
+        async def synth(prompt, **kw):
+            raise AssertionError("the model was asked about a fact that does not exist")
+
+        assert _run_handler(wired, "what is the weather", synth) == UNAVAILABLE
+
+    def test_a_failing_model_falls_back_to_the_true_fact(self, wired):
+        async def synth(prompt, **kw):
+            raise RuntimeError("quota")
+
+        assert _run_handler(wired, "what can you do", synth).startswith("affordances:")
