@@ -440,6 +440,19 @@ class TestFocusSettling:
         self._wait()
         assert self.fired == [(1, "firefox", "code")]
 
+    def test_raw_and_settled_focus_are_logged_apps_only(self, caplog):
+        import logging
+        bus = self._bus("True")
+        with caplog.at_level(logging.INFO, logger="event_bus"):
+            bus._dispatch_event({**self._focus("explorer", "code"),
+                                 "window_title": "SECRET TITLE"})
+            bus._dispatch_event(self._focus("firefox", "explorer"))
+            self._wait()
+        assert "focus raw: code -> explorer" in caplog.text
+        assert "focus raw: explorer -> firefox" in caplog.text
+        assert "focus settled: code -> firefox" in caplog.text
+        assert "SECRET" not in caplog.text
+
     def test_settling_off_dispatches_at_once(self, monkeypatch):
         from assistant import config
         monkeypatch.setattr(config, "EVENT_MONITOR_FOCUS_SETTLE_SECS", 0)

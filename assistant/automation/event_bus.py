@@ -307,6 +307,11 @@ class EventBus:
         settle = getattr(config, "EVENT_MONITOR_FOCUS_SETTLE_SECS", 0.5)
         if not settle or settle <= 0:
             return False
+        # Apps only, never titles. Every raw event, so a burst can be read back
+        # exactly as it arrived -- the settler's output is only as good as its
+        # idea of where one burst ends and the next begins.
+        logger.info("[event-monitor] focus raw: %s -> %s",
+                    event.get("prev_app", "") or "?", event.get("source_app", "") or "?")
         with self._focus_lock:
             if self._focus_timer is not None:
                 self._focus_timer.cancel()
@@ -327,6 +332,8 @@ class EventBus:
             net, self._focus_pending, self._focus_timer = self._focus_pending, None, None
         if net is None:
             return
+        logger.info("[event-monitor] focus settled: %s -> %s",
+                    net.get("prev_app", "") or "?", net.get("source_app", "") or "?")
         if net.get("source_app") == net.get("prev_app"):
             logger.info("[event-monitor] focus bounce ignored: ended where it began (%s)",
                         net.get("source_app", ""))
