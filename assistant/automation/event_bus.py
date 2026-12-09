@@ -289,6 +289,15 @@ class EventBus:
                              monitor["id"], monitor.get("name", "?"))
                 continue
 
+            # Which event satisfied which monitor. Apps only, never titles: a
+            # window title is page content. Without this a monitor that fires
+            # when it should not (an action's own window stealing focus) is
+            # indistinguishable in the log from one that fired correctly.
+            logger.info(
+                "[event-monitor] #%d '%s' matched: source_app=%r prev_app=%r",
+                monitor["id"], monitor.get("name", "?"),
+                event.get("source_app", ""), event.get("prev_app", ""))
+
             monitor["_last_fire_time"] = now
             monitor["_last_dedup_key"] = make_dedup_key(event)
 

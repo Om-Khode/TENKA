@@ -325,6 +325,44 @@ class TestPairedMonitors:
         assert "leave" in P.lower() and "prev_app" in P
 
 
+class TestMatchIsLogged:
+    """A monitor that fires when it should not -- an action's own window taking
+    focus -- was indistinguishable in the log from one that fired correctly."""
+
+    def _bus(self):
+        from assistant.automation.event_bus import EventBus
+        bus = EventBus()
+        bus._active_monitors = [{
+            "id": 7, "name": "Leave", "event_type": "window_focus",
+            "source_filter": None, "condition_mode": "code",
+            "condition_expr": None, "condition_prompt": None,
+            "action_type": "code_executor", "action_payload": "x",
+            "cooldown_secs": 5,
+        }]
+        bus._fire_action = lambda m, e: None
+        return bus
+
+    def test_a_match_names_both_apps_and_not_the_title(self, caplog):
+        import logging
+        event = {"event_type": "window_focus", "source_app": "chromium",
+                 "prev_app": "firefox", "window_title": "SECRET PAGE TITLE",
+                 "prev_title": "ALSO SECRET"}
+        with caplog.at_level(logging.INFO, logger="event_bus"):
+            self._bus()._dispatch_event(event)
+
+        text = caplog.text
+        assert "#7 'Leave' matched" in text
+        assert "source_app='chromium'" in text and "prev_app='firefox'" in text
+        assert "SECRET" not in text, "a window title reached the log"
+
+    def test_a_non_match_is_not_logged_at_info(self, caplog):
+        import logging
+        event = {"event_type": "media_changed", "source_app": "x"}
+        with caplog.at_level(logging.INFO, logger="event_bus"):
+            self._bus()._dispatch_event(event)
+        assert "matched" not in caplog.text
+
+
 class TestDisambiguation:
     def test_duplicate_names_show_ids(self, repo):
         from assistant.event_monitoring import delete_monitor
