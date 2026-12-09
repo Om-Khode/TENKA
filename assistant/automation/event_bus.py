@@ -184,6 +184,18 @@ class EventBus:
         """
         self._run_turn = dispatcher
 
+    def _seed_settled_app(self) -> None:
+        """Know where focus is before the first switch.
+
+        Without this the first burst after startup has no "before" -- it settled
+        as `? -> code` live -- so leaving the app you were in when TENKA started
+        was never noticed, and only the second switch worked.
+        """
+        probed = self._foreground_probe()
+        if probed:
+            self._settled_app = probed[0]
+            logger.info("[event-monitor] focus starts on: %s", probed[0])
+
     def start(self, loop: asyncio.AbstractEventLoop) -> None:
         from assistant.storage.db import get_db
         from assistant.storage.repos.monitor import MonitorRepo
@@ -195,6 +207,7 @@ class EventBus:
             return
 
         self._load_monitors(MonitorRepo(db))
+        self._seed_settled_app()
 
         # Browser events, from the extension. Started here rather than in the
         # message pump because it needs no Win32 pump: its events arrive on the

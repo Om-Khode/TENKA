@@ -482,6 +482,39 @@ class TestFocusSettling:
         self._wait()
         assert self.fired == [(2, "code", "firefox")]
 
+    def test_the_first_switch_after_startup_has_a_before(self):
+        """**Live:** the first burst settled as `? -> code`, so leaving the app
+        in focus at startup was missed and only the second switch worked."""
+        bus = self._bus(self.LEAVE, self.RETURN)
+        self.foreground = ("firefox", "t")
+        bus._seed_settled_app()
+        assert bus._settled_app == "firefox"
+
+        bus._dispatch_event(self._focus("explorer", "?"))       # no useful prev
+        bus._dispatch_event(self._focus("code", "explorer"))
+        self.foreground = ("code", "t")
+        self._wait()
+        assert self.fired == [(1, "firefox", "code")]
+
+    def test_start_seeds_the_settled_app(self):
+        """The method above does nothing if `start` never calls it. Starting the
+        real bus installs Win32 hooks, so this reads the source instead."""
+        import ast
+        import inspect
+        from assistant.automation.event_bus import EventBus
+
+        tree = ast.parse(inspect.getsource(EventBus.start).lstrip())
+        calls = [n.func.attr for n in ast.walk(tree)
+                 if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)]
+        assert calls, "walked nothing"
+        assert "_seed_settled_app" in calls
+
+    def test_an_unreadable_foreground_at_startup_seeds_nothing(self):
+        bus = self._bus(self.LEAVE)
+        self.foreground = None
+        bus._seed_settled_app()
+        assert bus._settled_app is None
+
     def test_an_unreadable_foreground_falls_back_to_the_last_event(self):
         bus = self._bus(self.RETURN)
         bus._dispatch_event(self._focus("firefox", "code"))
