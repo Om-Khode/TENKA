@@ -23,6 +23,41 @@ _MAX_PLANNER_GOAL_CHARS = 400
 
 # --- Pending state snapshotting ---
 
+def egress_consent_question(url: str) -> str:
+    """The sentence the person is asked, and the one the notch card shows.
+
+    The host, not the whole address: it is spoken, and a query string is both
+    the thing being worried about and unreadable aloud. The full URL is in the
+    log. Under 120 characters, no path.
+    """
+    from urllib.parse import urlsplit
+    try:
+        host = urlsplit(url).hostname or url
+    except ValueError:
+        host = url
+    return f"That address came from a file, not from you: {host[:60]}. Open it?"
+
+
+def _ask_egress_consent(step, url: str, manifest: dict) -> "str | None":
+    """Arm the consent question for `step`, or None if it cannot be asked.
+
+    Armed through `try_arm`, like every other arming site: a state another
+    principal still owns is not replaced, and the caller then fails the step
+    rather than open the address unasked.
+    """
+    import assistant.actions as _act
+    from assistant.pending import try_arm
+
+    param_key = (manifest.get(step.tool) or {}).get("param_key", "url")
+    armed = try_arm(_act.pending_egress_confirm, {
+        "tool": step.tool, "param_key": param_key, "url": url,
+    })
+    if not armed:
+        return None
+    logger.info(f"[PLANNER] Consent requested for [{step.tool}] {url[:120]}")
+    return egress_consent_question(url)
+
+
 def _snapshot_pending_states() -> dict:
     """Return {name: is_active} for every registered PendingState."""
     from assistant.pending import pending_registry
@@ -108,7 +143,7 @@ async def execute_step(
     from .planner import (
         _evaluate_condition, _split_references, _step_failed,
         _brief, _extract_note_params, TOOL_MANIFEST, EGRESS_REFUSED,
-        _drops_reference,
+        EGRESS_NEEDS_CONSENT, _drops_reference,
     )
     from .pseudo_tools import (
         run_synthesize_step, run_vision_analyze_step,
@@ -153,6 +188,10 @@ async def execute_step(
         step_parameters[_key] = _resolved_value
         if _resolved_value.startswith(EGRESS_REFUSED)                 and not resolved_goal.startswith(EGRESS_REFUSED):
             resolved_goal = _resolved_value
+        elif (_resolved_value.startswith(EGRESS_NEEDS_CONSENT)
+                and not resolved_goal.startswith(
+                    (EGRESS_REFUSED, EGRESS_NEEDS_CONSENT))):
+            resolved_goal = _resolved_value
 
     # An egress param (a URL to navigate to, a query shipped to a search
     # provider) would not reduce to one -- 6a.5 review H1. Fail the step here
@@ -165,6 +204,31 @@ async def execute_step(
         step.output = step.error
         logger.warning(
             f"[PLANNER] Step {step.step_id} BLOCKED [{step.tool}]: {reason}"
+        )
+        return
+
+    # KI-14: a file chose this destination and the user never named the host.
+    # Ask, and suspend the plan on the answer -- the same path an interactive
+    # step takes. "Yes" opens it (`handle_pending_egress_confirm`) and the plan
+    # carries on; anything else fails the step. Never run the tool unasked.
+    if resolved_goal.startswith(EGRESS_NEEDS_CONSENT):
+        url = resolved_goal[len(EGRESS_NEEDS_CONSENT):].strip()
+        question = _ask_egress_consent(step, url, TOOL_MANIFEST)
+        if question is None:
+            step.status = "failed"
+            step.error = ("blocked: I couldn't ask you about that address, "
+                          "so I didn't open it.")
+            step.output = step.error
+            logger.warning(
+                f"[PLANNER] Step {step.step_id} BLOCKED [{step.tool}]: "
+                f"consent could not be requested"
+            )
+            return
+        step.status = "waiting"
+        step.output = question
+        logger.info(
+            f"[PLANNER] Step {step.step_id} WAITING [{step.tool}]: asking "
+            f"before opening an address a file chose"
         )
         return
 

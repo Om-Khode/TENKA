@@ -473,16 +473,17 @@ Tests: `tests/test_6b_principal.py`.
 
 ---
 
-## KI-14: A URL delegated to a file is still chosen by the file
+## KI-14: ~~A URL delegated to a file is still chosen by the file~~ FIXED
 
-**Priority:** Medium (security)
-**Effort:** Medium (a pending state plus a resolver, following the existing pending-handler pattern)
+**Priority:** was Medium (security)
 **Discovered:** 2026-08-16, milestone 6a.5 adversarial review
-**Status:** open. Explicitly out of scope for milestone 6b (spec §1) — not touched, not made worse.
+**Fixed:** 2026-12-09 (`feat/egress-consent-gate`).
 
-**Symptom:** "Read notes.txt and open the site named in it" is a legitimate request, and 6a.5 keeps it working. But the file picks the destination, and a query string on that URL carries data outward. Reduction (one public http(s) URL, no userinfo, no private hosts) and authorisation (the user's own words must carry a navigation verb) narrow it; neither closes it.
+**What shipped:** the consent gate this entry recommended. When a plan step would open an address that an earlier step's output chose, and the user's own words never named that host, the step asks first ("That address came from a file, not from you: <host>. Open it?") and the plan suspends on the answer. "Yes" opens exactly the held address through `execute`, so the capability gate runs again for whoever answered; anything else fails the step with `BLOCKED:`. A host the user named themselves (including its subdomains) asks nothing. No site list: any host goes through the same test. The state is `pending_egress_confirm`, armed through `try_arm`, with a row in `main.py`'s `_PENDING_HANDLERS` and an entry in `test_6b_principal.py`'s clear-site list.
 
-**Recommended fix:** a consent gate — show the resolved URL and require confirmation before the first navigation to a host the user did not name themselves. Deliberately out of 6a.5's scope: it needs a new pending state, and the milestone was already three times its planned size.
+**Not covered:** `web_search` queries built from a file (`SINK_EGRESS_QUERY`) are still bounded only by length and authorisation, not by consent.
+
+**Tests:** `tests/test_egress_consent.py`, including suspend-then-resume through the real plan loop. `test_6a5_fence_leaks.py::test_CLOSED_the_honest_delegated_navigation_still_works` now pins the consent marker instead of a silent run.
 
 ---
 
@@ -529,7 +530,7 @@ TENKA last said, which routinely carries a summary of a web page, the contents
 of a file she read, or OCR of a screen. The header stays outside the block as
 the framing that explains it.
 
-Still open in the same family: **KI-14** and **KI-16**.
+Same family, both since fixed: **KI-14** (2026-12-09) and **KI-16** (2026-12-07).
 
 **Symptom:** `_build_facts_context` concatenates stored facts into `build_personality_prompt()` with no delimiter and no untrusted label — the most trusted position in the tree — on every subsequent turn.
 

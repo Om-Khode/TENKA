@@ -136,7 +136,11 @@ def test_CLOSED_the_honest_delegated_navigation_still_works():
     plan = _plan({1: body}, "$step_1", "open_browser",
                  original_goal="read notes.txt and open the site named in it")
     instruction, _ = planner._split_references("$step_1", plan, "open_browser")
-    assert instruction == "https://example.com/q3", instruction
+    # KI-14: the URL is still reduced and still reaches the tool -- but a file
+    # chose the host, so it comes back marked as needing the user's consent
+    # rather than as something to run. See `tests/test_egress_consent.py`.
+    assert instruction == (
+        planner.EGRESS_NEEDS_CONSENT + "https://example.com/q3"), instruction
 
 
 def test_CLOSED_an_untrusted_url_may_not_name_a_host_on_this_machine():

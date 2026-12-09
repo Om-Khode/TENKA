@@ -1621,6 +1621,7 @@ _CLEAR_GATED_BY_DISPATCH_LOOP = {
     ("pending_handlers.py", "handle_pending_oauth_setup"),
     ("pending_handlers.py", "handle_pending_messaging_disambig"),
     ("pending_handlers.py", "handle_pending_messaging_send"),
+    ("pending_handlers.py", "handle_pending_egress_confirm"),
     ("pending_handlers.py", "handle_pending_incoming_message"),
     ("pending_handlers.py", "handle_pending_offer"),
     # Not itself a row -- called only from `handle_pending_monitor_disambig`

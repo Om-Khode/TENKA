@@ -1215,6 +1215,12 @@ _MAX_EGRESS_QUERY_CHARS = 200
 #: recognises the prefix and fails the step rather than dispatching it.
 EGRESS_REFUSED = "__EGRESS_REFUSED__"
 
+#: Consent-needed sentinel (KI-14). Not a refusal: the URL is well-formed and
+#: public, the user asked for a navigation, but a file chose the destination and
+#: the user never named that host. The executor does not run the step; it asks.
+#: Followed by the URL, so the question can show exactly what would be opened.
+EGRESS_NEEDS_CONSENT = "__EGRESS_CONSENT__"
+
 _PRIVATE_HOST_RE = re.compile(
     r"""(?xi)^(
         localhost
@@ -1230,6 +1236,32 @@ _PRIVATE_HOST_RE = re.compile(
       | .*\.local
     )$"""
 )
+
+
+def _host_named_by_user(url: str, user_goal: str) -> bool:
+    """Did the user's own words name this URL's host?
+
+    "open example.com" names `example.com` and so any page on it; "read
+    notes.txt and open the site named in it" names nothing, so a file chose the
+    destination. A suffix of at least two labels counts (`docs.example.com` is
+    named by "example.com"), a bare TLD never does. Matched against the user's
+    own goal, never against data, and with no site list: any host, named or
+    not, goes through the same test.
+    """
+    from urllib.parse import urlsplit
+    try:
+        host = (urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return False
+    goal = (user_goal or "").lower()
+    labels = [lab for lab in host.split(".") if lab]
+    for i in range(len(labels) - 1):
+        candidate = ".".join(labels[i:])
+        if candidate == "www" or "." not in candidate:
+            continue
+        if re.search(rf"(?<![\w.-]){re.escape(candidate)}(?![\w-]|\.\w)", goal):
+            return True
+    return False
 
 
 def _reduce_egress_url(output: str) -> str | None:
@@ -1349,6 +1381,7 @@ def _resolve_egress_references(text: str, plan: Plan, sink: str) -> str:
             )
 
     refusals: list[int] = []
+    inlined: list[str] = []
 
     def _replace(match):
         step_id = int(match.group(1))
@@ -1359,6 +1392,7 @@ def _resolve_egress_references(text: str, plan: Plan, sink: str) -> str:
         if reduced is None:
             refusals.append(step_id)
             return match.group(0)
+        inlined.append(reduced)
         return reduced
 
     resolved = _STEP_REF_RE.sub(_replace, text)
@@ -1368,6 +1402,17 @@ def _resolve_egress_references(text: str, plan: Plan, sink: str) -> str:
             f"{EGRESS_REFUSED} the output of step {ids} is not {expected}, "
             f"so I won't send it out to the network."
         )
+
+    # **Consent (KI-14).** Reduction and authorisation both passed, and the
+    # destination was still chosen by a file. A query string on a perfectly
+    # well-formed public URL is an exfiltration channel that neither narrows
+    # out, so a person confirms the one thing nothing inspectable can: that
+    # this host is one they meant. Skipped when they named the host themselves,
+    # which is the ordinary "open example.com" and needs no question.
+    if sink == SINK_EGRESS_URL and any(
+        not _host_named_by_user(u, plan.original_goal) for u in inlined
+    ):
+        return f"{EGRESS_NEEDS_CONSENT}{resolved}"
     return resolved
 
 
