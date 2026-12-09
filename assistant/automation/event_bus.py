@@ -133,6 +133,11 @@ class EventBus:
         self._run_turn: Callable | None = None
         self._debounce_events: dict[int, tuple[dict, dict]] = {}
         self._listeners: list[Callable] = []
+        # The window_focus burst being settled: the net event so far, and the
+        # timer that releases it. One at a time -- focus is one thing.
+        self._focus_lock = threading.Lock()
+        self._focus_pending: dict | None = None
+        self._focus_timer: threading.Timer | None = None
 
     def add_event_listener(self, fn) -> None:
         """Observe every event. For in-process observers, not user monitors:
@@ -279,6 +284,57 @@ class EventBus:
                 listener(event)
             except Exception as e:
                 logger.debug("[event-monitor] listener raised: %s", type(e).__name__)
+        if etype == "window_focus" and self._settle_focus(event):
+            return
+        self._dispatch_to_monitors(event, now)
+
+    def _settle_focus(self, event: dict) -> bool:
+        """Hold a window_focus event until focus stops moving. True if held.
+
+        **Why:** switching windows is rarely one event. A taskbar click passes
+        through the shell, so vscode -> firefox arrives as vscode -> explorer ->
+        firefox, and a transient window that appears and goes away is a "leave"
+        followed by a "return". A monitor keyed on leaving an app then fires on
+        *arriving* at it -- the live defect: "pause when I leave Firefox, resume
+        when I return" paused and resumed on every single switch, ending in
+        whichever order the two raced.
+
+        The burst is collapsed to its net change: `prev_*` from the first event,
+        `source_*` and the title from the last. If focus ends where it began,
+        nothing changed and monitors hear nothing.
+        """
+        from assistant import config
+        settle = getattr(config, "EVENT_MONITOR_FOCUS_SETTLE_SECS", 0.5)
+        if not settle or settle <= 0:
+            return False
+        with self._focus_lock:
+            if self._focus_timer is not None:
+                self._focus_timer.cancel()
+            first = self._focus_pending
+            net = dict(event)
+            if first is not None:
+                net["prev_app"] = first.get("prev_app", "")
+                net["prev_title"] = first.get("prev_title", "")
+            self._focus_pending = net
+            timer = threading.Timer(settle, self._release_focus)
+            timer.daemon = True
+            self._focus_timer = timer
+            timer.start()
+        return True
+
+    def _release_focus(self) -> None:
+        with self._focus_lock:
+            net, self._focus_pending, self._focus_timer = self._focus_pending, None, None
+        if net is None:
+            return
+        if net.get("source_app") == net.get("prev_app"):
+            logger.info("[event-monitor] focus bounce ignored: ended where it began (%s)",
+                        net.get("source_app", ""))
+            return
+        self._dispatch_to_monitors(net, time.time())
+
+    def _dispatch_to_monitors(self, event: dict, now: float) -> None:
+        etype = event.get("event_type", "?")
         for monitor in self._active_monitors:
             if not check_dispatch(monitor, event, now=now):
                 continue

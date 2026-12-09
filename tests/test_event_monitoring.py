@@ -342,8 +342,10 @@ class TestMatchIsLogged:
         bus._fire_action = lambda m, e: None
         return bus
 
-    def test_a_match_names_both_apps_and_not_the_title(self, caplog):
+    def test_a_match_names_both_apps_and_not_the_title(self, caplog, monkeypatch):
         import logging
+        from assistant import config
+        monkeypatch.setattr(config, "EVENT_MONITOR_FOCUS_SETTLE_SECS", 0)
         event = {"event_type": "window_focus", "source_app": "chromium",
                  "prev_app": "firefox", "window_title": "SECRET PAGE TITLE",
                  "prev_title": "ALSO SECRET"}
@@ -361,6 +363,89 @@ class TestMatchIsLogged:
         with caplog.at_level(logging.INFO, logger="event_bus"):
             self._bus()._dispatch_event(event)
         assert "matched" not in caplog.text
+
+
+class TestFocusSettling:
+    """**Live defect (2026-12-09):** "pause when I leave Firefox, resume when I
+    return" paused AND resumed on every switch. A taskbar click passes through
+    the shell, so one switch is several focus events, and the burst looked like
+    a leave and a return at once."""
+
+    @pytest.fixture(autouse=True)
+    def _short(self, monkeypatch):
+        from assistant import config
+        monkeypatch.setattr(config, "EVENT_MONITOR_FOCUS_SETTLE_SECS", 0.05)
+
+    @staticmethod
+    def _focus(src, prev):
+        return {"event_type": "window_focus", "source_app": src, "prev_app": prev,
+                "window_title": "t", "prev_title": "p"}
+
+    def _bus(self, *conds):
+        from assistant.automation.event_bus import EventBus
+        bus = EventBus()
+        bus._active_monitors = []
+        for i, cond in enumerate(conds, 1):
+            bus._active_monitors.append({
+                "id": i, "event_type": "window_focus", "source_filter": None,
+                "condition_mode": "code", "condition_expr": cond,
+                "action_type": "tts_notify", "action_payload": "x",
+                "cooldown_secs": 0})
+            bus._compiled_conditions[i] = compile_condition(cond)
+        self.fired = []
+        bus._fire_action = lambda m, e: self.fired.append(
+            (m["id"], e["prev_app"], e["source_app"]))
+        return bus
+
+    @staticmethod
+    def _wait():
+        import time
+        time.sleep(0.3)
+
+    LEAVE = "'firefox' in prev_app.lower() and 'firefox' not in source_app.lower()"
+    RETURN = "'firefox' in source_app.lower() and 'firefox' not in prev_app.lower()"
+
+    def test_a_bounce_through_the_shell_is_not_a_leave_and_a_return(self):
+        bus = self._bus(self.LEAVE, self.RETURN)
+        bus._dispatch_event(self._focus("explorer", "firefox"))
+        bus._dispatch_event(self._focus("firefox", "explorer"))
+        self._wait()
+        assert self.fired == [], f"a bounce fired monitors: {self.fired}"
+
+    def test_a_bounce_is_no_change_for_a_monitor_with_no_condition(self):
+        """A leave/return pair rejects firefox -> firefox on its own conditions,
+        so it cannot tell whether the settler dropped the bounce. A monitor that
+        fires on any switch can: focus that ends where it began is not one."""
+        bus = self._bus("True")
+        bus._dispatch_event(self._focus("explorer", "firefox"))
+        bus._dispatch_event(self._focus("firefox", "explorer"))
+        self._wait()
+        assert self.fired == []
+
+    def test_a_switch_through_the_shell_is_one_net_change(self):
+        """vscode -> explorer -> firefox is *arriving* at firefox from vscode:
+        only the return monitor fires, once, and sees the app actually left."""
+        bus = self._bus(self.LEAVE, self.RETURN)
+        bus._dispatch_event(self._focus("explorer", "code"))
+        bus._dispatch_event(self._focus("firefox", "explorer"))
+        self._wait()
+        assert self.fired == [(2, "code", "firefox")]
+
+    def test_a_real_leave_still_fires(self):
+        """The permitted path: leaving firefox for another app, shell hop and
+        all, fires the leave monitor -- and only that one."""
+        bus = self._bus(self.LEAVE, self.RETURN)
+        bus._dispatch_event(self._focus("explorer", "firefox"))
+        bus._dispatch_event(self._focus("code", "explorer"))
+        self._wait()
+        assert self.fired == [(1, "firefox", "code")]
+
+    def test_settling_off_dispatches_at_once(self, monkeypatch):
+        from assistant import config
+        monkeypatch.setattr(config, "EVENT_MONITOR_FOCUS_SETTLE_SECS", 0)
+        bus = self._bus(self.RETURN)
+        bus._dispatch_event(self._focus("firefox", "code"))
+        assert self.fired == [(1, "code", "firefox")]
 
 
 class TestDisambiguation:
@@ -662,9 +747,12 @@ class TestDebounce:
         assert fired[1] == "Song B"
         assert 3 not in bus._debounce_timers
 
-    def test_window_events_fire_immediately(self):
-        """Window events should NOT be debounced regardless of action_type."""
+    def test_window_events_fire_immediately(self, monkeypatch):
+        """Window events should NOT be media-debounced regardless of action_type.
+        (Focus *settling* is a separate mechanism, switched off here.)"""
+        from assistant import config
         from assistant.automation.event_bus import EventBus
+        monkeypatch.setattr(config, "EVENT_MONITOR_FOCUS_SETTLE_SECS", 0)
 
         bus = EventBus()
         bus._main_loop = MagicMock()
