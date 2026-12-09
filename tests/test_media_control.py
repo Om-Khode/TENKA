@@ -132,3 +132,11 @@ class TestEventBusWiring:
 def test_the_definition_prompt_offers_media_control():
     from assistant.llm.contracts import _MONITOR_PARSE_PROMPT as P
     assert "media_control" in P and "NOT code_executor" in P
+
+
+def test_every_session_is_logged_so_a_filter_miss_is_diagnosable(caplog):
+    import logging
+    s = FakeSession("308046B0AF4A39CB", PLAYING)
+    with caplog.at_level(logging.INFO, logger="event_bus.media_control"):
+        run("pause firefox", s)           # filter matches nothing
+    assert "308046B0AF4A39CB=4" in caplog.text

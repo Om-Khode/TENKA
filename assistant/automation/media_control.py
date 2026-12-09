@@ -66,8 +66,13 @@ async def apply(command: str, sessions_provider=None) -> str:
         return f"could not read media sessions: {type(e).__name__}"
 
     done = 0
+    seen: list[str] = []
     for session in sessions:
         app_id = session.source_app_user_model_id or ""
+        try:
+            seen.append(f"{app_id or '?'}={int(session.get_playback_info().playback_status)}")
+        except Exception:
+            seen.append(f"{app_id or '?'}=?")
         if app and app not in app_id.lower():
             continue
         try:
@@ -93,5 +98,7 @@ async def apply(command: str, sessions_provider=None) -> str:
         result = f"{verb}: {reason}" + (f" for {app!r}" if app else "")
     else:
         result = f"{word} {done} media session{'s' if done != 1 else ''}"
-    logger.info("[media-control] %s", result)
+    # Every session Windows reported and its status (4 = playing), so a filter
+    # that matches nothing can be told apart from nothing playing.
+    logger.info("[media-control] %s | sessions: %s", result, ", ".join(seen) or "none")
     return result
