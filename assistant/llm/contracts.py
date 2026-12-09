@@ -456,7 +456,7 @@ Return ONE JSON object -- or a JSON ARRAY of at most 2 such objects when the req
   "source_filter": "app name to scope to, or null if any app",
   "condition_code": "Python expression using event field names as variables, or null",
   "condition_prompt": "natural language condition for LLM evaluation, or null if code handles it",
-  "action_type": "code_executor or tts_notify",
+  "action_type": "media_control, code_executor or tts_notify",
   "action_payload": "goal string or TTS message with {{field}} placeholders",
   "cooldown_secs": 5
 }}
@@ -468,6 +468,7 @@ Rules:
 - condition_code is a Python EXPRESSION (not statement). Available builtins: any, all, len, ord, chr, min, max, int, float, str, bool, isinstance, range, sorted.
 - For substring matching in condition_code, use `in` (e.g. `'youtube' in window_title.lower()`), not `startswith`. window_title is the page/app TITLE text (e.g. "Video Name - YouTube - Brave"), NOT the URL. Use display names like "YouTube", "GitHub", not domains like "youtube.com".
 - Prefer condition_code over condition_prompt when possible.
+- To pause or resume playing media use action_type media_control, NOT code_executor. Its action_payload is exactly "pause" or "resume", optionally followed by an app name to limit it ("pause firefox"). "resume" restarts only what an earlier "pause" stopped. It never opens windows.
 - action_payload for code_executor: a natural language goal string.
 - action_payload for tts_notify: a message template with {{field}} placeholders.
 - "When I leave / switch away from APP": source_filter is null (source_filter scopes to the window that GAINED focus, which is the wrong window), and condition_code tests prev_app for APP and that source_app differs from it, e.g. `'APP' in prev_app.lower() and 'APP' not in source_app.lower()`. "When I come back to / return to APP": source_filter is APP and the condition tests that prev_app is not APP. Never invent the process name of a destination the user names loosely ("vscode", "the editor"); require only that focus moved to a different app.

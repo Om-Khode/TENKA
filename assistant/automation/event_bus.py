@@ -391,6 +391,14 @@ class EventBus:
             _notice("attention", f"Monitor: {_name}" if _name else "Monitor",
                     payload)
             logger.info("[event-monitor] TTS notify: %s", payload[:80])
+        elif action_type == "media_control":
+            # Off the pump thread: the session calls are async and must not hold
+            # up the next window or media event.
+            threading.Thread(
+                target=self._run_media_control, args=(payload,),
+                name="media-control", daemon=True,
+            ).start()
+            logger.info("[event-monitor] Media control fired: %s", payload[:80])
         elif action_type == "code_executor":
             if self._main_loop is not None:
                 future = asyncio.run_coroutine_threadsafe(
@@ -401,6 +409,15 @@ class EventBus:
                 )
                 future.add_done_callback(self._on_action_complete)
                 logger.info("[event-monitor] Code executor fired: %s", payload[:80])
+
+    @staticmethod
+    def _run_media_control(command: str) -> None:
+        try:
+            from .media_control import apply
+            result = asyncio.run(apply(command))
+            logger.info("[event-monitor] Action completed: %s", result)
+        except Exception as e:
+            logger.warning("[event-monitor] Media control failed: %s", e)
 
     async def _run_code_executor(self, goal: str, installed_by: str = "") -> str:
         """Run a fired monitor's code_executor action on local authority.
