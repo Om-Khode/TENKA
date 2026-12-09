@@ -1195,3 +1195,15 @@ def test_router_steers_speed_measurement_to_requests_not_a_speedtest_package():
     assert "Do NOT require a dedicated speed-test package" in prompt
     assert "requests" in packages.TIER2_ALLOWED_PACKAGES
     assert "speedtest-cli" not in packages.TIER2_ALLOWED_PACKAGES
+
+
+def test_code_generation_is_told_to_measure_not_to_send_the_user_elsewhere():
+    """Live: with the router fixed, the generated script printed the public IP
+    and said "install speedtest-cli" -- it never measured anything. The router
+    rule does not reach the code-writing step; this block does."""
+    from assistant.code_executor.prompts import _CODE_GEN_SYSTEM_PROMPT_TIER2 as p
+
+    assert "<measurement>" in p
+    assert "Never print advice to" in p
+    assert "install or open another tool instead of measuring" in p
+    assert "Mbps = bytes * 8 / seconds / 1e6" in p
