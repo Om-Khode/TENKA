@@ -1221,6 +1221,27 @@ EGRESS_REFUSED = "__EGRESS_REFUSED__"
 #: Followed by the URL, so the question can show exactly what would be opened.
 EGRESS_NEEDS_CONSENT = "__EGRESS_CONSENT__"
 
+#: Written by `file_ops._addresses_line` onto a plan-mode file read, and read by
+#: `_reduce_egress_url`. When present it is the only address a step's output
+#: offers: the summary beside it is model-written prose that routinely mentions
+#: file names ("notes.txt" looks like a host) and drops the link itself.
+ADDRESS_MARKER = "[addresses in the file:"
+
+
+def _marked_addresses(output: str) -> "str | None":
+    """The text inside the last address marker in `output`, or None.
+
+    The *last* one: the real marker is appended after the model's summary, so a
+    summary that imitates one cannot shadow it. A forged marker still only
+    reaches the same reduction and the same consent question.
+    """
+    start = output.rfind(ADDRESS_MARKER)
+    if start < 0:
+        return None
+    body = output[start + len(ADDRESS_MARKER):]
+    end = body.find("]")
+    return body if end < 0 else body[:end]
+
 _PRIVATE_HOST_RE = re.compile(
     r"""(?xi)^(
         localhost
@@ -1276,6 +1297,10 @@ def _reduce_egress_url(output: str) -> str | None:
     """
     if not output:
         return None
+
+    marked = _marked_addresses(output)
+    if marked is not None:
+        output = marked
 
     # A non-web scheme must never survive, and must not be reachable by
     # having the scheme stripped and the rest re-matched as a bare host.
