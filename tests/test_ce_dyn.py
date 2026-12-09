@@ -1181,3 +1181,67 @@ def test_knowledge_render_for_llm_unaffected_by_toggle(_isolated_sandbox):
     assert "CODE_EXECUTOR_INJECT_KNOWLEDGE" not in src, \
         "knowledge.render_for_llm should not check the injection toggle " \
         "— that gate belongs in the orchestrator caller."
+
+
+def test_router_steers_speed_measurement_to_requests_not_a_speedtest_package():
+    """"tell me my internet speed in mbps" made the router require a dedicated
+    package that is not on the allowlist, and the run stopped. The rule steers
+    it to `requests`, which is."""
+    from assistant.code_executor import packages
+    from assistant.code_executor.prompts import get_router_system_prompt
+
+    prompt = get_router_system_prompt()
+    assert "Internet speed / bandwidth / latency" in prompt
+    assert "Do NOT require a dedicated speed-test package" in prompt
+    assert "requests" in packages.TIER2_ALLOWED_PACKAGES
+    assert "speedtest-cli" not in packages.TIER2_ALLOWED_PACKAGES
+
+
+def test_code_generation_is_told_to_measure_not_to_send_the_user_elsewhere():
+    """Live: with the router fixed, the generated script printed the public IP
+    and said "install speedtest-cli" -- it never measured anything. The router
+    rule does not reach the code-writing step; this block does."""
+    from assistant.code_executor.prompts import _CODE_GEN_SYSTEM_PROMPT_TIER2 as p
+
+    assert "<measurement>" in p
+    assert "Never print advice to" in p
+    assert "install or open another tool instead of measuring" in p
+    assert "SUM of all streams' bytes * 8" in p
+    assert "Do NOT average per-stream" in p
+    assert "4 parallel streams" in p
+
+
+def test_the_measurement_block_only_asks_for_modules_the_sandbox_allows():
+    """Live: the block asked for ThreadPoolExecutor, the model wrote
+    `from concurrent.futures import ...`, and the Tier 2 import scan refused it
+    ("import of 'concurrent' not allowed") -- the prompt and the sandbox
+    disagreed. Whatever the block tells the model to use must pass the scan."""
+    from assistant.code_executor.prompts import _CODE_GEN_SYSTEM_PROMPT_TIER2 as p
+    from assistant.code_executor.sandbox import _TIER2_ALLOWED_MODULES
+
+    assert "threading" in p and "threading" in _TIER2_ALLOWED_MODULES
+    assert "concurrent" not in _TIER2_ALLOWED_MODULES
+    assert "concurrent.futures is NOT available" in p
+    assert "ThreadPoolExecutor" not in p
+
+
+def test_the_speed_test_endpoint_comes_from_config_not_from_the_model():
+    """Left to pick its own host, the model chose one in France and reported the
+    distance to it (0.9 Mbps; a nearby edge gave ~6.5). The URL is a setting and
+    the prompt carries exactly that value."""
+    import importlib
+    from assistant import config
+    from assistant.code_executor import prompts
+
+    assert config.SPEED_TEST_DOWNLOAD_URL.startswith("https://")
+    assert "URL: " + config.SPEED_TEST_DOWNLOAD_URL in prompts._CODE_GEN_SYSTEM_PROMPT_TIER2
+
+    original = config.SPEED_TEST_DOWNLOAD_URL
+    try:
+        config.SPEED_TEST_DOWNLOAD_URL = "https://mirror.example.test/big.bin"
+        importlib.reload(prompts)
+        assert ("URL: https://mirror.example.test/big.bin"
+                in prompts._CODE_GEN_SYSTEM_PROMPT_TIER2)
+    finally:
+        config.SPEED_TEST_DOWNLOAD_URL = original
+        importlib.reload(prompts)
