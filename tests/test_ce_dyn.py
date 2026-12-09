@@ -1181,3 +1181,17 @@ def test_knowledge_render_for_llm_unaffected_by_toggle(_isolated_sandbox):
     assert "CODE_EXECUTOR_INJECT_KNOWLEDGE" not in src, \
         "knowledge.render_for_llm should not check the injection toggle " \
         "— that gate belongs in the orchestrator caller."
+
+
+def test_router_steers_speed_measurement_to_requests_not_a_speedtest_package():
+    """"tell me my internet speed in mbps" made the router require a dedicated
+    package that is not on the allowlist, and the run stopped. The rule steers
+    it to `requests`, which is."""
+    from assistant.code_executor import packages
+    from assistant.code_executor.prompts import get_router_system_prompt
+
+    prompt = get_router_system_prompt()
+    assert "Internet speed / bandwidth / latency" in prompt
+    assert "Do NOT require a dedicated speed-test package" in prompt
+    assert "requests" in packages.TIER2_ALLOWED_PACKAGES
+    assert "speedtest-cli" not in packages.TIER2_ALLOWED_PACKAGES

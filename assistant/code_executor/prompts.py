@@ -69,6 +69,9 @@ _ROUTER_PROMPT_HEAD = (
 _ADDITIONAL_PACKAGE_RULES = (
     "  - System audio (volume/mute) → pycaw.\n"
     "  - Weather/generic HTTP → requests.\n"
+    "  - Internet speed / bandwidth / latency → requests only: time a real "
+    "download (and upload) against a public endpoint and report Mbps. "
+    "Do NOT require a dedicated speed-test package.\n"
     "  - Image processing, color detection, pixel analysis, grid sampling, "
     "contour detection, HSV classification → opencv-python + numpy. "
     "NEVER use Pillow/PIL for image analysis — always use opencv-python.\n"
