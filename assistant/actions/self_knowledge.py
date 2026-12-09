@@ -201,13 +201,16 @@ _EXPLAIN_PROMPT = (
 
 
 @tool_registry.decorator("self_knowledge")
-async def handle_self_knowledge(params: dict, llm_response: str) -> str:
+async def handle_self_knowledge(params: dict, llm_response: str, bridge=None) -> str:
     """Answer a question about TENKA herself: read the fact, then explain it.
 
     The fact is selected and read deterministically (`read_self_fact`); the
     model's only job is to put the value it was handed into words. When the
     model is unavailable the raw fact is returned -- true, if ugly -- rather
     than an invented answer.
+
+    `bridge` is unused. The dispatcher passes it to every async handler, and a
+    handler that does not accept it fails the whole intent at call time.
     """
     raw = read_self_fact(params, llm_response)
     if raw == UNAVAILABLE:
