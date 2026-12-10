@@ -178,7 +178,26 @@ async def handle_set_reminder(params: dict, llm_response: str, bridge=None) -> s
     goal = params.get("goal", params.get("query", "")).strip()
     if not goal:
         return "What would you like me to remind you about, and when?"
-    return await reminders.parse_and_save(goal)
+    return await reminders.parse_and_save(goal, previous_reply=_previous_reply())
+
+
+#: How old a reply may be and still be what "remind me before that" points at.
+_REFERRED_REPLY_MAX_AGE_SECS = 600
+
+
+def _previous_reply() -> str:
+    """TENKA's last reply, if recent and not one a security control skipped."""
+    from datetime import datetime
+    from .. import memory
+    try:
+        turn = memory.get_recent(1)[-1]
+        said_at = datetime.fromisoformat(turn["timestamp"])
+        age = (datetime.now() - said_at).total_seconds()
+        if turn.get("security_skip") or not 0 <= age <= _REFERRED_REPLY_MAX_AGE_SECS:
+            return ""
+        return (turn.get("response") or "").strip()
+    except Exception:
+        return ""
 
 
 @tool_registry.decorator("cancel_reminder")
