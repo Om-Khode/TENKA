@@ -848,3 +848,42 @@ Full entry: [TENKA_Known_Issues_Archive.md](./TENKA_Known_Issues_Archive.md) (se
 **Root cause:** not confirmed. The success reply is written by a model from the goal and the automation result (`actions/da_handlers.py`), and nothing checks it against that result. A likely source of the extra claim is earlier turns reaching the model, since the previous commands had typed that text.
 
 **Shape of a fix:** first confirm what the model is given. For an action with no extracted data, reply with fixed words built from the result instead of asking a model. Where a model is used, its claims should be limited to what the result contains.
+
+---
+
+## KI-61: "search <a site> for X" searches the web instead of that site
+
+**Priority:** Medium
+**Discovered:** 2026-12-11, live test
+
+**Symptom:** "search wikipedia for Alan Turing in the browser" opened a web search for "wikipedia for alan turing". The reply said a Wikipedia page had been found and opened.
+
+**Root cause:** the search shortcut in `automation/router.py` takes everything after "search" as the query, including the name of the site to search. The false claim in the reply is KI-60.
+
+**Shape of a fix:** when the words between "search" and "for" name somewhere other than the web or the browser, skip the shortcut and let the planner search there.
+
+---
+
+## KI-62: Asking for a saved Wi-Fi password only searches memory
+
+**Priority:** Low
+**Discovered:** 2026-12-11, live test
+
+**Symptom:** "what is the password of <network> wifi?" answers only from things the user has told TENKA, never from the networks saved on the computer.
+
+**Root cause:** the question is classified as a memory query, and there is no command for reading a saved network's password. Model-written system commands are limited to listed forms, which do not include it.
+
+**Shape of a fix:** a fixed command, available only to a local request, that shows the password on screen and keeps it out of logs and model calls.
+
+---
+
+## KI-63: A browser task that asks to fill one field also submits the form
+
+**Priority:** Medium
+**Discovered:** 2026-12-11, live test
+
+**Symptom:** "go to <login page> and type <name> in the username field" filled the field and then pressed the submit button, so the page reported a failed login.
+
+**Root cause:** not confirmed. The planning model added the click itself. The browser planning prompt in `automation/router.py` tells it to touch only what the goal needs, but its worked example is a full login that ends in a submit.
+
+**Shape of a fix:** drop a planned submit when the goal contains no word asking for one, in code rather than only in the prompt.
