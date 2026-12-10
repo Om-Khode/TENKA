@@ -371,7 +371,7 @@ TOP PRIORITY RULES (read first — these settle the common edge cases):
 14. "back up my data" / "enable cloud backup" / "unlock backup" / "when was my last backup" / "restore from backup" → manage_backup. Distinct from manage_schedule (time-based recurring tasks) and manage_monitor (event-driven) — this is specifically about TENKA's own data durability.
 
 Intent catalog (intent | params | when to use):
-small_talk          | {}              | casual chat, greetings, jokes, stable knowledge (math, science, history)
+small_talk          | {}              | casual chat, greetings, jokes, stable knowledge (math, science, history), and back-and-forth conversation they lead turn by turn (being quizzed, interviewed or tutored, word games, role-play) -- NOT planner or code_executor, even when they describe the rules in several steps
 create_note         | title, content  | save a note
 open_browser        | url             | navigate/go to/visit a URL (just opens tab, doesn't read content)
 get_time            | {}              | current time
@@ -445,6 +445,7 @@ Few-shot (ambiguous cases):
   "write an essay on rainforests" → {"intent":"small_talk","params":{}}
   "give me a link to learn cooking" → {"intent":"web_search","params":{"query":"learn cooking"}}
   "give a long answer on why sleep matters" → {"intent":"small_talk","params":{}}
+  "interview me for a sales job, one question at a time, then tell me how I did" → {"intent":"small_talk","params":{}}
 
 Output the JSON object only. Empty params → {}."""
 

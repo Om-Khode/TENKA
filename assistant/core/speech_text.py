@@ -16,6 +16,11 @@ _LINK = re.compile(
     r'!?\[([^\[\]\n]{0,500})\]\((?:[^()\s]|\([^()\s]{0,500}\)){0,2000}'
     r'(?:[ \t]+"[^"\n]{0,500}")?\)')
 _URL = re.compile(r"\bhttps?://[^\s<>()\[\]]+", re.I)
+# Inline maths between dollar signs. A closing sign followed by a letter or
+# digit is a price or a variable name, not the end of an expression.
+_MATH = re.compile(
+    r"(?<![\\$\w])\$(?=[^\s$])([^$\n]{1,80}?)(?<=[^\s$])\$(?![$\w])")
+_SYMBOLS = {"times": "×", "cdot": "·", "le": "≤", "leq": "≤", "ge": "≥", "geq": "≥"}
 _REST = "The rest is on screen."
 _ONLY = "It's on screen."
 
@@ -28,6 +33,20 @@ def _host(match: "re.Match") -> str:
     except ValueError:
         host = ""
     return (host[4:] if host.startswith("www.") else host or "a link") + tail
+
+
+def _expression(match: "re.Match") -> str:
+    body = match.group(1)
+    if not (len(body) == 1 and body.isalpha()) and not re.search(r"[\\^_=(]", body):
+        return match.group(0)
+    body = re.sub(r"\\([A-Za-z]+)",
+                  lambda m: _SYMBOLS.get(m.group(1), m.group(1)), body)
+    return body.replace("{", "").replace("}", "")
+
+
+def plain_math(text: str) -> str:
+    """`$O(\\log n)$` as `O(log n)`. Nothing here can draw typeset maths."""
+    return _MATH.sub(_expression, text)
 
 
 def unspoken_lines(text: str) -> "set[int]":
@@ -54,6 +73,9 @@ def speakable(text: str) -> str:
     text = re.sub(r"\*\*(?=\S)([^\n]+?)(?<=\S)\*\*", r"\1", text)
     text = re.sub(r"(?<![\w*])\*(?=\S)([^*\n]+?)(?<=\S)\*(?![\w*])", r"\1", text)
     text = re.sub(r"~~(.+?)~~", r"\1", text)
+    # Before the backticks go, so inline code can still be told apart.
+    text = "".join(part if part.startswith("`") else plain_math(part)
+                   for part in re.split(r"(`+[^`\n]*`+)", text))
     text = re.sub(r"`+([^`\n]*)`+", r"\1", text)
     return re.sub(r"\n{2,}", "\n", text).strip()
 
