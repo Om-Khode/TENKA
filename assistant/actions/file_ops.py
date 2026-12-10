@@ -5,10 +5,37 @@ import os
 import re
 from pathlib import Path
 
+from ..core.capabilities import Capability
+from ..core.confirmation import CANCEL, CONFIRM, parse_confirmation
 from .registry import tool_registry
 from .responses import personality_say
 
 logger = logging.getLogger("actions")
+
+# Extensions whose default handler displays the file rather than running it.
+# An allowlist: whatever is not here is treated as something that can run.
+_VIEW_ONLY_EXTENSIONS = frozenset({
+    ".txt", ".md", ".log", ".csv", ".json", ".pdf", ".rtf",
+    ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp",
+    ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp",
+    ".mp3", ".wav", ".flac", ".ogg", ".m4a",
+    ".mp4", ".mkv", ".avi", ".mov", ".webm",
+})
+
+
+def _launch_refusal(path: Path, has_outside_data: bool) -> "str | None":
+    """Why this path may not be opened right now, or None if it may.
+
+    Opening something that runs is running it, so it costs EXECUTE, and it is
+    never done on a step that carries data from outside the user's own words.
+    """
+    if path.is_dir() or path.suffix.lower() in _VIEW_ONLY_EXTENSIONS:
+        return None
+    if has_outside_data:
+        return (f"I won't launch '{path.name}' as part of a chain. "
+                f"Ask me to open it directly.")
+    from . import capability_refusal
+    return capability_refusal(Capability.EXECUTE)
 
 
 def _set_pending_destructive(op: str, path: Path, extra: dict):
@@ -610,6 +637,9 @@ async def handle_file_task(params: dict, llm_response: str, bridge=None,
         path_obj = _extract_explicit_path(goal) or _resolve_file_path(name)
         if path_obj is None:
             return f"I couldn't find '{name}' to open."
+        refusal = _launch_refusal(path_obj, bool(context))
+        if refusal:
+            return refusal
         return file_manager.open_path(path_obj)
 
     elif op == "info":
@@ -1053,18 +1083,14 @@ async def handle_pending_destructive(text: str) -> str | None:
         else:
             return "Please say a number — which folder did you mean?"
 
-    confirm_phrases = ["confirm", "yes do it", "yes go ahead", "go ahead", "do it", "yes confirm", "yeah do it", "proceed"]
-    confirmed = any(p in lowered for p in confirm_phrases)
+    answer = parse_confirmation(text)
 
-    cancel_words = ["no", "cancel", "stop", "never mind", "nope", "don't", "abort"]
-    cancelled = any(w in lowered for w in cancel_words)
-
-    if confirmed:
+    if answer == CONFIRM:
         result = await _execute_destructive_op()
         _act.pending_destructive.clear()
         return result
 
-    if cancelled:
+    if answer == CANCEL:
         _act.pending_destructive.clear()
         return personality_say("msg_cancelled")
 

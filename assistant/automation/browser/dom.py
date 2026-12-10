@@ -57,6 +57,18 @@ from .page_adapter import LocatorAdapter, PageAdapter
 
 logger = logging.getLogger("browser_dom")
 
+# HTML's own vocabulary for fields holding secrets (autocomplete tokens); card
+# fields all share the `cc-` prefix.
+_SECRET_AUTOCOMPLETE = frozenset({"current-password", "new-password", "one-time-code"})
+_HIDDEN_VALUE = "[hidden]"
+
+
+def _is_secret_field(type_: str, autocomplete: str) -> bool:
+    if type_.lower() == "password":
+        return True
+    return any(token in _SECRET_AUTOCOMPLETE or token.startswith("cc-")
+               for token in autocomplete.lower().split())
+
 
 # ─── Public dataclasses ───────────────────────────────────────────────────────
 
@@ -493,6 +505,11 @@ async def read_page_dom(
 
         if idx < 0:
             continue
+
+        # A secret already in the page stops here, before any log or prompt.
+        # It still reads as filled, so nothing tries to fill it again.
+        if value and _is_secret_field(type_, autocomplete):
+            value = _HIDDEN_VALUE
 
         # Placeholder-as-name fallback (Webflow/React forms commonly lack
         # <label> association but carry a placeholder that IS the visual

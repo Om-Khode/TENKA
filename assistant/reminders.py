@@ -631,17 +631,19 @@ async def cancel_reminders(goal: str) -> str:
         classify_data = json.loads(
             classify_response.strip().strip("```json").strip("```").strip()
         )
-        scope = classify_data.get("scope", "all")
+        scope = classify_data.get("scope")
         keyword = classify_data.get("keyword")
         time_24 = classify_data.get("time_24")
     except Exception as e:
-        logger.warning(f"[REMINDERS] Classify failed: {e} — defaulting to cancel all")
-        scope = "all"
+        logger.warning(f"[REMINDERS] Classify failed: {e} — cancelling nothing")
+        scope = None
         keyword = None
         time_24 = None
 
     # ── Step 2: Cancel all ────────────────────────────────────────────────
-    if scope == "all" or (not keyword and not time_24):
+    # Only an explicit "all" cancels all. Anything unreadable falls through
+    # to the question at the bottom.
+    if scope == "all":
         count = cancel_all_pending()
         if count == 0:
             return "You don't have any pending reminders to cancel."

@@ -87,6 +87,12 @@ async def handle_store_memory(params: dict, llm_response: str, bridge=None) -> s
     return f"Got it, I'll remember that. {key.replace('_', ' ').title()}: {value}."
 
 
+_NO_SUBJECT_WORDS = frozenset({
+    "it", "that", "this", "these", "those", "them", "me", "him", "her",
+    "about", "the", "a", "all", "one", "thing", "things", "everything",
+})
+
+
 @tool_registry.decorator("forget_memory")
 async def handle_forget_memory(params: dict, llm_response: str, bridge=None) -> str:
     """Delete a stored fact from memory."""
@@ -95,6 +101,10 @@ async def handle_forget_memory(params: dict, llm_response: str, bridge=None) -> 
     content = params.get("content", "").strip()
     if not content:
         return "What should I forget? You didn't say anything."
+
+    # "forget it" is a figure of speech, and a pronoun names no memory.
+    if set(re.findall(r"[a-z0-9]+", content.lower())) <= _NO_SUBJECT_WORDS:
+        return "Okay. If you want me to forget something, tell me what it is."
 
     key_pattern = re.sub(r"\s+", "_", content.lower())
     count = memory.delete_fact(key_pattern)

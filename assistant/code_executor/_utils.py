@@ -218,13 +218,21 @@ def _process_oauth_sentinel(result: str) -> str | None:
     min_scopes = set(_sr.OAUTH_MIN_SCOPES.get(service, []))
     merged = " ".join(sorted(existing | requested | min_scopes))
 
-    # Normalize auth_url — LLMs sometimes include template params like
-    # ?client_id={client_id}&redirect_uri={redirect_uri} in the auth URL.
-    # Strip query params — actions.py adds real params during setup.
-    auth_url = parsed["auth_url"].split("?")[0]
-
-    # Normalize token_url — same issue, strip any query params.
-    token_url = parsed["token_url"].split("?")[0]
+    # The client secret is posted to token_url, and the script that printed
+    # this line is model-written. So: the service registry wins; failing that,
+    # an address already on file is never replaced; and a new one must be https.
+    # Query params are stripped — LLMs include template ones, and the real ones
+    # are added during setup.
+    known = _sr.OAUTH_ENDPOINTS.get(service)
+    if known:
+        auth_url, token_url = known["auth_url"], known["token_url"]
+    else:
+        auth_url = parsed["auth_url"].split("?")[0]
+        token_url = (cs.get_credential(service, "token_url")
+                     or parsed["token_url"].split("?")[0])
+        if not (auth_url.startswith("https://") and token_url.startswith("https://")):
+            logger.warning(f"[CODE] Refused non-https OAuth address for '{service}'")
+            return None
 
     cs.set_credential(service, "token_url", token_url)
 

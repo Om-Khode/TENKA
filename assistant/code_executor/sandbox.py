@@ -1,6 +1,7 @@
 """sandbox.py — Tiered code execution sandboxes with AST-based security scanning."""
 
 import ast
+import functools
 import logging
 import os
 import re
@@ -528,6 +529,23 @@ class _ReadOnlyEnvProxy:
         return "<ReadOnlyEnvProxy>"
 
 
+#: The shape of TENKA's own control signals (`__NAME__`). Only host code may
+#: issue one; a script that prints one is just printing text.
+_CONTROL_SIGNAL_RE = re.compile(r"^\s*__[A-Z][A-Z_]*__")
+
+
+def _script_output_is_data(run):
+    """Defuse anything in a sandbox's return value that reads as a signal."""
+    @functools.wraps(run)
+    def wrapper(*args, **kwargs):
+        out = run(*args, **kwargs)
+        if _CONTROL_SIGNAL_RE.match(out):
+            return f"Script output: {out.strip()}"
+        return out
+    return wrapper
+
+
+@_script_output_is_data
 def _run_tier1(code: str, timeout: int = 15) -> str:
     """Run code in a restricted in-process sandbox."""
     import io
@@ -631,6 +649,7 @@ _TIER2_ENV_PASSTHROUGH: frozenset[str] = frozenset({
 })
 
 
+@_script_output_is_data
 def _run_tier2(code: str, env_vars: dict | None = None, timeout: int = 30) -> str:
     """Run code in a subprocess sandbox with network access.
 
@@ -735,6 +754,7 @@ def _run_tier2(code: str, env_vars: dict | None = None, timeout: int = 30) -> st
             pass
 
 
+@_script_output_is_data
 def run_code(code: str, timeout: int = 15, tier: int = 1) -> str:
     """Public entry point to run code at a given tier."""
     from .. import config as _c

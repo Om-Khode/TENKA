@@ -250,7 +250,10 @@ async def _execute_code_task(goal: str, llm_func, tts_func=None,
         if _svc:
             from .. import oauth_helper, credentials as cs
             oauth_map = get_oauth_env_map(_svc)
-            _tu = cs.get_credential(_svc, "token_url") or ""
+            # Registry first: a stored address may predate the check that
+            # now guards it.
+            _tu = (_sr.OAUTH_ENDPOINTS.get(_svc, {}).get("token_url")
+                   or cs.get_credential(_svc, "token_url") or "")
             _oe = oauth_helper.get_env_vars(_svc, _tu, oauth_map)
             if _oe:
                 env_vars.update(_oe)
