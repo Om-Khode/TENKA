@@ -87,6 +87,16 @@ async def handle_store_memory(params: dict, llm_response: str, bridge=None) -> s
     return f"Got it, I'll remember that. {key.replace('_', ' ').title()}: {value}."
 
 
+_NO_SUBJECT_WORDS = frozenset({
+    "it", "that", "this", "these", "those", "them", "me", "him", "her",
+    "about", "the", "a", "all", "one", "thing", "things", "everything", "my",
+})
+
+# Words people put in front of a subject that a stored key does not carry:
+# "my favorite city" is saved as `favorite_city`.
+_LEADING_WORDS_RE = re.compile(r"^(?:(?:about|my|the|an|a)\s+)+", re.IGNORECASE)
+
+
 @tool_registry.decorator("forget_memory")
 async def handle_forget_memory(params: dict, llm_response: str, bridge=None) -> str:
     """Delete a stored fact from memory."""
@@ -96,14 +106,17 @@ async def handle_forget_memory(params: dict, llm_response: str, bridge=None) -> 
     if not content:
         return "What should I forget? You didn't say anything."
 
+    # "forget it" is a figure of speech, and a pronoun names no memory.
+    if set(re.findall(r"[a-z0-9]+", content.lower())) <= _NO_SUBJECT_WORDS:
+        return "Okay. If you want me to forget something, tell me what it is."
+
     key_pattern = re.sub(r"\s+", "_", content.lower())
     count = memory.delete_fact(key_pattern)
 
     if count > 0:
         return "Forgotten."
 
-    count_raw = memory.delete_fact(content)
-    if count_raw > 0:
+    if memory.delete_fact(_LEADING_WORDS_RE.sub("", content)) > 0:
         return "Forgotten."
 
     return "I don't have anything about that."
