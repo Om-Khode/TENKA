@@ -12,6 +12,8 @@
         "user-modify-playback-state"
       ],
       "auth_extras": {},
+      "auth_url": "https://accounts.spotify.com/authorize",
+      "token_url": "https://accounts.spotify.com/api/token",
       "banned_auth_classes": [
         "SpotifyOAuth",
         "SpotifyClientCredentials",
@@ -44,6 +46,8 @@
         "access_type": "offline",
         "prompt": "consent"
       },
+      "auth_url": "https://accounts.google.com/o/oauth2/v2/auth",
+      "token_url": "https://oauth2.googleapis.com/token",
       "banned_auth_classes": [
         "InstalledAppFlow",
         "Flow"

@@ -8,6 +8,7 @@ facade delegates here.
 
 import json
 import logging
+import re
 
 from ...core.fence import render_untrusted_block
 from ...core.redact import redact_secrets, redact_secrets_strict
@@ -690,13 +691,26 @@ class MemoryRepo:
         return count
 
     def delete_fact(self, key_pattern: str) -> int:
-        pattern = f"%{key_pattern}%"
-        cursor = self._db.execute(
-            "DELETE FROM facts WHERE key LIKE ?",
-            (pattern,),
-        )
+        """Delete facts whose key contains `key_pattern` as whole words.
+
+        Never a substring match: "it" must not delete `favorite_city`.
+        """
+        def words(s: str) -> str:
+            return " ".join(re.findall(r"[^\W_]+", s.lower()))
+
+        wanted = words(key_pattern)
+        if not wanted:
+            return 0
+        matches = [
+            row["key"] for row in self._db.fetchall("SELECT key FROM facts")
+            if f" {wanted} " in f" {words(row['key'])} "
+        ]
+        count = 0
+        for key in matches:
+            count += self._db.execute(
+                "DELETE FROM facts WHERE key = ?", (key,)
+            ).rowcount
         self._db.commit()
-        count = cursor.rowcount
         if count > 0:
             logger.info(f"[MEMORY] Deleted {count} fact(s) matching '{key_pattern}'")
         return count

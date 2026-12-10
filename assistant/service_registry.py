@@ -68,6 +68,14 @@ OAUTH_MIN_SCOPES: dict[str, list[str]] = {
     if svc.get("min_scopes")
 }
 
+# Where a service is authorized and where its credentials are sent. Known
+# services take these from here and never from generated code.
+OAUTH_ENDPOINTS: dict[str, dict[str, str]] = {
+    name: {"auth_url": svc["auth_url"], "token_url": svc["token_url"]}
+    for name, svc in _SERVICES.items()
+    if svc.get("auth_url") and svc.get("token_url")
+}
+
 SERVICE_BLOCKED_ACTIONS: dict[str, list[tuple[str, str]]] = {
     name: [(p, r) for p, r in svc["blocked_actions"]]
     for name, svc in _SERVICES.items()
