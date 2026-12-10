@@ -1,5 +1,11 @@
 """Shared test setup. Puts the project root on sys.path so `from assistant import X` works."""
+import atexit
+import os
+import re
+import shutil
+import socket
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -7,6 +13,69 @@ import pytest
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
+
+
+# ─── Isolation ───────────────────────────────────────────────────────────
+# One missed patch used to be enough to write the real database or spend real
+# API quota. This runs at import, before any `assistant` module can read the
+# home folder or the keys.
+
+# Kept in the environment: this file can be imported twice (as `conftest` and as
+# `tests.conftest`), and the second time `Path.home()` is already redirected.
+REAL_HOME = Path(os.environ.setdefault("TENKA_TEST_REAL_HOME", str(Path.home())))
+
+_SECRET_NAME_RE = re.compile(r"(API_KEY|TOKEN|SECRET|PASSWORD)(_\d+)?$")
+
+
+def _isolate_environment() -> None:
+    # Downloaded models stay where they are; re-fetching them needs a network.
+    os.environ.setdefault("HF_HOME", str(REAL_HOME / ".cache" / "huggingface"))
+
+    home = tempfile.mkdtemp(prefix="tenka-test-home-")
+    atexit.register(shutil.rmtree, home, ignore_errors=True)
+    os.environ["USERPROFILE"] = home
+    os.environ["HOME"] = home
+
+    # Blank rather than delete: config.py fills in from .env only the names
+    # that are absent.
+    names = set(os.environ)
+    env_file = PROJECT_ROOT / ".env"
+    if env_file.exists():
+        for line in env_file.read_text(encoding="utf-8-sig").splitlines():
+            if "=" in line and not line.lstrip().startswith("#"):
+                names.add(line.partition("=")[0].strip())
+    for name in names:
+        if _SECRET_NAME_RE.search(name):
+            os.environ[name] = ""
+
+
+_isolate_environment()
+
+_LOOPBACK = frozenset({"127.0.0.1", "::1", "localhost", "0.0.0.0", "::", ""})
+_real_connect = socket.socket.connect
+_real_getaddrinfo = socket.getaddrinfo
+
+
+def _refuse_remote(host) -> None:
+    if isinstance(host, bytes):
+        host = host.decode(errors="replace")
+    if host is not None and host not in _LOOPBACK and not host.startswith("127."):
+        raise OSError(f"network access to {host!r} is blocked in tests")
+
+
+def _guarded_connect(sock, address):
+    if sock.family in (socket.AF_INET, socket.AF_INET6):
+        _refuse_remote(address[0])
+    return _real_connect(sock, address)
+
+
+def _guarded_getaddrinfo(host, *args, **kwargs):
+    _refuse_remote(host)
+    return _real_getaddrinfo(host, *args, **kwargs)
+
+
+socket.socket.connect = _guarded_connect
+socket.getaddrinfo = _guarded_getaddrinfo
 
 
 # ─── Import-unsafe modules ───────────────────────────────────────────────
