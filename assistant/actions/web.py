@@ -220,6 +220,23 @@ def _sources(results: list) -> str:
     return "\n\n**Sources**\n" + "\n".join(lines) if lines else ""
 
 
+_URL_IN_TEXT = re.compile(r"https?://[^\s<>\"']+")
+
+
+def _single_url(value: str) -> str:
+    """The address in `value`, or "" when there is not exactly one.
+
+    A planned step hands over its instruction ("fetch and summarize https://…"),
+    not a bare address. With two different links there is no telling which was
+    meant, so neither is fetched.
+    """
+    value = value.strip()
+    if len(value.split()) <= 1:
+        return value
+    found = {u.rstrip(".,;:!?)]}") for u in _URL_IN_TEXT.findall(value)}
+    return found.pop() if len(found) == 1 else ""
+
+
 @tool_registry.decorator("browse_url")
 async def handle_browse_url(params: dict, llm_response: str, bridge=None,
                             _from_planner: bool = False) -> str:
@@ -233,7 +250,7 @@ async def handle_browse_url(params: dict, llm_response: str, bridge=None,
     import uuid as _uuid
     import requests as req
 
-    url = params.get("url", "").strip()
+    url = _single_url(params.get("url", ""))
     if not url:
         return personality_say("need_browse_url")
 
