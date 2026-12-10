@@ -172,20 +172,22 @@ class KnowledgeGraphRepo:
         return [dict(row) for row in rows]
 
     def delete_entity(self, entity_id: int) -> bool:
-        """Remove an entity together with its facts and both directions of
-        its relationships. Orphaned facts would keep answering questions
-        about something the user asked to have forgotten. Returns False if
-        the entity was already gone."""
-        existing = self.get_entity(entity_id)
-        if existing is None:
-            return False
-        self._db.execute("DELETE FROM kg_facts WHERE subject_id = ?", (entity_id,))
-        self._db.execute(
-            "DELETE FROM kg_relationships WHERE from_id = ? OR to_id = ?",
-            (entity_id, entity_id),
-        )
-        self._db.execute("DELETE FROM kg_entities WHERE id = ?", (entity_id,))
-        self._db.commit()
+        """Remove an entity together with its facts, its commitments and both
+        directions of its relationships, all or nothing. Orphaned facts would
+        keep answering questions about something the user asked to have
+        forgotten. Returns False if the entity was already gone."""
+        with self._db.transaction():
+            if self.get_entity(entity_id) is None:
+                return False
+            self._db.execute("DELETE FROM kg_facts WHERE subject_id = ?", (entity_id,))
+            self._db.execute(
+                "DELETE FROM kg_commitments WHERE owner_id = ?", (entity_id,)
+            )
+            self._db.execute(
+                "DELETE FROM kg_relationships WHERE from_id = ? OR to_id = ?",
+                (entity_id, entity_id),
+            )
+            self._db.execute("DELETE FROM kg_entities WHERE id = ?", (entity_id,))
         return True
 
     # ─── Fact ops ──────────────────────────────────────────────────────────

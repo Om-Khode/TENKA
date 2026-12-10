@@ -4203,7 +4203,7 @@ async def async_main():
         _db = get_db()
         if _db is not None:
             config.MANIFESTS_DIR.mkdir(parents=True, exist_ok=True)
-            _manifest_index_repo = AppManifestIndexRepo(_db._conn)
+            _manifest_index_repo = AppManifestIndexRepo(_db)
             _manifest_store = ManifestStore(
                 manifests_dir=config.MANIFESTS_DIR,
                 index_repo=_manifest_index_repo,
@@ -4244,7 +4244,7 @@ async def async_main():
                     _live_terminator_adapter = manifest_runtime._TerminatorAdapter(desktop)
                 return _live_terminator_adapter
 
-            _vision_cap = VisionCapTracker(_db._conn)
+            _vision_cap = VisionCapTracker(_db)
             _manifest_healer = Healer(
                 store=_manifest_store,
                 terminator_provider=_get_live_terminator,

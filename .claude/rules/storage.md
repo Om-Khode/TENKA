@@ -25,6 +25,9 @@ Where data lives: `ARCHITECTURE.md` §18.
 `~/TENKA/memory/tenka.db`. **Never open a second connection.** The memory repo additionally
 keeps its own FAISS index + ID-map files.
 
+Every thread shares that connection and therefore its transaction. A write that takes more
+than one statement and must not half-happen goes in `with db.transaction():`.
+
 Schema is at **v20**. Migrations are a numbered dict in `storage/db.py:_migrate()` — add
 `_migrate_vN`, register it, and bump `_LATEST_VERSION`. Recent: v18 `kg_commitments`, v19 an
 FTS trigger fix, v20 `conversations.security_skip`.
