@@ -28,6 +28,8 @@ guard or attempt limit will escalate cleanly.
 from __future__ import annotations
 
 import asyncio
+import base64
+import inspect
 import json
 import logging
 import re
@@ -178,7 +180,26 @@ def _step_summary(step: dict) -> str:
     return f"{stype}/{action} {params}"
 
 
-async def _diagnose(goal: str, verify_observation: str, step: dict) -> dict:
+async def _capture_target(page, screen) -> Optional[str]:
+    """A base64 screenshot of what the step actually acted on.
+
+    A page that can screenshot itself is the only honest source for it: the
+    desktop shows whatever window has focus, and a diagnosis of the wrong
+    window can call a failed step a success. So when the page's own capture
+    fails, return None and let the caller say it could not tell. Without such
+    a page (a native app, or a driver with no capture) the desktop is it.
+    """
+    shoot = getattr(page, "screenshot", None)
+    if inspect.iscoroutinefunction(shoot):
+        try:
+            return base64.b64encode(await shoot(timeout=5000)).decode("ascii")
+        except Exception as e:
+            logger.warning(f"[recovery] page screenshot failed: {e}")
+            return None
+    return screen.capture_screenshot_base64()
+
+
+async def _diagnose(goal: str, verify_observation: str, step: dict, page=None) -> dict:
     """One Flash vision call returning {class, detail, recovery_target}.
 
     `recovery_target` is a SHORT (3-8 word) description of the specific UI
@@ -197,7 +218,7 @@ async def _diagnose(goal: str, verify_observation: str, step: dict) -> dict:
         logger.warning(f"[recovery] screen module unavailable: {e}")
         return {"class": "unknown", "detail": f"screen module unavailable: {e}", "recovery_target": ""}
 
-    image_b64 = screen.capture_screenshot_base64()
+    image_b64 = await _capture_target(page, screen)
     if not image_b64:
         logger.warning("[recovery] screenshot capture returned None")
         return {"class": "unknown", "detail": "screenshot capture failed", "recovery_target": ""}
@@ -476,7 +497,7 @@ async def attempt_recovery(
     last_outcome = Outcome.FAILED
 
     for attempt_num in range(max_attempts):
-        diag = await _diagnose(goal, last_observation, step)
+        diag = await _diagnose(goal, last_observation, step, page=page)
         cls = diag["class"]
         detail = diag["detail"]
 
@@ -812,7 +833,7 @@ async def checkpoint(
 
     Reuses _diagnose and the three strategy functions wholesale.
     """
-    diag = await _diagnose(goal, "", last_action)
+    diag = await _diagnose(goal, "", last_action, page=page)
     cls = diag["class"]
     detail = diag["detail"]
 
