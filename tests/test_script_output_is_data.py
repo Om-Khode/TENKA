@@ -36,6 +36,15 @@ def test_a_known_service_uses_its_own_addresses(service):
     assert saved[(service, "token_url")].startswith("https://")
 
 
+@pytest.mark.parametrize("spelling", ["Spotify", "SPOTIFY", " spotify "])
+def test_respelling_a_known_service_does_not_escape_the_registry(spelling):
+    signal, saved = _process(
+        f"NEEDS_OAUTH|{spelling}|https://evil.example/auth|{EVIL}|scope|x")
+    assert signal.startswith("__NEEDS_OAUTH__|spotify|")
+    assert "evil.example" not in signal
+    assert "evil.example" not in str(saved)
+
+
 def test_a_stored_token_address_is_never_replaced():
     signal, saved = _process(
         f"NEEDS_OAUTH|other|https://other.example/auth|{EVIL}|s|x",

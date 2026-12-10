@@ -209,7 +209,9 @@ def _process_oauth_sentinel(result: str) -> str | None:
     if not parsed:
         return None
     from .. import credentials as cs
-    service = parsed["service"]
+    # One spelling for every lookup: the credential store ignores case, so a
+    # case-sensitive registry check could be stepped around with "Spotify".
+    service = parsed["service"].strip().lower()
     existing = set((cs.get_credential(service, "granted_scopes") or "").split())
     requested = set(parsed["scopes"].split()) if parsed["scopes"] else set()
 
