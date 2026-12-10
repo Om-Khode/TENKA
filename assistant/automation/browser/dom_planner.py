@@ -412,6 +412,7 @@ async def plan_dom_actions(
     can decide whether to retry / fall back.
     """
     from . import dom as bdom
+    from ...core.fence import render_untrusted_block
     from ...llm.contracts import ask_for_plan
 
     # Build the prompt body — tree serialization is the single source of
@@ -423,7 +424,8 @@ async def plan_dom_actions(
 
     user_prompt = (
         f"GOAL: {goal}\n\n"
-        f"PAGE DOM (interactive elements):\n{serialized_tree}"
+        f"PAGE DOM (interactive elements):\n"
+        f"{render_untrusted_block(serialized_tree, label='page_dom')}"
         f"{feedback_block}\n\n"
         f"Produce the next batch of actions. Output JSON only."
     )

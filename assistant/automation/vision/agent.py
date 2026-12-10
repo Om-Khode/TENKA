@@ -2936,12 +2936,17 @@ async def _run_computer_task_inner(
         open_windows = screen.get_open_windows()
 
         # Step 2: Build vision prompt
+        from ...core.fence import render_untrusted_block
         last_results_str = chr(10).join(last_execution_results) if last_execution_results else "None"
         cached_data_str = _task_state.format_cached_data()
         vision_prompt = (
             f"GOAL: {goal}\n\n"
-            f"CURRENTLY ACTIVE WINDOW: \"{active_window}\"\n"
-            f"ALL OPEN APPLICATIONS: {open_windows}\n\n"
+            f"WINDOWS ON SCREEN:\n"
+            + render_untrusted_block(
+                f"CURRENTLY ACTIVE WINDOW: \"{active_window}\"\n"
+                f"ALL OPEN APPLICATIONS: {open_windows}",
+                label="open_windows")
+            + "\n\n"
             f"PREVIOUS ACTIONS TAKEN:\n{_format_action_history(action_history)}\n\n"
             f"LAST EXECUTION RESULTS:\n{last_results_str}\n\n"
         )
@@ -2953,7 +2958,9 @@ async def _run_computer_task_inner(
             vision_prompt += f"{todo_progress}\n\n"
         if cached_data_str:
             vision_prompt += (
-                f"DATA ALREADY RETRIEVED (do NOT re-fetch):\n{cached_data_str}\n\n"
+                "DATA ALREADY RETRIEVED (do NOT re-fetch):\n"
+                + render_untrusted_block(cached_data_str, label="retrieved_data")
+                + "\n\n"
             )
         vision_prompt += (
             f"What actions should I take next to accomplish the goal? "
