@@ -7,8 +7,10 @@ Repos call db.execute(...) — no raw connections leave this module.
 
 import logging
 import sqlite3
+import threading
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 logger = logging.getLogger("storage")
 
@@ -21,6 +23,10 @@ class Database:
     def __init__(self, path: Path) -> None:
         self._path = path
         path.parent.mkdir(parents=True, exist_ok=True)
+        # One connection is shared by every thread, and so is its transaction.
+        # The lock keeps each call whole; transaction() holds it across several.
+        self._lock = threading.RLock()
+        self._tx_depth = 0
         self._conn = sqlite3.connect(str(path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
@@ -29,25 +35,59 @@ class Database:
         logger.info(f"[STORAGE] Database initialized at {path}")
 
     def execute(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
-        return self._conn.execute(sql, params)
+        with self._lock:
+            return self._conn.execute(sql, params)
 
     def executemany(self, sql: str, rows: list[tuple]) -> sqlite3.Cursor:
-        return self._conn.executemany(sql, rows)
+        with self._lock:
+            return self._conn.executemany(sql, rows)
 
     def executescript(self, sql: str) -> None:
-        self._conn.executescript(sql)
+        with self._lock:
+            self._conn.executescript(sql)
 
     def fetchone(self, sql: str, params: tuple = ()) -> sqlite3.Row | None:
-        return self._conn.execute(sql, params).fetchone()
+        with self._lock:
+            return self._conn.execute(sql, params).fetchone()
 
     def fetchall(self, sql: str, params: tuple = ()) -> list[sqlite3.Row]:
-        return self._conn.execute(sql, params).fetchall()
+        with self._lock:
+            return self._conn.execute(sql, params).fetchall()
 
     def commit(self) -> None:
-        self._conn.commit()
+        """Save pending writes. Does nothing inside transaction(), which
+        saves them itself when the whole block succeeds."""
+        with self._lock:
+            if self._tx_depth == 0:
+                self._conn.commit()
+
+    @contextmanager
+    def transaction(self) -> Iterator["Database"]:
+        """Run several statements as one: all of them are saved, or none.
+
+        Other threads wait until the block ends.
+        """
+        with self._lock:
+            if self._tx_depth == 0:
+                # A write another caller has made but not yet committed is not
+                # ours to roll back.
+                self._conn.commit()
+                self._conn.execute("BEGIN")
+            self._tx_depth += 1
+            try:
+                yield self
+            except BaseException:
+                self._tx_depth -= 1
+                if self._tx_depth == 0:
+                    self._conn.rollback()
+                raise
+            self._tx_depth -= 1
+            if self._tx_depth == 0:
+                self._conn.commit()
 
     def close(self) -> None:
-        self._conn.close()
+        with self._lock:
+            self._conn.close()
 
     def backup_to(self, dest_path: Path) -> None:
         """Write a consistent on-disk snapshot of this database to dest_path.
@@ -59,7 +99,8 @@ class Database:
         dest_path.parent.mkdir(parents=True, exist_ok=True)
         dest_conn = sqlite3.connect(str(dest_path))
         try:
-            self._conn.backup(dest_conn)
+            with self._lock:
+                self._conn.backup(dest_conn)
         finally:
             dest_conn.close()
 
