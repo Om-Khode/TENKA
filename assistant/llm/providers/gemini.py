@@ -50,6 +50,15 @@ def _close_genai_client(client) -> None:
         pass
 
 
+def _plain(text: str) -> str:
+    """A `str` subclass as a real `str`.
+
+    The library sends a bare subclass as an empty part, and the request is
+    refused with "Request has empty input".
+    """
+    return str(text)
+
+
 # ─── GeminiProvider ──────────────────────────────────────────────────────────
 
 class GeminiProvider:
@@ -108,7 +117,7 @@ class GeminiProvider:
                     role="user", parts=[types.Part.from_text(text=user_message)]
                 ))
             else:
-                contents = user_message
+                contents = _plain(user_message)
 
             # 503 UNAVAILABLE ("high demand") is a transient server-side
             # capacity error — not a quota/rate limit. Retry briefly before
@@ -210,7 +219,7 @@ class GeminiProvider:
                     role="user", parts=[types.Part.from_text(text=user_message)]
                 ))
             else:
-                contents = user_message
+                contents = _plain(user_message)
 
             response_iter = await asyncio.to_thread(
                 lambda: client.models.generate_content_stream(
@@ -276,7 +285,7 @@ class GeminiProvider:
 
             response = client.models.generate_content(
                 model=target_model,
-                contents=[image_part, prompt],
+                contents=[image_part, _plain(prompt)],
                 config=types.GenerateContentConfig(**gen_config_kwargs),
             )
 
