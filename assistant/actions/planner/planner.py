@@ -568,6 +568,10 @@ def _step_failed(output: str) -> bool:
     if is_capability_refusal(output):
         return True
 
+    from ..web import UnreadablePage
+    if isinstance(output, UnreadablePage):
+        return True
+
     if any(output.startswith(p) for p in _FAILURE_PREFIXES):
         return True
 
