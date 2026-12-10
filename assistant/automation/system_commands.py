@@ -17,12 +17,43 @@ logger = logging.getLogger("code_executor")
 
 
 # ─── Allowed System Commands ─────────────────────────────────────────────────
+# Allowing an executable is not allowing everything it can do: `netsh` reads the
+# Wi-Fi password and turns the firewall off. So each entry says which argument
+# lists are acceptable. Anything not described here is refused.
 
-ALLOWED_EXECUTABLES = frozenset({
-    "netsh", "net", "ipconfig",
-    "tasklist", "sc", "reg", "ping",
-    "systeminfo", "shutdown",
-})
+def _no_remote(args):
+    """No UNC target, and none of the switches that point a tool at another PC."""
+    return not any(a.startswith("\\\\") or a in ("/s", "/u", "/p") for a in args)
+
+
+def _first_is(*verbs):
+    return lambda args: bool(args) and args[0] in verbs and _no_remote(args[1:])
+
+
+def _exactly(*forms):
+    allowed = {tuple(f.split()) for f in forms}
+    return lambda args: tuple(args) in allowed
+
+
+_ALLOWED_COMMANDS = {
+    "ping": _no_remote,
+    "tasklist": _no_remote,
+    "systeminfo": _no_remote,
+    "ipconfig": _exactly("", "/all", "/displaydns", "/flushdns"),
+    "sc": _first_is("query", "queryex", "qc", "qdescription"),
+    "reg": _first_is("query"),
+    "net": _exactly("start", "view"),
+    "netsh": _exactly(
+        "wlan show profiles",
+        "wlan show interfaces",
+        "wlan show networks",
+        "interface show interface",
+        "interface set interface wi-fi enabled",
+        "interface set interface wi-fi disabled",
+    ),
+}
+
+ALLOWED_EXECUTABLES = frozenset(_ALLOWED_COMMANDS)
 
 # '>' and '<' were absent, and _run_shell used shell=True: that was arbitrary
 # file create/overwrite with the compound-command guard fully satisfied.
@@ -209,19 +240,21 @@ def _clean_error_for_user_sync(raw: str) -> str:
 
 # ─── Helpers ──────────────────────────────────────────────────────────────────
 
+# Whole words only: "disconnect" contains "on", and so does "connection".
+_ON_RE = re.compile(r"\b(?:enable|on|start|connect)\b")
+_OFF_RE = re.compile(r"\b(?:disable|off|stop|disconnect)\b")
+_LIST_RE = re.compile(r"\b(?:list|show|scan)\b")
+
+
 def _match_known_command(goal):
     g = goal.lower()
-    if "bluetooth" in g:
-        if any(w in g for w in ("enable", "turn on", "on", "start", "connect")):
-            return KNOWN_COMMANDS["bluetooth_on"]
-        if any(w in g for w in ("disable", "turn off", "off", "stop", "disconnect")):
-            return KNOWN_COMMANDS["bluetooth_off"]
+    on, off = bool(_ON_RE.search(g)), bool(_OFF_RE.search(g))
+    if "bluetooth" in g and on != off:
+        return KNOWN_COMMANDS["bluetooth_on" if on else "bluetooth_off"]
     if "wi-fi" in g or "wifi" in g or "wi fi" in g:
-        if any(w in g for w in ("enable", "turn on", "on", "start", "connect")):
-            return KNOWN_COMMANDS["wifi_on"]
-        if any(w in g for w in ("disable", "turn off", "off", "stop", "disconnect")):
-            return KNOWN_COMMANDS["wifi_off"]
-        if any(w in g for w in ("list", "show", "scan")):
+        if on != off:
+            return KNOWN_COMMANDS["wifi_on" if on else "wifi_off"]
+        if not on and _LIST_RE.search(g):
             return KNOWN_COMMANDS["wifi_list"]
     return None
 
@@ -242,6 +275,12 @@ def _validate_shell_command(cmd: str) -> str | None:
     tok = cmd.split()[0].lower().removesuffix(".exe")
     if tok not in ALLOWED_EXECUTABLES:
         return f"Blocked: '{tok}' not allowed."
+    try:
+        args = [a.lower() for a in _split_command(cmd)[1:]]
+    except ValueError:
+        return "Blocked: unbalanced quotes."
+    if not _ALLOWED_COMMANDS[tok](args):
+        return f"Blocked: that use of '{tok}' is not allowed."
     return None
 
 

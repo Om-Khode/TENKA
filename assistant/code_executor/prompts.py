@@ -137,16 +137,17 @@ Do NOT import neonize, telethon, or discord.py directly. Instead, use the messag
   port = os.environ.get('MESSAGING_BRIDGE_PORT', '7780')
   service = os.environ.get('MESSAGING_SERVICE', '')
   base = f"http://127.0.0.1:{port}"
+  headers = {"X-Bridge-Token": os.environ.get('MESSAGING_BRIDGE_TOKEN', '')}  # REQUIRED on every request
   # Read messages:
-  r = requests.get(f"{base}/execute?service={service}&action=read_messages&limit=20")
+  r = requests.get(f"{base}/execute?service={service}&action=read_messages&limit=20", headers=headers)
   # List chats:
-  r = requests.get(f"{base}/execute?service={service}&action=list_chats&limit=10")
+  r = requests.get(f"{base}/execute?service={service}&action=list_chats&limit=10", headers=headers)
   # Send message by contact name (preferred — resolves name to phone automatically):
-  r = requests.post(f"{base}/execute", json={"service": service, "action": "send_message", "params": {"contact_name": "Mom", "text": "Hello"}})
+  r = requests.post(f"{base}/execute", json={"service": service, "action": "send_message", "params": {"contact_name": "Mom", "text": "Hello"}}, headers=headers)
   # Send message by phone number (fallback if name resolution fails):
-  r = requests.post(f"{base}/execute", json={"service": service, "action": "send_message", "params": {"phone": "1234567890", "text": "Hello"}})
+  r = requests.post(f"{base}/execute", json={"service": service, "action": "send_message", "params": {"phone": "1234567890", "text": "Hello"}}, headers=headers)
   # Get contacts (optionally filter by name):
-  r = requests.get(f"{base}/execute?service={service}&action=get_contacts&query=Mom")
+  r = requests.get(f"{base}/execute?service={service}&action=get_contacts&query=Mom", headers=headers)
   data = r.json()
   if data.get("ok"):
       result = data["result"]  # list of messages or string
@@ -237,6 +238,7 @@ If auth is not the problem, do NOT touch it.
 <messaging>
 For messaging services: scripts use the messaging bridge HTTP API via requests.get("http://127.0.0.1:{port}/execute?service=...&action=...").
 If the error is a connection refused on port 7780, the bridge may not be running — do NOT replace requests.get() with direct SDK imports. The fix is to check if MESSAGING_BRIDGE_PORT env var exists and print a helpful error if not.
+Every bridge request needs headers={"X-Bridge-Token": os.environ.get("MESSAGING_BRIDGE_TOKEN", "")}; without it the bridge answers 401 Unauthorized.
 NEVER import neonize, telethon, or discord.py directly in Tier 2 scripts. ALWAYS use the bridge HTTP API.
 </messaging>
 

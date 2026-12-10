@@ -5,6 +5,8 @@ import re
 import json as _json
 import textwrap
 
+from ..core.fence import render_untrusted_block
+
 logger = logging.getLogger("code_executor")
 
 from ..core.json_utils import extract_json_object as _extract_json
@@ -259,9 +261,10 @@ async def _plan_fix(goal, code, result, diagnosis, discovery_data, web_context,
 
     parts.append(f"\nBroken code:\n```python\n{code[:_FIX_CODE_CHARS]}\n```\n\nError output:\n{_error_digest(result, 700)}\n")
     if discovery_data:
-        parts.append(f"\nDISCOVERY DATA (raw API response structure):\n{discovery_data[:2000]}\n")
+        parts.append("\nDISCOVERY DATA (raw API response structure):\n"
+                     + render_untrusted_block(discovery_data[:2000], label="api_response") + "\n")
     if web_context:
-        parts.append(f"\n{web_context[:1500]}\n")
+        parts.append("\n" + render_untrusted_block(web_context[:1500], label="web_page") + "\n")
     parts.append(f"\n{cred_hint}\n{scope_hint}\n")
 
     plan = await llm_func(

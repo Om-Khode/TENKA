@@ -3978,6 +3978,17 @@ async def _follow_up_listen() -> tuple[str, int | None]:
     )
     if len(audio) == 0 or speech_secs < 0.05:
         return "", None
+    # What is heard here is queued with full local grants, so it passes the
+    # same voice check as a wake-word command.
+    if config.SPEAKER_VERIFY_ENABLED and speaker_verify.is_enrolled():
+        sv_result = await loop.run_in_executor(None, speaker_verify.verify, audio)
+        if not sv_result["is_owner"]:
+            logger.info(
+                f"[SV] Rejected unknown speaker in follow-up "
+                f"(score={sv_result['score']:.3f}, "
+                f"threshold={sv_result['threshold']:.3f})"
+            )
+            return "", None
     _stt_start = _time.monotonic()
     text = transcribe(audio).strip()
     _stt_ms = int((_time.monotonic() - _stt_start) * 1000)

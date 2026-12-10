@@ -84,15 +84,16 @@ def test_a_script_cannot_send_at_all(adapter, method):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         base = f"http://127.0.0.1:{server.server_port}/execute"
+        auth = {"X-Bridge-Token": mb.get_token()}
         if method == "GET":
             req = urllib.request.Request(
                 base + "?service=chatapp&action=send_message&phone=15550001111"
-                       "&text=hi&_confirmed=true")
+                       "&text=hi&_confirmed=true", headers=auth)
         else:
             req = urllib.request.Request(base, data=json.dumps({
                 "service": "chatapp", "action": "send_message",
                 "params": {"phone": "15550001111", "text": "hi",
-                           "_confirmed": "true"}}).encode())
+                           "_confirmed": "true"}}).encode(), headers=auth)
         with urllib.request.urlopen(req, timeout=10) as res:
             body = json.loads(res.read())
     finally:

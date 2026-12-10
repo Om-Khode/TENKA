@@ -183,6 +183,28 @@ RULES:
 Task: {goal}
 """
 
+def _running_window_context(window: str, elements: str) -> str:
+    """What the app planner is told about a window that is already open.
+
+    The title and element names are written by the app or its document, so
+    they go in a data block, never into the instructions.
+    """
+    from ..core.fence import render_untrusted_block
+    already_open_hint = (
+        "IMPORTANT: The application is ALREADY OPEN, FOCUSED, and ready for input. "
+        "The currently focused window title is given below, EXACTLY: it is the "
+        "'Window title' line. For any step that takes a 'window' param, you MUST use this EXACT string. "
+        "Do NOT invent, shorten, expand, or substitute any other window title — "
+        "if you are tempted to use a different name, you are wrong. "
+        "Do NOT include 'open', 'focus', or 'press_key ctrl+n/ctrl+t' steps — that is already handled. "
+        "Start directly with interaction steps (click, type, get_text).\n"
+    )
+    seen = f"Window title: {window}"
+    if elements:
+        seen += f"\nAvailable elements in this window:\n{elements}"
+    return f"\n{already_open_hint}\n{render_untrusted_block(seen, label='window')}\n"
+
+
 _APP_PLAN_PROMPT = """\
 Convert this desktop application task into a sequence of steps.
 Return ONLY a JSON array of steps, no other text.
@@ -1288,6 +1310,7 @@ async def _execute_browser_task(goal: str, llm_func, *, _from_planner: bool = Fa
             _step_cache.delete_cached_steps("browser", "browser", goal)
 
     # ── Planner context injection: tell LLM what page is already loaded ──
+    from ..core.fence import render_untrusted_block
     _cache_goal = goal
     _had_elements = False
     _planner_page_loaded = False
@@ -1310,12 +1333,14 @@ async def _execute_browser_task(goal: str, llm_func, *, _from_planner: bool = Fa
                 )
             else:
                 _planner_page_loaded = True
-                goal = f"[Current browser: {_page_info['title']} — {_page_info['url']}]\n{goal}"
+                _seen = f"[Current browser: {_page_info['title']} — {_page_info['url']}]"
+                goal = f"{render_untrusted_block(_seen, label='page')}\n{goal}"
                 logger.info(f"[DA] Injected planner page context: {_page_info['title']} — {_page_info['url']}")
                 _elements = await browser_automation.get_interactive_elements()
                 if _elements:
                     _el_lines = _format_elements(_elements)
-                    goal = f"{goal}\n[Interactive elements on page (use these selectors for fill/click):\n{_el_lines}\n]"
+                    goal = (f"{goal}\n[Interactive elements on page (use these selectors for fill/click):]\n"
+                            f"{render_untrusted_block(_el_lines, label='elements')}")
                     logger.info(f"[DA] Injected {len(_elements)} interactive element(s) into prompt")
                     _had_elements = True
 
@@ -1379,10 +1404,14 @@ async def _execute_browser_task(goal: str, llm_func, *, _from_planner: bool = Fa
             if _elements:
                 _el_lines = _format_elements(_elements)
                 _pi = await browser_automation.get_planner_page_info()
-                _ctx = f"[Current browser: {_pi['title']} — {_pi['url']}]\n" if _pi else ""
+                _ctx = ""
+                if _pi:
+                    _seen = f"[Current browser: {_pi['title']} — {_pi['url']}]"
+                    _ctx = f"{render_untrusted_block(_seen, label='page')}\n"
                 _remaining_goal = (
                     f"{_ctx}{_cache_goal}\n"
-                    f"[Interactive elements on page (use these selectors for fill/click):\n{_el_lines}\n]\n"
+                    f"[Interactive elements on page (use these selectors for fill/click):]\n"
+                    f"{render_untrusted_block(_el_lines, label='elements')}\n"
                     f"The page is already loaded. Do NOT include a navigate step."
                 )
                 logger.info(f"[DA] Two-pass: injected {len(_elements)} element(s), re-planning")
@@ -1742,22 +1771,13 @@ async def _execute_native_task(goal: str, llm_func) -> str:
                 pre_steps.append({"action": "wait", "params": {"seconds": 1}})
                 logger.info(f"[DA] Pre-step: new tab/document via {new_tab_key}")
 
-        already_open_hint = (
-            f"IMPORTANT: The application is ALREADY OPEN, FOCUSED, and ready for input. "
-            f"The currently focused window title is EXACTLY: \"{running_window}\". "
-            f"For any step that takes a 'window' param, you MUST use this EXACT string. "
-            f"Do NOT invent, shorten, expand, or substitute any other window title — "
-            f"if you are tempted to use a different name, you are wrong. "
-            f"Do NOT include 'open', 'focus', or 'press_key ctrl+n/ctrl+t' steps — that is already handled. "
-            f"Start directly with interaction steps (click, type, get_text).\n"
-        )
         elements_dump = await app_automation.list_elements(running_window)
         if elements_dump and "Error" not in elements_dump and "Could not find" not in elements_dump:
             logger.debug(f"[DA] Available elements for '{running_window}':\n{elements_dump}")
-            available_elements = f"\n{already_open_hint}\nAvailable elements in '{running_window}':\n{elements_dump}\n"
         else:
             logger.info(f"[DA] No usable elements for '{running_window}' (got: {elements_dump[:120] if elements_dump else 'None'})")
-            available_elements = f"\n{already_open_hint}\n"
+            elements_dump = ""
+        available_elements = _running_window_context(running_window, elements_dump)
     else:
         logger.info(f"[DA] No running window detected for goal: '{goal_for_planner}'")
 
