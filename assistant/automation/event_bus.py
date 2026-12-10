@@ -308,7 +308,8 @@ class EventBus:
 
     def _dispatch_event(self, event: dict) -> None:
         etype = event.get("event_type", "?")
-        logger.debug("[event-monitor] Event received: %s | %s", etype, make_dedup_key(event))
+        # The type only: the dedup key carries the window title.
+        logger.debug("[event-monitor] Event received: %s", etype)
         now = time.time()
         for listener in list(self._listeners):
             try:

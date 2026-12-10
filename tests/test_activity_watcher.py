@@ -387,7 +387,9 @@ def test_failed_reply_neither_creates_nor_refreshes(rig, reply):
 
 # ─── Event bus listeners ─────────────────────────────────────────────────────
 
-def test_bus_listeners_receive_events_and_may_raise():
+def test_bus_listeners_receive_events_and_may_raise(monkeypatch):
+    # Settling would hold the focus event on a timer; this is about delivery.
+    monkeypatch.setattr(config, "EVENT_MONITOR_FOCUS_SETTLE_SECS", 0, raising=False)
     bus, seen = EventBus(), []
 
     def bad(_):
