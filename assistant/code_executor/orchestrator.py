@@ -287,6 +287,7 @@ async def _execute_code_task(goal: str, llm_func, tts_func=None,
                         return sig
             # Inject bridge port so Tier 2 scripts can call the HTTP API
             env_vars["MESSAGING_BRIDGE_PORT"] = str(messaging_bridge.get_port())
+            env_vars["MESSAGING_BRIDGE_TOKEN"] = messaging_bridge.get_token()
             env_vars["MESSAGING_SERVICE"] = _msg_svc
 
             # A send never reaches a generated or saved script.
