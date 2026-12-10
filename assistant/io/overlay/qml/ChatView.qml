@@ -74,10 +74,10 @@ Column {
                     objectName: "bubbleText"
                     visible: row.mine
                     anchors.centerIn: parent
-                    text: row.mine ? row.body : ""; px: 13.5
+                    text: row.mine ? row.body : ""; px: 14.5
                     // Breaks inside a word too, so a long link cannot run off.
                     wrapMode: Text.Wrap
-                    lineHeightMode: Text.FixedHeight; lineHeight: 20
+                    lineHeightMode: Text.FixedHeight; lineHeight: 21
                     width: Math.min(implicitWidth, (list.width - 32) * 0.8)
                 }
                 ReplyBody {

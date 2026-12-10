@@ -29,7 +29,7 @@ Column {
                 width: parent.width
                 textFormat: Text.RichText
                 wrapMode: Text.Wrap
-                px: 13.5
+                px: 14.5
                 text: part.isCode ? "" : part.modelData.html
                 onLinkActivated: function (link) { notch.openLink(link) }
                 onLinkHovered: function (link) { reply.pointedAt(link) }
@@ -88,7 +88,7 @@ Column {
                         id: code
                         objectName: "codeText"
                         text: part.isCode ? part.modelData.code : ""
-                        font.family: "Consolas"; px: 12.5
+                        font.family: "Consolas"; px: 13.5
                         wrapMode: Text.NoWrap
                     }
                 }

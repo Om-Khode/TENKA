@@ -1160,7 +1160,13 @@ def _top_row(lst, b):
     """The message at the top of the view, and how far down the view it sits."""
     from PySide6.QtQml import QQmlEngine, QQmlExpression
     ctx = QQmlEngine.contextForObject(lst)
-    i = QQmlExpression(ctx, lst, "indexAt(20, contentY + 30)").evaluate()[0]
+    # A single point can fall in the gap between two rows, where there is no
+    # index; step down past it.
+    for down in (30, 43, 56):
+        i = QQmlExpression(ctx, lst, f"indexAt(20, contentY + {down})").evaluate()[0]
+        if i >= 0:
+            break
+    assert i >= 0, "no row near the top of the view"
     y = QQmlExpression(ctx, lst, f"itemAtIndex({i}).y - contentY").evaluate()[0]
     return b.chat_rows()[int(i)]["body"], y
 

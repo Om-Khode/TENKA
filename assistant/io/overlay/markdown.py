@@ -11,6 +11,8 @@ import re
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
 
+from ...core.speech_text import plain_math
+
 _LINK_COLOUR = "#00D5E8"
 _URL = re.compile(r"https?://[^\s<>()\[\]\"']*[^\s<>()\[\]\"'.,;:!?]", re.I)
 _CONTAINERS = ("bullet_list_open", "ordered_list_open", "blockquote_open")
@@ -46,7 +48,7 @@ def _image(self, tokens, i, options, env):
 
 
 def _text(self, tokens, i, options, env):
-    text = tokens[i].content
+    text = plain_math(tokens[i].content)
     if env.get("links"):
         return escape(text)
     out, at = [], 0
