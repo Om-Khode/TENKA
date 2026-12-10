@@ -244,6 +244,8 @@ async def _insert_recovery(step, plan, index: int, llm_func,
     if not recovery_steps:
         return False
 
+    await _note_borrowed_browser(step, plan, recovery_steps)
+
     for i, rs in enumerate(recovery_steps):
         plan.steps.insert(index + 1 + i, rs)
     plan._recovery_origin = step.step_id
@@ -253,6 +255,40 @@ async def _insert_recovery(step, plan, index: int, llm_func,
         f"step {step.step_id}"
     )
     return True
+
+
+async def _note_borrowed_browser(step, plan, recovery_steps) -> None:
+    """Remember that a browser is about to be opened only to read a page.
+
+    That is a failed read being retried in a browser, in a plan that never
+    asked for one, with no page already open.
+    """
+    if step.tool != "browse_url":
+        return
+    if not any(rs.tool == "browser_action" for rs in recovery_steps):
+        return
+    if any(s.tool == "browser_action" for s in plan.steps):
+        return
+    from ..automation.browser import automation as browser
+    if await browser.get_planner_page_info() is None:
+        plan._browser_borrowed_for = step.step_id
+
+
+async def _return_borrowed_browser(plan) -> None:
+    """Close a borrowed browser once the page has been read.
+
+    A read that still failed leaves it open, so the user can see why.
+    """
+    borrowed_for = getattr(plan, "_browser_borrowed_for", None)
+    if not any(s.step_id == borrowed_for and s.status == "recovered"
+               for s in plan.steps):
+        return
+    from ..automation.browser import automation as browser
+    try:
+        await browser.close_planner_page()
+        logger.info("[PLANNER] Closed the browser opened to read a page")
+    except Exception as e:
+        logger.warning(f"[PLANNER] Could not close the browser: {e}")
 
 
 async def run_steps(
@@ -322,6 +358,7 @@ async def run_steps(
 
         index += 1
 
+    await _return_borrowed_browser(plan)
     return StepLoopResult(suspended=False)
 
 
