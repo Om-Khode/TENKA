@@ -641,9 +641,10 @@ async def cancel_reminders(goal: str) -> str:
         time_24 = None
 
     # ── Step 2: Cancel all ────────────────────────────────────────────────
-    # Only an explicit "all" cancels all. Anything unreadable falls through
-    # to the question at the bottom.
-    if scope == "all":
+    # Only an explicit "all" cancels all, and it has to be the user's word:
+    # the classifier answers "all" for vague requests too. Anything else falls
+    # through to the question at the bottom.
+    if scope == "all" and re.search(r"\b(all|every|everything)\b", goal, re.IGNORECASE):
         count = cancel_all_pending()
         if count == 0:
             return "You don't have any pending reminders to cancel."

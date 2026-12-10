@@ -48,6 +48,19 @@ def test_forget_with_a_subject_still_forgets():
     assert reply == "Forgotten."
 
 
+@pytest.mark.parametrize("content", [
+    "my favorite city", "about my favorite city", "the favorite city", "favorite city",
+])
+def test_forget_finds_the_fact_behind_leading_words(repo, content):
+    from assistant.actions.memory_search import handle_forget_memory
+
+    _seed(repo, "favorite_city", "home_city")
+    with patch("assistant.memory.delete_fact", side_effect=repo.delete_fact):
+        reply = asyncio.run(handle_forget_memory({"content": content}, ""))
+    assert reply == "Forgotten."
+    assert _keys(repo) == {"home_city"}
+
+
 def test_delete_fact_matches_whole_words_of_a_key(repo):
     _seed(repo, "favorite_city", "home_city", "writing_style", "capacity")
     assert repo.delete_fact("it") == 0
@@ -86,6 +99,34 @@ def test_unreadable_cancel_request_cancels_nothing(response):
         reply = asyncio.run(reminders.cancel_reminders("cancel the pills reminder"))
     cancel_all.assert_not_called()
     assert "which" in reply.lower()
+
+
+@pytest.mark.parametrize("goal", [
+    "cancel that reminder thing", "cancel the reminder", "cancel it",
+    "call off the small one",
+])
+def test_the_model_cannot_decide_on_all_by_itself(goal):
+    from assistant import reminders
+
+    with patch("assistant.llm.contracts.ask_for_intent",
+               new=AsyncMock(return_value='{"scope": "all"}')), \
+         patch.object(reminders, "cancel_all_pending") as cancel_all:
+        reply = asyncio.run(reminders.cancel_reminders(goal))
+    cancel_all.assert_not_called()
+    assert "which" in reply.lower()
+
+
+@pytest.mark.parametrize("goal", [
+    "Cancel every reminder", "cancel everything", "clear ALL my reminders",
+])
+def test_other_ways_of_saying_all(goal):
+    from assistant import reminders
+
+    with patch("assistant.llm.contracts.ask_for_intent",
+               new=AsyncMock(return_value='{"scope": "all"}')), \
+         patch.object(reminders, "cancel_all_pending", return_value=1) as cancel_all:
+        asyncio.run(reminders.cancel_reminders(goal))
+    cancel_all.assert_called_once()
 
 
 def test_asking_for_all_still_cancels_all():

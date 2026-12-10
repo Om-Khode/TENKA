@@ -89,8 +89,12 @@ async def handle_store_memory(params: dict, llm_response: str, bridge=None) -> s
 
 _NO_SUBJECT_WORDS = frozenset({
     "it", "that", "this", "these", "those", "them", "me", "him", "her",
-    "about", "the", "a", "all", "one", "thing", "things", "everything",
+    "about", "the", "a", "all", "one", "thing", "things", "everything", "my",
 })
+
+# Words people put in front of a subject that a stored key does not carry:
+# "my favorite city" is saved as `favorite_city`.
+_LEADING_WORDS_RE = re.compile(r"^(?:(?:about|my|the|an|a)\s+)+", re.IGNORECASE)
 
 
 @tool_registry.decorator("forget_memory")
@@ -112,8 +116,7 @@ async def handle_forget_memory(params: dict, llm_response: str, bridge=None) -> 
     if count > 0:
         return "Forgotten."
 
-    count_raw = memory.delete_fact(content)
-    if count_raw > 0:
+    if memory.delete_fact(_LEADING_WORDS_RE.sub("", content)) > 0:
         return "Forgotten."
 
     return "I don't have anything about that."
