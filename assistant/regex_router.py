@@ -88,6 +88,10 @@ _COMPOUND_ACTION_RE = re.compile(
 # "open / launch / start {app}"
 _OPEN_APP_RE = re.compile(r"^(?:open|launch|start)\s+(.+)$", re.I)
 
+# A name with an extension ("notes.txt") is a file, not an app. The extension
+# needs a letter, so a version number ("1.5") does not count.
+_FILE_NAME_RE = re.compile(r"[\w\-]\.(?=\d{0,4}[a-z])[a-z0-9]{1,5}(?!\w)", re.I)
+
 # Music transport controls (no argument needed).
 # Note: there is intentionally no "play {X}" regex shortcut. "play" is too
 # ambiguous to deterministically route here — "play X on browser" or
@@ -566,7 +570,7 @@ def pre_route(text: str) -> IntentResult | None:
             return IntentResult(intent="open_browser", response=t, params={"url": target})
         # Block file/link/page words — those belong to other intents
         target_words = set(target_lower.split())
-        if target_words.isdisjoint(_NON_APP_WORDS):
+        if target_words.isdisjoint(_NON_APP_WORDS) and not _FILE_NAME_RE.search(target):
             return IntentResult(intent="computer_task", response=t, params={"goal": t})
 
     # ── Reminders — cancel before set to avoid prefix collision ──────────

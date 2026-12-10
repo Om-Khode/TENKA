@@ -103,6 +103,19 @@ CASES = [
     ("do you know the capital of France?", None),
     ("do you know what time the shop opens", None),
 
+    # ── _OPEN_APP_RE: a file name is not an app name ──────────────────────
+    # "open junk2.txt on my desktop" ran an app launch for "junk2", fell back
+    # to the system search box and reported the web search as success.
+    ("open junk2.txt on my desktop", None),
+    ("open hello.bat", None),
+    ("launch setup.exe from downloads", None),
+    ('open "C:/Users/user/Desktop/notes.txt"', None),
+    ("open report.final.pdf.", None),
+    ("open notepad", "computer_task"),
+    ("open notepad.", "computer_task"),
+    ("open vs code 1.5", "computer_task"),
+    ("open youtube.com", "open_browser"),
+
     # ── monitors / schedules must keep winning over the memory pattern ────
     ("delete all monitors", "manage_monitor"),
     ("remove the song monitor", "manage_monitor"),
