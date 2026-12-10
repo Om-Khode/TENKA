@@ -1,10 +1,8 @@
 """A restore through the Studio API must request the same shutdown the voice
 path does.
 
-orchestrator.run_restore() closes the live SQLite connection before swapping
-the file on disk and deliberately never reopens it: the 13 repos each cache
-their own handle at startup, so a fresh singleton would not reach them. Only
-a real process restart rebuilds those caches.
+A restore is swapped in at the next start, so anything written between the
+download and the restart is thrown away. Both paths must ask for one.
 
 actions/backup_pending.py (the voice path) has always called
 shutdown_signal.request() afterward. LiveSystemRuntime.restore_backup() did
@@ -41,8 +39,8 @@ def test_successful_restore_requests_shutdown(monkeypatch):
     assert shutdown_signal.is_requested() is False
     assert asyncio.run(_runtime().restore_backup("a b c d e f g h i j k l")) is True
     assert shutdown_signal.is_requested() is True, (
-        "restore replaced the DB and closed the live connection; without a "
-        "shutdown request the process keeps running against it"
+        "the restore only takes effect at the next start; without a shutdown "
+        "request the process keeps writing data the swap will discard"
     )
 
 

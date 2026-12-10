@@ -2478,14 +2478,9 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                     await tts.speak(resp, bridge, emotion=parsed_emotion)
 
                 # A pending handler (e.g. backup restore) can request a
-                # graceful exit — it already closed the live DB connection
-                # before this returned (see close_for_restore() in
-                # orchestrator.run_restore()), and deliberately does not
-                # reopen it: other modules cache their own repo/Database
-                # reference at startup (memory.py's _repo, etc.), so a
-                # fresh storage/db.py connection wouldn't reach them
-                # anyway — only a real process restart rebuilds those
-                # correctly. So from here on this turn must touch the DB
+                # graceful exit. A restore replaces the database at the next
+                # start, so anything written from here on would be lost. This
+                # turn must touch the DB
                 # exactly as little as the "shutdown" intent's own branch
                 # above does: no memory.save_turn, no planner-resume
                 # (which can itself write to the DB) — straight to the
@@ -4704,6 +4699,13 @@ def main():
             sys.exit(0)
 
     signal.signal(signal.SIGINT, signal_handler)
+
+    # A restore is swapped in here, before anything opens the files it replaces.
+    try:
+        from .io.backup import orchestrator as backup_orchestrator
+        backup_orchestrator.apply_pending_restore()
+    except Exception as _e:
+        logger.error(f"[BACKUP] Could not apply the pending restore: {_e}")
 
     try:
         asyncio.run(async_main())
