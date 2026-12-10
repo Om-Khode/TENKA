@@ -341,7 +341,7 @@ class EventBus:
         # Apps only, never titles. Every raw event, so a burst can be read back
         # exactly as it arrived -- the settler's output is only as good as its
         # idea of where one burst ends and the next begins.
-        logger.info("[event-monitor] focus raw: %s -> %s",
+        logger.debug("[event-monitor] focus raw: %s -> %s",
                     event.get("prev_app", "") or "?", event.get("source_app", "") or "?")
         with self._focus_lock:
             if self._focus_timer is not None:
@@ -380,11 +380,11 @@ class EventBus:
         net["prev_app"] = before
         self._settled_app = net.get("source_app", "")
 
-        logger.info("[event-monitor] focus settled: %s -> %s%s",
+        logger.debug("[event-monitor] focus settled: %s -> %s%s",
                     before or "?", net.get("source_app", "") or "?",
                     "" if probed else " (foreground unreadable, last event used)")
         if net.get("source_app") == before:
-            logger.info("[event-monitor] focus bounce ignored: ended where it began (%s)",
+            logger.debug("[event-monitor] focus bounce ignored: ended where it began (%s)",
                         before)
             return
         self._dispatch_to_monitors(net, time.time())

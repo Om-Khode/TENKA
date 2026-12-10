@@ -163,7 +163,7 @@ class ActivityWatcher:
                            allowed=lambda app: _policy(app) != "off",
                            skip_pid=self._own_process)
         if got.status != "ok":
-            logger.info("[ACTIVITY] nothing read from %s: %s", got.app, got.status)
+            logger.debug("[ACTIVITY] nothing read from %s: %s", got.app, got.status)
             return
         # A recognisable secret (a recovery phrase, a device token) becomes
         # the placeholder before the pattern redaction. The whole excerpt

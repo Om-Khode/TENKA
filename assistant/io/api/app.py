@@ -775,9 +775,14 @@ def create_app(runtime: StudioRuntime, vault: TokenVault, *,
         )
         register(connection)
         await websocket.send_text(json.dumps({"type": drover_proto.Frame.WELCOME}))
-        logger.info(
+        # The first connection is news; a browser that suspends the extension
+        # reconnects every minute, and each of those is not.
+        announced = getattr(app.state, "drover_announced", False)
+        app.state.drover_announced = True
+        logger.log(
+            logging.DEBUG if announced else logging.INFO,
             f"[DROVER] connected: browser={connection.browser_name!r} "
-            f"version={connection.extension_version!r}"
+            f"version={connection.extension_version!r}",
         )
 
         # Initialised BEFORE the try, and the reason is not style.
@@ -822,7 +827,11 @@ def create_app(runtime: StudioRuntime, vault: TokenVault, *,
             # `is_occupied()` refuse the extension's own reconnect, and nothing
             # ever clears it.
             unregister(connection, reason)
-            logger.info(f"[DROVER] disconnected: {reason}")
+            # An ordinary close is the other half of that cycle. Anything else
+            # is a fault and stays visible.
+            routine = reason in ("closed", "disconnected")
+            logger.log(logging.DEBUG if routine else logging.INFO,
+                       f"[DROVER] disconnected: {reason}")
 
     # FastAPI's schema builder has no representation for a WebSocketRoute --
     # it is skipped entirely, sweep and all. test_api_events.py's own
