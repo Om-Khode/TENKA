@@ -568,6 +568,10 @@ def _step_failed(output: str) -> bool:
     if is_capability_refusal(output):
         return True
 
+    from ..web import UnreadablePage
+    if isinstance(output, UnreadablePage):
+        return True
+
     if any(output.startswith(p) for p in _FAILURE_PREFIXES):
         return True
 
@@ -1103,9 +1107,10 @@ def _step_word(step_id: int) -> str:
 
 
 def _step_output(step_id: int, plan: Plan) -> str | None:
-    """Return the truncated, tag-stripped output of a succeeded step, or None."""
+    """Return the truncated, tag-stripped output of a step that got a result
+    (succeeded, or failed and was recovered), or None."""
     for step in plan.steps:
-        if step.step_id == step_id and step.status == "success":
+        if step.step_id == step_id and step.status in ("success", "recovered"):
             output = _EMOTION_TAG_RE.sub('', step.output)
             if len(output) > _MAX_REF_CHARS:
                 output = output[:_MAX_REF_CHARS] + "\n... (truncated)"

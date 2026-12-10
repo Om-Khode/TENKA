@@ -277,6 +277,27 @@ async def handle_browse_url(params: dict, llm_response: str, bridge=None,
             status.set(StatusPhase.IDLE)
 
 
+class UnreadablePage(str):
+    """The sentence to say when a page could not be read.
+
+    A type rather than a phrase to match, because each personality words it
+    differently and the planner still has to see a failed step.
+    """
+
+
+def _refused_status(reader_text: str) -> str:
+    """The error status the reader got from the site, or "".
+
+    The reader answers 200 even when the site refused it, and says so in its
+    header. Only the header counts: the same words in a page are its content.
+    """
+    header, marker, _ = reader_text.partition("Markdown Content:")
+    if not marker:
+        return ""
+    found = re.search(r"^Warning: Target URL returned error (\d{3})", header, re.M)
+    return found.group(1) if found else ""
+
+
 async def _browse_url_body(params: dict, llm_response: str, bridge, url: str) -> str:
     """Original browse_url body extracted for clean try/finally wrapping."""
     from ..llm.contracts import ask_for_synthesis
@@ -304,8 +325,14 @@ async def _browse_url_body(params: dict, llm_response: str, bridge, url: str) ->
     except Exception as e:
         logger.warning(f"[BROWSE] Jina fetch failed for {url}: {e}")
 
+    if page_text:
+        refused = _refused_status(page_text)
+        if refused:
+            logger.warning(f"[BROWSE] The site returned {refused} for {url}")
+            page_text = None
+
     if not page_text:
-        return personality_say("page_unreadable")
+        return UnreadablePage(personality_say("page_unreadable"))
 
     if abort.is_aborted():
         raise UserAborted(abort.reason)
