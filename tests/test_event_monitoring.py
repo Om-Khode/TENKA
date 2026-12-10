@@ -525,7 +525,7 @@ class TestFocusSettling:
     def test_raw_and_settled_focus_are_logged_apps_only(self, caplog):
         import logging
         bus = self._bus("True")
-        with caplog.at_level(logging.INFO, logger="event_bus"):
+        with caplog.at_level(logging.DEBUG, logger="event_bus"):
             bus._dispatch_event({**self._focus("explorer", "code"),
                                  "window_title": "SECRET TITLE"})
             bus._dispatch_event(self._focus("firefox", "explorer"))

@@ -195,23 +195,23 @@ def _run_analysis() -> bool:
     """
     from . import config, memory
 
-    # Every early exit says why at INFO: a pass that quietly does nothing looks
+    # Every early exit says why (at DEBUG, it runs every 20s): a pass that quietly does nothing looks
     # exactly like a pass that never ran. Reasons are names, never content.
     # The thread outlives the switch, so turning it off is honoured here.
     if not config.PROACTIVE_ENABLED:
-        logger.info("[PROACTIVE] Pass skipped: proactive is disabled")
+        logger.debug("[PROACTIVE] Pass skipped: proactive is disabled")
         return False
     reasons = closed_reasons(gather_signals())
     if reasons:
-        logger.info("[PROACTIVE] Pass skipped: not a quiet moment (%s)", ", ".join(reasons))
+        logger.debug("[PROACTIVE] Pass skipped: not a quiet moment (%s)", ", ".join(reasons))
         return True
     if not ledger.allowed_any(config.PROACTIVE_DAILY_OFFERS, kinds=_OFFER_KINDS):
-        logger.info("[PROACTIVE] Pass skipped: no offer budget left today, or every kind is silenced")
+        logger.debug("[PROACTIVE] Pass skipped: no offer budget left today, or every kind is silenced")
         return False
 
     snapshot = world.snapshot()
     if snapshot is None:
-        logger.info("[PROACTIVE] Pass skipped: no activity snapshot (nothing recent was read)")
+        logger.debug("[PROACTIVE] Pass skipped: no activity snapshot (nothing recent was read)")
         return False
 
     try:
@@ -223,7 +223,7 @@ def _run_analysis() -> bool:
         facts = _load_recent_facts(memory)
 
         if len(turns) < 3:
-            logger.info("[PROACTIVE] Pass skipped: not enough conversation history yet")
+            logger.debug("[PROACTIVE] Pass skipped: not enough conversation history yet")
             return False
 
         offer = _analyze_with_llm(turns, facts, snapshot)
