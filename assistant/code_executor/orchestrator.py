@@ -387,7 +387,8 @@ async def _execute_code_task(goal: str, llm_func, tts_func=None,
             if api_docs:
                 gen_prompt = (
                     f"{gen_prompt}\n\nAPI DOCUMENTATION (method names and parameters only — "
-                    f"NEVER copy auth patterns from docs; always use auth=ACCESS_TOKEN as per system rules):\n{api_docs}"
+                    f"NEVER copy auth patterns from docs; always use auth=ACCESS_TOKEN as per system rules):\n"
+                    f'{render_untrusted_block(api_docs, label="api_documentation")}'
                 )
             # Untrusted data goes LAST, after every trusted instruction, so
             # nothing it contains can be read as preceding context for them.
