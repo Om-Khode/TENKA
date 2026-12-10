@@ -81,6 +81,11 @@ def _find_legacy_template(slug: str, tdir: Path) -> Path | None:
     return None
 
 
+def _predates_bridge_token(code: str) -> bool:
+    """A saved bridge script that sends no token can only be refused."""
+    return "MESSAGING_BRIDGE_PORT" in code and "MESSAGING_BRIDGE_TOKEN" not in code
+
+
 def _load_template(slug: str) -> tuple[str | None, str]:
     """Returns (code, stored_goal). Code is None if no template exists.
     Handles versioned (# version: N) and legacy (no version header) formats.
@@ -89,12 +94,16 @@ def _load_template(slug: str) -> tuple[str | None, str]:
     path = tdir / f"{slug}.py"
     if path.exists():
         code, goal, _params = _read_template_file(path, slug)
+        if _predates_bridge_token(code):
+            return None, ""
         return code, goal
 
     legacy = _find_legacy_template(slug, tdir)
     if legacy:
         logger.info(f"[CODE] Legacy fallback: '{slug}' → {legacy.name}")
         code, goal, _params = _read_template_file(legacy, slug)
+        if _predates_bridge_token(code):
+            return None, ""
         return code, goal
 
     return None, ""

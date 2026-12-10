@@ -24,10 +24,12 @@ Adapter interface (each adapter must implement):
   get_client() -> object                  — Return the raw client (for advanced use)
 """
 
+import hmac
 import importlib
 import json
 import logging
 import os
+import secrets
 import threading
 import time
 import queue as _queue
@@ -59,6 +61,10 @@ _threads: dict[str, threading.Thread] = {} # service_name → connection thread
 _server: HTTPServer | None = None
 _server_thread: threading.Thread | None = None
 _BRIDGE_PORT = 7780  # localhost only — not exposed to network
+# Loopback is not an identity: any local process, or a web page that rebinds
+# its name to 127.0.0.1, can reach the port. Only scripts we start get this.
+_TOKEN = secrets.token_urlsafe(32)
+_TOKEN_HEADER = "X-Bridge-Token"
 _running = False
 _upgrade_attempted: dict[str, bool] = {}  # max 1 upgrade per service per session
 
@@ -382,7 +388,20 @@ def _from_script(service: str, action: str, params) -> dict:
 class _BridgeHandler(BaseHTTPRequestHandler):
     """Handle HTTP requests from Tier 2 scripts."""
 
+    def _authorized(self) -> bool:
+        port = self.server.server_port
+        host = self.headers.get("Host", "").lower()
+        sent = self.headers.get(_TOKEN_HEADER, "")
+        if (host in (f"127.0.0.1:{port}", f"localhost:{port}")
+                and hmac.compare_digest(sent.encode(), _TOKEN.encode())):
+            return True
+        logger.warning("[BRIDGE] Refused an unauthorized request")
+        self._respond(401, {"ok": False, "error": "Unauthorized"})
+        return False
+
     def do_GET(self):
+        if not self._authorized():
+            return
         parsed = urlparse(self.path)
         query = parse_qs(parsed.query)
 
@@ -417,6 +436,9 @@ class _BridgeHandler(BaseHTTPRequestHandler):
         """Handle POST requests for commands with JSON body."""
         content_length = int(self.headers.get('Content-Length', 0))
         body = self.rfile.read(content_length).decode('utf-8') if content_length else '{}'
+        # Checked after the body is read, so the refusal reaches the client.
+        if not self._authorized():
+            return
         
         try:
             data = json.loads(body)
@@ -570,6 +592,11 @@ def stop():
     _server_thread = None
 
     logger.info("[BRIDGE] Messaging bridge stopped")
+
+
+def get_token() -> str:
+    """This run's bridge token. Used by code_executor for env injection."""
+    return _TOKEN
 
 
 def get_port() -> int:
