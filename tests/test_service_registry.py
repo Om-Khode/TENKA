@@ -94,7 +94,7 @@ class TestDerivedConstants:
     def test_package_env_aliases_spotipy(self):
         from assistant.service_registry import PACKAGE_ENV_ALIASES
         aliases = PACKAGE_ENV_ALIASES["spotipy"]
-        assert aliases["SPOTIPY_CLIENT_ID"] == "$SPOTIFY_CLIENT_ID"
+        assert aliases["SPOTIPY_ACCESS_TOKEN"] == "$SPOTIFY_ACCESS_TOKEN"
         assert aliases["SPOTIPY_REDIRECT_URI"] == "http://localhost:8888/callback"
 
     def test_all_service_names(self):

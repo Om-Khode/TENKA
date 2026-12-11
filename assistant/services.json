@@ -23,8 +23,6 @@
       "blocked_actions": [],
       "env_aliases": {
         "spotipy": {
-          "SPOTIPY_CLIENT_ID": "$SPOTIFY_CLIENT_ID",
-          "SPOTIPY_CLIENT_SECRET": "$SPOTIFY_CLIENT_SECRET",
           "SPOTIPY_REDIRECT_URI": "http://localhost:8888/callback",
           "SPOTIPY_ACCESS_TOKEN": "$SPOTIFY_ACCESS_TOKEN"
         }

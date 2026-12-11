@@ -30,16 +30,11 @@ def detect_service_from_packages(requires: list[str]) -> str | None:
 
 def get_oauth_env_map(service: str) -> dict[str, str]:
     """
-    Build the env-var mapping for a service's OAuth credentials.
-    Pure convention — no service-specific config needed.
+    The env var a script gets for a service: the short-lived access token only.
+    Renewing it is `oauth_helper`'s job, inside TENKA, so what could mint a new
+    one is never handed to a script. Pure convention, no per-service config.
     """
-    u = service.upper()
-    return {
-        "access_token":  f"{u}_ACCESS_TOKEN",
-        "refresh_token": f"{u}_REFRESH_TOKEN",
-        "client_id":     f"{u}_CLIENT_ID",
-        "client_secret": f"{u}_CLIENT_SECRET",
-    }
+    return {"access_token": f"{service.upper()}_ACCESS_TOKEN"}
 
 
 def detect_messaging_service(requires: list[str]) -> str | None:
