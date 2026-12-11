@@ -4,6 +4,7 @@ llm/providers/base.py — Provider protocol and shared result type.
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import NamedTuple, Protocol, runtime_checkable
@@ -31,6 +32,19 @@ def is_sensitive() -> bool:
 
 def safe_error(error: Exception) -> str:
     return type(error).__name__ if is_sensitive() else str(error)
+
+
+# ─── Streams ─────────────────────────────────────────────────────────────────
+
+async def iterate_off_loop(blocking_iterable):
+    """Walk a stream that blocks for each item, without holding up the loop."""
+    iterator = iter(blocking_iterable)
+    done = object()
+    while True:
+        item = await asyncio.to_thread(next, iterator, done)
+        if item is done:
+            return
+        yield item
 
 
 # ─── Result Type ─────────────────────────────────────────────────────────────

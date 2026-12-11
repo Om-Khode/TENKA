@@ -12,7 +12,7 @@ import logging
 import requests
 
 from ... import config
-from .base import ProviderResult, is_sensitive, safe_error
+from .base import ProviderResult, is_sensitive, iterate_off_loop, safe_error
 
 logger = logging.getLogger("llm")
 
@@ -124,7 +124,7 @@ class OllamaProvider:
             )
             response.raise_for_status()
             yielded = False
-            for line in response.iter_lines():
+            async for line in iterate_off_loop(response.iter_lines()):
                 if not line:
                     continue
                 data = json.loads(line)
