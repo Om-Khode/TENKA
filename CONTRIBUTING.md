@@ -27,7 +27,7 @@ TENKA must adapt to a new app, service, or domain **without code changes**. New 
 - ❌ A module or file named after a specific app.
 - ❌ A regex that mentions a brand name.
 - ✅ A preference row (`/set music_app spotify`).
-- ✅ A `_KNOWN_APPS` entry that anyone can extend with one row.
+- ✅ A `KNOWN_APPS` entry that anyone can extend with one row.
 - ✅ A user-taught procedure or a learned per-app manifest under `~/TENKA/manifests/`.
 
 If your feature *seems* to need an app-specific branch, stop and propose first in an issue. The right answer is almost always to lift the specific behavior into data, or to fall through to a generic mechanism (browser DOM, native accessibility tree, vision agent).
@@ -42,7 +42,7 @@ If your feature *seems* to need an app-specific branch, stop and propose first i
 core/  →  config  →  storage/, llm/  →  domain  →  automation/  →  actions/  →  main.py
 ```
 
-`io/` is parallel to domain code and may import `core/` and `config` only. **`io/` may NEVER import `actions/` or `main.py`.** `config` may NEVER read SQLite directly.
+`io/` is parallel to domain code. `io/api/` imports only `core/` and `config`; the rest of `io/` also reads `storage/`. None of it may import `actions/`, `brain/` or `main`. `config` may NEVER read SQLite directly.
 
 These boundaries are enforced by `import-linter` and run on every commit via the pre-commit hook. Run `lint-imports` before pushing to catch violations early.
 

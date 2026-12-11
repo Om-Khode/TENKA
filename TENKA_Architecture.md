@@ -54,7 +54,7 @@ If a user switches from Spotify to YouTube Music to a local player, TENKA must a
 - ❌ A module named `spotify_handler.py`.
 - ❌ A regex that mentions a brand name.
 - ✅ A generic `play_media(query, service=None)` that dispatches by user preference or runtime discovery.
-- ✅ A row in `core/known_apps.py`'s `_KNOWN_APPS` data table.
+- ✅ A row in `core/known_apps.py`'s `KNOWN_APPS` data table.
 - ✅ A user-taught procedure that captures "this is how Spotify works for me" without TENKA's source code knowing the word "Spotify".
 
 **Behavior is data; code is mechanism.** When a feature seems to need an app-specific branch, the right answer is almost always to lift it into a data row or fall through to a generic mechanism (browser DOM, native AT tree, vision agent).
@@ -178,7 +178,7 @@ assistant/
 
   core/                    # Cross-cutting utilities. Imports nothing else.
     registry.py            # RegistryBase[T] — generic thread-safe registry
-    known_apps.py          # _KNOWN_APPS data table — THE-rule's extension point
+    known_apps.py          # KNOWN_APPS data table — THE-rule's extension point
     runtime_config.py      # Three-tier setting resolution: DB → env → default
     asyncio_utils.py       # call_maybe_async() and friends
     datetime_utils.py      # Date parsing and math
@@ -223,6 +223,18 @@ assistant/
     activity_watcher.py    # Activity awareness: triggers, policy, focused-control reader
     browser/               # Playwright + CDP
     vision/                # Vision-loop fallback (computer_task last resort)
+
+  brain/                     # Coordination: turns, tasks, running plans.
+    turn.py                  # The one place a turn's authority is installed
+    plan_runner.py           # Runs plans; the planner only writes them
+    task.py                  # What TENKA committed to doing, and what came of it
+    task_store.py            # A task's life inside one turn
+    authority.py             # On whose authority a task may still run
+    affordance.py            # What she can do, as data
+    selfknowledge.py         # What she knows about herself, read from live state
+    world.py                 # What is going on around the user
+    development.py           # What changed recently, read from git
+    executor.py, resolver.py # Step running and lookup; not yet used in production
 
   actions/                 # Intent handlers. Self-register via @tool_registry.decorator().
     registry.py            # tool_registry = RegistryBase[Handler]("tool")
@@ -323,9 +335,9 @@ channel_registry.register("telegram", TelegramAdapter())
 core/  →  config  →  storage/, llm/  →  domain  →  automation/  →  actions/  →  main.py
 ```
 
-`io/` is parallel to domain and may import `core/`, `config` only. **`io/` may NEVER import `actions/` or `main.py`.** `config.py` may NEVER read SQLite directly. `io/api/` (the Studio remote-control surface, §15) holds to the same rule as its own dedicated contract, for the same reason: a shortcut into `actions/` from the API layer is exactly the shortcut the `io/` boundary as a whole exists to forbid.
+`io/` is parallel to domain. `io/api/` imports only `core/` and `config`; the rest of `io/` also reads `storage/`. None of it may import `actions/`, `brain/` or `main`. `config.py` may NEVER read SQLite directly. `io/api/` (the Studio remote-control surface, §15) holds to the same rule as its own dedicated contract, for the same reason: a shortcut into `actions/` from the API layer is exactly the shortcut the `io/` boundary as a whole exists to forbid.
 
-These boundaries are enforced by **`import-linter`** via `pyproject.toml`, currently five contracts, and run on every commit through a pre-commit hook. Violations are CI-blocking. Run `lint-imports` locally before pushing.
+These boundaries are enforced by **`import-linter`** via `pyproject.toml`, currently 9 import contracts, and run on every commit through a pre-commit hook. Run `lint-imports` locally before pushing.
 
 ---
 
@@ -418,7 +430,7 @@ When you want TENKA to do something new, ask in this order:
 
 1. **Can it be a preference?** Try `/set <key> <value>` or add a row to a preference repo.
 2. **Can it be a taught procedure?** Open a teaching session and walk TENKA through it once. The recipe lives as data afterward.
-3. **Can it be a `_KNOWN_APPS` row?** If you're teaching the dispatcher to recognize a new browser/app, one row in `core/known_apps.py` covers it.
+3. **Can it be a `KNOWN_APPS` row?** If you're teaching the dispatcher to recognize a new browser/app, one row in `core/known_apps.py` covers it.
 4. **Can it be a YAML manifest?** Write it by hand at `~/TENKA/manifests/<app>.yaml` (the schema is in `assistant/automation/manifest_schema.py`) or let TENKA learn it from N successful runs of the cheap-tier automation.
 5. **Can it be a new event source / channel / provider?** Drop a file in `event_sources/`, `io/adapters/`, or `llm/providers/`. Self-register. No central edits.
 6. **New intent.** Only if none of the above fit. Add the handler under `actions/`, register it, add a regex fast-path in `regex_router.py` if applicable, list it in `config.py`'s allowed-intent set, and add it to `TENKA_Capabilities.md`. Write a test.
@@ -435,7 +447,7 @@ These are the things to *not* do:
 - **Direct LLM calls from handlers.** Always go through `llm/contracts.py`.
 - **Direct SQLite from `config.py`.** Settings resolution happens in `core/runtime_config.py` lazily, not at import.
 - **Cross-layer imports.** Don't import from a higher layer into a lower one. Run `lint-imports` if unsure.
-- **New top-level folders under `assistant/`.** The nine subpackages are the contract.
+- **New top-level folders under `assistant/`.** The ten subpackages are the contract.
 - **Tests outside `tests/`.** Never at repo root, never inside `assistant/`.
 - **Prompt-level fixes for code-level problems.** If the model gets the input wrong, fix the input builder.
 - **Skipping the regex check** when the pattern is structural. LLMs are not a parser of last resort.

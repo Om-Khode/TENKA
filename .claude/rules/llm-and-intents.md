@@ -106,5 +106,5 @@ stays in character while refusing, failing, or expressing uncertainty. Avoid unn
 
 Personality evolution must be bounded, evidence-based, reversible, inspectable. Do not
 expand nightly self-modification. Note that `reflection.py` writes **preferences**, which
-`automation/router.py` reads as routing priority 1 gated only on confidence — the `source`
-field is never consulted (KI-31).
+`automation/router.py` can read as routing priority 1. The router checks each row's
+`source` before obeying it; a new reader must do the same.

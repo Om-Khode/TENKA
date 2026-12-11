@@ -51,10 +51,10 @@ vision (~600ms, only on ambiguity).
 
 **`VerifyResult.ambiguous()` and `.skip()` both return `ok=True`.** A caller that reads
 `.ok` without checking `tier == "ambiguous"` treats "code cannot decide" as success.
-`native.py`, `browser/automation.py` and `router.py` escalate correctly;
-`recovery.py:~471` does not. `vision_verify` fails open by returning the ambiguous result
-unchanged, so a missing screenshot, an LLM error or an exhausted free tier reads as
-success. Open as KI-30 — do not add a new `.ok` reader without handling ambiguity.
+Escalate it to the vision tier, then require positive evidence, as `recovery.py` does.
+`vision_verify` returns the ambiguous result unchanged when it cannot look (no
+screenshot, an LLM error, quota gone), so ambiguity can survive escalation — do not add a
+new `.ok` reader without handling it.
 
 Never equate *no exception* with *success*.
 
