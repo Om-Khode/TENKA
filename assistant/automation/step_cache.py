@@ -36,6 +36,18 @@ def _make_goal_slug(goal: str) -> str:
     return " ".join(goal.lower().split()).rstrip(" .!?") or "unknown"
 
 
+def ran_clean(result: str) -> bool:
+    """Did a run finish with nothing failed, stopped or left unconfirmed?
+
+    Only such a run is worth repeating word for word.
+    """
+    head = result[:600]
+    if "VERIFY_FAILED" in head or "[ABORT]" in head:
+        return False
+    return not any(line.startswith("unconfirmed: step ")
+                   for line in result.splitlines())
+
+
 def _get_repo():
     from ..storage.db import get_db
     from ..storage.repos.automation_cache import AutomationCacheRepo

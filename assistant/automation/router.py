@@ -1259,6 +1259,9 @@ async def _execute_browser_task(goal: str, llm_func, *, _from_planner: bool = Fa
                 logger.warning(f"[DA] Cached browser steps failed, deleting cache: {res[:120]}")
                 _step_cache.delete_cached_steps("browser", "browser", goal)
             else:
+                # Ran, so never run again here; just do not trust it next time.
+                if not _step_cache.ran_clean(res):
+                    _step_cache.delete_cached_steps("browser", "browser", goal)
                 logger.info(f"[DA] Cached browser task completed: {res}")
                 return res
         except Exception as e:
@@ -1402,7 +1405,7 @@ async def _execute_browser_task(goal: str, llm_func, *, _from_planner: bool = Fa
 
             if res.startswith("Error"):
                 return "__FALLBACK__"
-            if "VERIFY_FAILED" not in res[:600] and "[ABORT]" not in res[:600]:
+            if _step_cache.ran_clean(res):
                 try:
                     _step_cache.save_cached_steps("browser", "browser", _cache_goal, steps)
                 except Exception as e:
@@ -1417,7 +1420,7 @@ async def _execute_browser_task(goal: str, llm_func, *, _from_planner: bool = Fa
         res = await browser_automation.run_browser_steps(steps, _from_planner=_from_planner)
         if res.startswith("Error"):
             return "__FALLBACK__"
-        if "VERIFY_FAILED" not in (res or "")[:600] and "[ABORT]" not in (res or "")[:600]:
+        if _step_cache.ran_clean(res or ""):
             try:
                 _step_cache.save_cached_steps("browser", "browser", _cache_goal, steps)
             except Exception as e:
@@ -1821,6 +1824,8 @@ async def _execute_native_task(goal: str, llm_func) -> str:
                 _step_cache.delete_cached_steps("native", _cache_app, goal_for_planner)
                 # Fall through to LLM planner below
             else:
+                if not _step_cache.ran_clean(_res_str):
+                    _step_cache.delete_cached_steps("native", _cache_app, goal_for_planner)
                 logger.info(f"[DA] Cached native task completed: {res}")
                 return res
         except Exception as e:
@@ -1882,7 +1887,7 @@ async def _execute_native_task(goal: str, llm_func) -> str:
         logger.info(f"[DA] Native task completed: {res}")
         _res_str = res if isinstance(res, str) else ""
         _llm_steps = steps[len(pre_steps):] if pre_steps else steps
-        if _llm_steps and "VERIFY_FAILED" not in _res_str[:600] and "[ABORT]" not in _res_str[:600]:
+        if _llm_steps and _step_cache.ran_clean(_res_str):
             _cacheable = [
                 {"action": s["action"], "params": {k: v for k, v in s.get("params", {}).items() if k != "window"}}
                 for s in _llm_steps
