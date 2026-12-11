@@ -78,6 +78,21 @@ socket.socket.connect = _guarded_connect
 socket.getaddrinfo = _guarded_getaddrinfo
 
 
+# ─── Script runtime ──────────────────────────────────────────────────────
+# Building it installs packages, so sandbox tests share one copy between runs.
+# It rebuilds itself when the package list changes.
+
+@pytest.fixture(scope="session")
+def sandbox_runtime():
+    from assistant.code_executor import script_runtime
+
+    shared = Path(tempfile.gettempdir()) / "tenka-test-runtime"
+    patch = pytest.MonkeyPatch()
+    patch.setattr(script_runtime, "runtime_dir", lambda: shared)
+    yield script_runtime.ensure_runtime()
+    patch.undo()
+
+
 # ─── Import-unsafe modules ───────────────────────────────────────────────
 # A `live_automation` marker cannot protect these: pytest imports a module to
 # read its markers, and these do their work at import time. test_pw_standalone
