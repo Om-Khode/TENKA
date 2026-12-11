@@ -30,6 +30,8 @@ _SECRET_NAME_RE = re.compile(r"(API_KEY|TOKEN|SECRET|PASSWORD)(_\d+)?$")
 def _isolate_environment() -> None:
     # Downloaded models stay where they are; re-fetching them needs a network.
     os.environ.setdefault("HF_HOME", str(REAL_HOME / ".cache" / "huggingface"))
+    # With the home folder redirected, pip would put its cache in the repo.
+    os.environ.setdefault("PIP_CACHE_DIR", str(REAL_HOME / "AppData" / "Local" / "pip" / "cache"))
 
     home = tempfile.mkdtemp(prefix="tenka-test-home-")
     atexit.register(shutil.rmtree, home, ignore_errors=True)
