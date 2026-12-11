@@ -360,8 +360,7 @@ async def test_the_code_gen_prompt_keeps_goal_and_context_apart(monkeypatch):
             seen["prompt"] = prompt
         return "print('hi')"
 
-    monkeypatch.setattr(orchestrator, "_route_goal", _fake_route_tier1)
-    monkeypatch.setattr(orchestrator, "run_code", lambda code, tier: "hi")
+    _stub_run(monkeypatch, orchestrator, "hi")
     monkeypatch.setattr(orchestrator, "_needs_retry", lambda r: False)
 
     await orchestrator.execute_code_task(
@@ -393,8 +392,7 @@ async def test_a_goal_with_no_context_is_unchanged_in_shape(monkeypatch):
             seen["prompt"] = prompt
         return "print('hi')"
 
-    monkeypatch.setattr(orchestrator, "_route_goal", _fake_route_tier1)
-    monkeypatch.setattr(orchestrator, "run_code", lambda code, tier: "hi")
+    _stub_run(monkeypatch, orchestrator, "hi")
     monkeypatch.setattr(orchestrator, "_needs_retry", lambda r: False)
 
     await orchestrator.execute_code_task(
@@ -407,6 +405,21 @@ async def test_a_goal_with_no_context_is_unchanged_in_shape(monkeypatch):
 async def _fake_route_tier1(goal, llm_func, preference_hints=""):
     return {"tier": 1, "template_slug": None, "requires": [], "params": {},
             "verification_needed": False}
+
+
+def _stub_run(monkeypatch, orchestrator, sandbox_result):
+    """Route without a model and run nothing: every script "returns" the result."""
+    from assistant import memory
+    from assistant.code_executor import discovery
+
+    def run_script(code, kind, **_):
+        return sandbox_result
+
+    monkeypatch.setattr(orchestrator, "_route_goal", _fake_route_tier1)
+    monkeypatch.setattr(orchestrator, "run_script", run_script)
+    monkeypatch.setattr(discovery, "run_script", run_script)
+    monkeypatch.setattr(orchestrator, "_looks_truncated", lambda *_, **__: False)
+    monkeypatch.setattr(memory, "build_recent_context", lambda **_: "")
 
 
 def test_the_handler_forwards_the_context_param():
@@ -806,19 +819,9 @@ async def test_a_planted_write_still_cannot_execute_without_the_user(
 
 # ─── C6: a sandbox refusal is terminal, not a bug to rewrite ─────────────────
 #
-# Stream B's scrubbed tier-2 environment makes a withheld-secret goal end in a
-# `BLOCKED:` refusal. A refusal is a policy decision, and no rewrite satisfies
-# a policy -- so any LLM call spent reacting to one is spent for nothing.
-#
-# WHERE THE COST ACTUALLY IS, measured rather than assumed. The reported site
-# was the tier-1 fix-prompt, gated on `_escalated`. That gate can never fire:
-# `_escalated and tier == 1` forces tier to 2 at orchestrator.py:199, and the
-# `if tier == 2:` block ends in an unconditional `return` at its own level, so
-# the tier-1 block is unreachable whenever `_escalated` is true. The tier-2
-# retry loop is also already clean -- `_classify_error` maps any "BLOCKED"
-# prefix to category "blocked" and the loop breaks before its first fix
-# attempt. The one call actually being wasted is the apology-synthesis at the
-# end of tier 2, which also paraphrases the refusal.
+# A script that asked for a hidden secret ends in a `BLOCKED:` refusal. A
+# refusal is a policy decision, and no rewrite satisfies a policy -- so any LLM
+# call spent reacting to one is spent for nothing.
 
 _WITHHELD = ("BLOCKED: secret-looking environment variables are hidden from "
              "the sandbox, set or not.")
@@ -845,10 +848,7 @@ async def _run_code_task(monkeypatch, sandbox_result, from_planner=False):
         calls.append(kw.get("task_type"))
         return _GENERATED
 
-    monkeypatch.setattr(orchestrator, "_route_goal", _fake_route_tier1)
-    monkeypatch.setattr(orchestrator, "run_code", lambda code, tier: sandbox_result)
-    monkeypatch.setattr(orchestrator, "_run_tier2", lambda code, **kw: sandbox_result)
-    monkeypatch.setattr(orchestrator, "_ensure_packages", lambda *a, **k: (True, ""))
+    _stub_run(monkeypatch, orchestrator, sandbox_result)
 
     out = await orchestrator.execute_code_task(
         goal="read my API key", llm_func=_fake_llm, _from_planner=from_planner)
@@ -857,11 +857,10 @@ async def _run_code_task(monkeypatch, sandbox_result, from_planner=False):
 
 @pytest.mark.asyncio
 async def test_a_sandbox_refusal_costs_no_call_to_react_to_it(monkeypatch):
-    """Two code_gen calls are legitimate -- tier 1, then the escalation to
-    tier 2. A third call reacting to the refusal buys nothing."""
+    """One call writes the code. A second one reacting to the refusal buys
+    nothing."""
     calls, _ = await _run_code_task(monkeypatch, _WITHHELD)
-    assert "synthesis" not in calls, calls
-    assert len(calls) == 2, calls
+    assert calls == ["code_gen"], calls
 
 
 @pytest.mark.asyncio
@@ -882,22 +881,14 @@ async def test_the_refusal_carries_no_goal_or_variable_name(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_the_first_escalation_to_tier_two_still_happens(monkeypatch):
-    """Control: escalating a tier-1 BLOCKED is how a goal needing socket or
-    requests reaches the tier that allows them. Untouched."""
-    calls, _ = await _run_code_task(monkeypatch, _WITHHELD)
-    assert calls.count("code_gen") == 2, calls
-
-
-@pytest.mark.asyncio
 async def test_a_genuine_code_error_still_gets_the_fix_treatment(monkeypatch):
     """Control, and the reason this is not "make BLOCKED terminal". A real
-    traceback after escalation IS fixable, so it must still spend calls."""
+    traceback IS fixable, so it must still spend calls."""
     traceback = ("Traceback (most recent call last):\n"
                  "  File \"x.py\", line 3, in <module>\n"
                  "TypeError: unsupported operand type(s)")
     calls, _ = await _run_code_task(monkeypatch, traceback)
-    assert len(calls) > 2, calls
+    assert len(calls) > 1, calls
 
 
 @pytest.mark.asyncio

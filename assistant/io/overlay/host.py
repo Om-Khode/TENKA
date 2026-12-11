@@ -73,8 +73,34 @@ class NotchUnavailable(RuntimeError):
     """The Qt notch could not start; nothing has been read from stdin."""
 
 
+_log_path: "Path | None" = None
+
+
+def start_log(path: "Path | None") -> None:
+    """Keep what the notch is doing in `path`, emptied now. None stops."""
+    global _log_path
+    _log_path = path
+    if path is not None:
+        try:
+            path.write_text("", encoding="utf-8")
+        except OSError:
+            _log_path = None
+
+
+def _note(message: str) -> None:
+    """To the log file only. Window state, never anything that was said."""
+    if _log_path is None:
+        return
+    try:
+        with open(_log_path, "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%H:%M:%S')} {message}\n")
+    except OSError:
+        pass
+
+
 def _log(message: str) -> None:
     print(f"[overlay] {message}", file=sys.stderr, flush=True)
+    _note(message)
 
 
 # ─── Pure helpers ────────────────────────────────────────────────────────────
@@ -346,6 +372,82 @@ class Win32Fullscreen:
             return False
 
 
+_GW_HWNDPREV = 3
+_GWL_EXSTYLE = -20
+_WS_EX_TOPMOST = 0x8
+_HWND_TOPMOST = -1
+_HWND_NOTOPMOST = -2
+_SWP_ONLY_RESTACK = 0x0001 | 0x0002 | 0x0010     # no size, no move, no focus
+_MAX_WINDOWS_ABOVE = 500
+
+
+class Win32Stack:
+    """Where the notch sits among the windows on screen. Windows can leave a
+    window marked always-on-top underneath ordinary ones, where it cannot be
+    seen. Behind one seam like the others. Inert off Windows."""
+
+    def __init__(self, user32=None) -> None:
+        self._user32 = user32
+        if user32 is not None or _wt is None:
+            return
+        if QGuiApplication.platformName() != "windows":
+            return
+        try:
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+        except (AttributeError, OSError):
+            return
+        HWND, BOOL, UINT, INT = _wt.HWND, _wt.BOOL, _wt.UINT, ctypes.c_int
+        for name, args, res in (
+                ("GetWindow", [HWND, UINT], HWND),
+                ("IsWindowVisible", [HWND], BOOL),
+                ("GetWindowLongW", [HWND, INT], ctypes.c_long),
+                ("GetClassNameW", [HWND, _wt.LPWSTR, INT], INT),
+                ("GetWindowRect", [HWND, ctypes.POINTER(_wt.RECT)], BOOL),
+                ("SetWindowPos", [HWND, HWND, INT, INT, INT, INT, UINT], BOOL)):
+            fn = getattr(user32, name)
+            fn.argtypes, fn.restype = args, res
+        self._user32 = user32
+
+    def _rect(self, hwnd):
+        rect = _wt.RECT()
+        if not self._user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return None
+        return rect
+
+    def above(self, own: "int | None") -> "str | None":
+        """The class of an ordinary window covering `own`, or None."""
+        u = self._user32
+        if not u or not own:
+            return None
+        try:
+            mine = self._rect(own)
+            hwnd = u.GetWindow(own, _GW_HWNDPREV)
+            for _ in range(_MAX_WINDOWS_ABOVE):
+                if not hwnd or mine is None:
+                    break
+                if (u.IsWindowVisible(hwnd)
+                        and not u.GetWindowLongW(hwnd, _GWL_EXSTYLE) & _WS_EX_TOPMOST):
+                    r = self._rect(hwnd)
+                    if (r is not None and r.left < mine.right and r.right > mine.left
+                            and r.top < mine.bottom and r.bottom > mine.top):
+                        name = ctypes.create_unicode_buffer(64)
+                        u.GetClassNameW(hwnd, name, 64)
+                        return name.value or "unnamed"
+                hwnd = u.GetWindow(hwnd, _GW_HWNDPREV)
+        except (OSError, ValueError, TypeError, ctypes.ArgumentError):
+            pass
+        return None
+
+    def raise_to_top(self, own: int) -> bool:
+        """Dropped first: asking an already-marked window to be on top does
+        nothing."""
+        u = self._user32
+        if not u:
+            return False
+        u.SetWindowPos(own, _HWND_NOTOPMOST, 0, 0, 0, 0, _SWP_ONLY_RESTACK)
+        return bool(u.SetWindowPos(own, _HWND_TOPMOST, 0, 0, 0, 0, _SWP_ONLY_RESTACK))
+
+
 OUTSIDE_POLL_MS = 40
 FULLSCREEN_POLL_MS = 1000
 MASK_GRACE_S = 1.0      # the shape a moment ago still counts as the notch
@@ -355,8 +457,12 @@ class NotchHost(QObject):
     def __init__(self, app: QGuiApplication, bridge: NotchBridge, window, *,
                  foreground: "Win32Foreground | None" = None,
                  pointer: "Win32Pointer | None" = None,
-                 fullscreen: "Win32Fullscreen | None" = None) -> None:
+                 fullscreen: "Win32Fullscreen | None" = None,
+                 stack: "Win32Stack | None" = None) -> None:
         super().__init__()
+        self._stack = stack or Win32Stack()
+        self._buried = False
+        self._noted_state = ""
         self.app, self.bridge, self.win = app, bridge, window
         self.stop_win = window.findChild(QQuickWindow, "stopWindow")
         self._applied_pref: object = object()   # nothing applied yet
@@ -375,6 +481,7 @@ class NotchHost(QObject):
         self._covered_poll = QTimer(self)
         self._covered_poll.setInterval(FULLSCREEN_POLL_MS)
         self._covered_poll.timeout.connect(self.check_fullscreen)
+        self._covered_poll.timeout.connect(self.keep_on_top)
         window.destroyed.connect(self._covered_poll.stop)
 
         bridge.changed.connect(self.sync)
@@ -429,6 +536,27 @@ class NotchHost(QObject):
         if self.win.isVisible() != want:
             self.win.setVisible(want)
         self._watch_outside()
+        self._note_state()
+
+    def _note_state(self) -> None:
+        b = self.bridge
+        state = (f"mode={b.mode} shown={b.shown} hidden={b.hidden} locked={b.locked} "
+                 f"focused={b.focused} autohide={b.autohide} "
+                 f"visible={self.win.isVisible()}")
+        if state != self._noted_state:
+            self._noted_state = state
+            _note(f"{state} at {self.win.x()},{self.win.y()}")
+
+    def keep_on_top(self) -> None:
+        own = self._own_hwnd()
+        over = self._stack.above(own) if self.win.isVisible() else None
+        if over:
+            if not self._buried:
+                _log(f"the notch was behind a '{over}' window; bringing it back")
+            self._stack.raise_to_top(own)
+        elif self._buried:
+            _note("the notch is on top again")
+        self._buried = bool(over)
 
     def check_fullscreen(self) -> None:
         """Ask whether a full-screen window is in front; the bridge decides
@@ -518,11 +646,13 @@ class NotchHost(QObject):
         self._applied_pref = pref
         self.bridge.place = place
         self.win.setPosition(x, y)
+        _note(f"placed at {x},{y} ({place}); position setting {pref!r}")
 
     def _on_drag(self, x: int, y: int) -> None:
         # The bridge sends the position; the echo in `prefs` then changes
         # nothing. Placed as a saved one would be (on a screen).
         self._applied_pref = {"x": x, "y": y}
+        _note(f"dragged to {x},{y}")
         primary = self.app.primaryScreen()
         if primary is not None:
             x, y, _ = resolve_position(self._applied_pref,
@@ -604,6 +734,7 @@ def run_notch(say: Callable[[dict], None]) -> int:
     """Run the notch until stdin closes or `cmd quit`. Raises
     `NotchUnavailable` if anything fails before stdin is first read, so the
     caller can still say so and exit with the pipe untouched."""
+    start_log(Path(__file__).resolve().parents[2] / "notch.log")
     try:
         app, bridge, engine, host = _start_window()
     except NotchUnavailable:

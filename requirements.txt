@@ -73,6 +73,7 @@ pynput               # Global keyboard listener
 
 # System info
 psutil               # Battery, CPU, RAM, disk, uptime queries
+pycaw                # Speaker volume, read and set on behalf of sandboxed scripts
 nest_asyncio         # Asyncio event loop management
 tzlocal              # Map Windows registry TZ → IANA name (setup wizard region/TZ)
 

@@ -22,6 +22,10 @@ _VIEW_ONLY_EXTENSIONS = frozenset({
     ".mp4", ".mkv", ".avi", ".mov", ".webm",
 })
 
+# Of those, the ones that are not plain text: writing text into one only makes a
+# broken file, so changing it takes a script.
+_NOT_PLAIN_TEXT = _VIEW_ONLY_EXTENSIONS - {".txt", ".md", ".log", ".csv", ".json", ".rtf"}
+
 
 def _launch_refusal(path: Path, has_outside_data: bool) -> "str | None":
     """Why this path may not be opened right now, or None if it may.
@@ -637,6 +641,11 @@ async def handle_file_task(params: dict, llm_response: str, bridge=None,
         path_obj = _extract_explicit_path(goal) or _resolve_file_path(name)
         if path_obj is None:
             return f"I couldn't find '{name}' to open."
+        # "open X from <folder>": the path in the sentence is the folder.
+        if name and path_obj.is_dir():
+            inside = path_obj / Path(name).name
+            if inside.is_file():
+                path_obj = inside
         refusal = _launch_refusal(path_obj, bool(context))
         if refusal:
             return refusal
@@ -672,6 +681,14 @@ async def handle_file_task(params: dict, llm_response: str, bridge=None,
         name_only = _Path(name).name
         if not name_only:
             name_only = name
+
+        if _Path(name_only).suffix.lower() in _NOT_PLAIN_TEXT:
+            # A script is started only from the user's own request. A plan
+            # picks its own tools, and outside data never becomes code.
+            if context or _from_planner:
+                return f"'{name_only}' isn't a text file, so I won't write text into it."
+            return await _act.execute("code_executor", {"goal": goal},
+                                      llm_response, bridge)
 
         from .. import config as _config
         logger.info(f"[DEBUG] FILE_WRITE_SAFE_MODE = {_config.FILE_WRITE_SAFE_MODE!r}")

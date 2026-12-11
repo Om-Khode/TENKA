@@ -44,13 +44,12 @@ class TestImportPaths:
 
     def test_public_api_from_package(self):
         from assistant.code_executor import (
-            execute_code_task, run_code, GUI_HANDOFF_SIGNAL,
+            execute_code_task, GUI_HANDOFF_SIGNAL,
             PLANNER_ESCALATION_SIGNAL,
             _needs_retry, pop_pending_knowledge,
             detect_service_from_packages, get_oauth_env_map,
         )
         assert callable(execute_code_task)
-        assert callable(run_code)
         assert GUI_HANDOFF_SIGNAL == "__NEEDS_GUI__"
         assert PLANNER_ESCALATION_SIGNAL == "__ESCALATE_PLANNER__"
         assert callable(_needs_retry)
@@ -59,7 +58,8 @@ class TestImportPaths:
         assert callable(get_oauth_env_map)
 
     def test_submodule_imports(self):
-        from assistant.code_executor.sandbox import run_code, _ast_scan, _run_tier1, _run_tier2
+        from assistant.code_executor.sandbox import _ast_scan
+        from assistant.code_executor.runner import run_script
         from assistant.code_executor.prompts import get_router_system_prompt
         from assistant.code_executor.routing import _route_goal, TIER2_ALLOWED_PACKAGES
         from assistant.code_executor.templates import _load_template, _parameterize_code
@@ -67,7 +67,7 @@ class TestImportPaths:
         from assistant.code_executor.retry import _classify_error, _plan_fix
         from assistant.code_executor.orchestrator import execute_code_task
         from assistant.code_executor._utils import _needs_retry, _strip_code_fences
-        assert callable(run_code)
+        assert callable(run_script)
         assert callable(_ast_scan)
         assert callable(get_router_system_prompt)
         assert isinstance(TIER2_ALLOWED_PACKAGES, frozenset)

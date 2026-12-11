@@ -18,16 +18,7 @@ class TestAliasInjection:
         return env
 
     def test_spotipy_aliases_injected(self):
-        env = self._inject_aliases(
-            {
-                "SPOTIFY_ACCESS_TOKEN": "tok_abc",
-                "SPOTIFY_CLIENT_ID": "cid_123",
-                "SPOTIFY_CLIENT_SECRET": "sec_456",
-            },
-            ["spotipy"],
-        )
-        assert env["SPOTIPY_CLIENT_ID"] == "cid_123"
-        assert env["SPOTIPY_CLIENT_SECRET"] == "sec_456"
+        env = self._inject_aliases({"SPOTIFY_ACCESS_TOKEN": "tok_abc"}, ["spotipy"])
         assert env["SPOTIPY_ACCESS_TOKEN"] == "tok_abc"
         assert env["SPOTIPY_REDIRECT_URI"] == "http://localhost:8888/callback"
 
@@ -38,25 +29,9 @@ class TestAliasInjection:
     def test_existing_keys_not_overwritten(self):
         env = self._inject_aliases(
             {
-                "SPOTIFY_CLIENT_ID": "cid_123",
-                "SPOTIPY_CLIENT_ID": "already_set",
+                "SPOTIFY_ACCESS_TOKEN": "tok_abc",
+                "SPOTIPY_ACCESS_TOKEN": "already_set",
             },
             ["spotipy"],
         )
-        assert env["SPOTIPY_CLIENT_ID"] == "already_set"
-
-    def test_oauth_not_needed_after_injection(self):
-        env = self._inject_aliases(
-            {
-                "SPOTIFY_ACCESS_TOKEN": "tok",
-                "SPOTIFY_CLIENT_ID": "cid",
-                "SPOTIFY_CLIENT_SECRET": "sec",
-            },
-            ["spotipy"],
-        )
-        needs_oauth = not all([
-            env.get("SPOTIPY_CLIENT_ID"),
-            env.get("SPOTIPY_CLIENT_SECRET"),
-            env.get("SPOTIPY_ACCESS_TOKEN"),
-        ])
-        assert needs_oauth is False
+        assert env["SPOTIPY_ACCESS_TOKEN"] == "already_set"

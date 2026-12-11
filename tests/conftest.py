@@ -30,6 +30,8 @@ _SECRET_NAME_RE = re.compile(r"(API_KEY|TOKEN|SECRET|PASSWORD)(_\d+)?$")
 def _isolate_environment() -> None:
     # Downloaded models stay where they are; re-fetching them needs a network.
     os.environ.setdefault("HF_HOME", str(REAL_HOME / ".cache" / "huggingface"))
+    # With the home folder redirected, pip would put its cache in the repo.
+    os.environ.setdefault("PIP_CACHE_DIR", str(REAL_HOME / "AppData" / "Local" / "pip" / "cache"))
 
     home = tempfile.mkdtemp(prefix="tenka-test-home-")
     atexit.register(shutil.rmtree, home, ignore_errors=True)
@@ -76,6 +78,21 @@ def _guarded_getaddrinfo(host, *args, **kwargs):
 
 socket.socket.connect = _guarded_connect
 socket.getaddrinfo = _guarded_getaddrinfo
+
+
+# ─── Script runtime ──────────────────────────────────────────────────────
+# Building it installs packages, so sandbox tests share one copy between runs.
+# It rebuilds itself when the package list changes.
+
+@pytest.fixture(scope="session")
+def sandbox_runtime():
+    from assistant.code_executor import script_runtime
+
+    shared = Path(tempfile.gettempdir()) / "tenka-test-runtime"
+    patch = pytest.MonkeyPatch()
+    patch.setattr(script_runtime, "runtime_dir", lambda: shared)
+    yield script_runtime.ensure_runtime()
+    patch.undo()
 
 
 # ─── Import-unsafe modules ───────────────────────────────────────────────

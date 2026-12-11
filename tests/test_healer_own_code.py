@@ -16,9 +16,9 @@ import asyncio
 
 import pytest
 
-from assistant.code_executor import retry
+from assistant.code_executor import retry, runner
 from assistant.code_executor._utils import _needs_retry
-from assistant.code_executor.sandbox import _run_tier2
+from assistant.code_executor.run_kinds import ONLINE
 
 # Long enough that an 800-character cut hides the bug at the bottom.
 _PADDING = "# " + "reference notes about measuring throughput. " * 25 + "\n"
@@ -39,9 +39,9 @@ _FIXED = _BROKEN.replace(_BUG_LINE, _FIX_LINE)
 
 
 @pytest.fixture(scope="module")
-def real_error() -> str:
+def real_error(sandbox_runtime) -> str:
     """What the sandbox really returns for the broken script."""
-    out = _run_tier2(_BROKEN, timeout=20)
+    out = runner.run_script(_BROKEN, ONLINE, timeout=20)
     assert out.startswith("ERROR:"), out
     return out
 
@@ -144,7 +144,7 @@ def test_the_broken_script_is_repaired_when_the_fix_is_applied(real_error):
     fixed = asyncio.run(retry._execute_fix_plan(_BROKEN, plan, fake_llm))
 
     assert fixed == _FIXED
-    result = _run_tier2(fixed, timeout=20)
+    result = runner.run_script(fixed, ONLINE, timeout=20)
     assert result == "0.0"
     assert _needs_retry(result) is False
 

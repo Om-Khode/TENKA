@@ -200,6 +200,7 @@ def _mark_origin_recovered(step, plan) -> None:
         # Later steps reference the origin by number, so it now carries what
         # the recovery produced rather than the failure message.
         origin.output = step.output
+        origin.private = origin.private or step.private
         logger.info(
             f"[PLANNER] Step {plan._recovery_origin} marked 'recovered' "
             f"— all recovery steps succeeded"
@@ -216,6 +217,10 @@ async def _insert_recovery(step, plan, index: int, llm_func,
     suspension for free.
     """
     from ..actions.planner.planner import _attempt_recovery
+
+    # A refusal is final: there is nothing to try differently, so do not say so.
+    if (step.error or "").startswith("blocked:"):
+        return False
 
     if not hasattr(plan, "_recovery_attempted"):
         plan._recovery_attempted = False
@@ -443,6 +448,9 @@ async def run(
         and last_step.tool == "synthesize"
         and last_step.status == "success"
         and len(plan.steps) >= 3
+        # A new plan would be written from this output with nothing marking it
+        # private, so private work is summed up instead of planned again.
+        and not any(s.private for s in plan.steps)
     ):
         # 6a.5 review H3. This used to be
         #   f"{goal}\n\nProgress so far: {last_step.output}"

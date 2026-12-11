@@ -50,8 +50,8 @@ def _run(output, connected=True):
              "requires": ["requests"], "params": {}}
     seen = {}
 
-    def sandbox(code, env_vars=None, **_):
-        seen.update(env_vars or {})
+    def sandbox(code, kind, env_vars=None, service=None, **_):
+        seen.update(env=env_vars or {}, kind=kind, service=service)
         return output
 
     with patch.object(orchestrator, "_route_goal", new=AsyncMock(return_value=route)), \
@@ -60,7 +60,7 @@ def _run(output, connected=True):
                       return_value=("print('x')", "read my messages")), \
          patch.object(orchestrator, "_goal_matches_template", return_value=True), \
          patch.object(orchestrator, "_save_template"), \
-         patch.object(orchestrator, "_run_tier2", side_effect=sandbox), \
+         patch.object(orchestrator, "run_script", side_effect=sandbox), \
          patch.object(messaging_bridge, "is_connected", return_value=connected), \
          patch.object(messaging_bridge, "_connect_service", return_value=None):
         reply = asyncio.run(orchestrator._execute_code_task(
@@ -68,11 +68,11 @@ def _run(output, connected=True):
     return reply, seen
 
 
-def test_the_script_is_given_the_bridge():
-    _reply, env = _run("[]")
-    assert env["MESSAGING_BRIDGE_PORT"] == str(messaging_bridge.get_port())
-    assert env["MESSAGING_BRIDGE_TOKEN"] == messaging_bridge.get_token()
-    assert env["MESSAGING_SERVICE"] == "whatsapp"
+def test_a_messaging_task_runs_as_one_and_is_handed_no_bridge_secret():
+    _reply, seen = _run("[]")
+    assert (seen["kind"], seen["service"]) == ("messaging", "whatsapp")
+    assert messaging_bridge.get_token() not in seen["env"].values()
+    assert not [k for k in seen["env"] if k.startswith("MESSAGING_")]
 
 
 def test_a_connected_service_is_not_asked_to_pair_again():

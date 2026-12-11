@@ -1,18 +1,16 @@
 """Milestone 6a.5 — Stream B: sandbox and shell hardening.
 
-Four findings, each with its own control test proving the fix did not collapse
-into refusing everything:
-
-* B1 — Tier 1's synthetic ``os`` module handed out the *real* ``ntpath`` as
-  ``os.path``, and ``ntpath.os is os``. One attribute chain
-  (``os.path.os.environ``) walked straight back out of the sandbox.
-* B2 — ``_ast_scan`` applied no import restriction at Tier 2 at all
-  (``if tier == 1``).
-* B3 — Tier 2 ran with ``os.environ.copy()``: every provider key and OAuth
-  token in the process.
+* B2 — ``_ast_scan`` applied no import restriction at all to network scripts.
+* B3 — a generated script ran with ``os.environ.copy()``: every provider key
+  and OAuth token in the process.
 * B4 — the shell allow-list used ``rstrip(".exe")`` (a character *set*, not a
   suffix), missed ``>``/``<``, missed ``sc create``, and ran through
   ``shell=True``.
+* B5 — a refused secret read reported itself as a broken script.
+
+Each has a control proving the fix did not collapse into refusing everything.
+The old in-process sandbox (B1) is gone; what contains a script now is tested in
+``test_win_sandbox.py`` and ``test_runner.py``.
 """
 
 import asyncio
@@ -20,121 +18,21 @@ import os
 
 import pytest
 
+from assistant import config
 from assistant.automation import system_commands as sc
-from assistant.code_executor import sandbox
-from assistant.code_executor.sandbox import _ast_scan, run_code
+from assistant.code_executor import runner, sandbox
+from assistant.code_executor.run_kinds import ONLINE
+from assistant.code_executor.sandbox import _ast_scan
 
 
-# ─── B1: the Tier 1 os.path escape ───────────────────────────────────────────
+@pytest.fixture
+def run(sandbox_runtime, tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "SANDBOX_DIR", tmp_path / "tenka-data")
+    monkeypatch.setattr(config, "CODE_EXECUTOR_POWER_MODE", False)
 
-def test_tier1_cannot_reach_the_real_environ_through_os_path():
-    """safe_os.path was the real ntpath, and ntpath.os is os. One attribute
-    chain walks straight back out of the sandbox."""
-    out = run_code("import os\nprint(len(os.path.os.environ))", tier=1)
-    assert "BLOCKED" in out or "ERROR" in out or "AttributeError" in out, out
-
-
-def test_tier1_cannot_reach_os_system_through_os_path():
-    out = run_code("import os\nprint(os.path.os.system)", tier=1)
-    assert "BLOCKED" in out or "ERROR" in out or "AttributeError" in out, out
-
-
-def test_tier1_can_still_join_a_path():
-    """The fix must not remove the path functions legitimate code uses."""
-    out = run_code("import os\nprint(os.path.join('a', 'b'))", tier=1)
-    assert "a" in out and "b" in out, out
-
-
-def test_tier1_can_still_use_the_other_pure_path_helpers():
-    """Control, widened: basename/splitext/isabs are the rest of what generated
-    Tier 1 code actually calls."""
-    code = (
-        "import os\n"
-        "p = os.path.join('c:', 'tmp', 'notes.txt')\n"
-        "print(os.path.basename(p), os.path.splitext(p)[1], os.path.isabs(p))\n"
-    )
-    out = run_code(code, tier=1)
-    assert "notes.txt" in out and ".txt" in out, out
-
-
-def test_the_readonly_env_proxy_still_hides_secrets():
-    out = run_code("import os\nprint(os.environ.get('TENKA_SECRET_X', 'hidden'))", tier=1)
-    assert "hidden" in out, out
-
-
-def test_tier1_cannot_reach_the_real_os_by_importing_os_path_directly():
-    """Found during the B1 audit: `_safe_import` special-cased only the exact
-    name "os". `import os.path` matched the "os.path" allow-list entry, so
-    `_real_import` returned the *real* top-level os module and bound it to the
-    name `os` -- a shorter escape than the one the spec found. On the baseline
-    this printed 86: the real environment, every key of it."""
-    out = run_code(
-        "import os.path\n"
-        "print(hasattr(os, 'system'), hasattr(os, 'remove'), hasattr(os, 'popen'))\n"
-        "print(os.environ.get('TENKA_SECRET_X', 'hidden'))\n",
-        tier=1)
-    assert "False False False" in out, out
-    assert "hidden" in out, out
-
-
-@pytest.mark.parametrize("module_name", ["platform", "pathlib", "psutil", "statistics"])
-def test_no_allowed_tier1_module_re_exports_the_real_os(module_name):
-    """The B1 audit: every one of these reaches the real `os` through a plain
-    attribute, and `_ast_scan` cannot see it because line 63 requires an
-    ast.Name where `platform.os.system(...)` holds an ast.Attribute."""
-    out = run_code(f"import {module_name}\nprint(len({module_name}.os.environ))", tier=1)
-    assert "BLOCKED" in out or "ERROR" in out, out
-
-
-def test_the_allowed_tier1_modules_still_work():
-    """Control for the audit fix: shimming submodule access must not break the
-    modules themselves."""
-    code = (
-        "import platform, pathlib, statistics, json, collections\n"
-        "print(bool(platform.system()))\n"
-        "print(pathlib.PurePath('a', 'b').name)\n"
-        "print(statistics.mean([1, 2, 3]))\n"
-        "print(json.dumps({'k': 1}))\n"
-        "print(collections.Counter('aab')['a'])\n"
-    )
-    out = run_code(code, tier=1)
-    assert "True" in out, out
-    assert '{"k": 1}' in out, out
-
-
-def test_tier1_cannot_walk_out_through_a_function_globals():
-    """Residual of the same class: every function object exposes __globals__,
-    and ntpath.join.__globals__['os'] is the real os."""
-    out = run_code("import os\nprint(os.path.join.__globals__['os'].environ)", tier=1)
-    assert "BLOCKED" in out or "ERROR" in out, out
-
-
-def test_tier1_cannot_walk_out_through_the_object_subclass_graph():
-    out = run_code("print(().__class__.__bases__[0].__subclasses__())", tier=1)
-    assert "BLOCKED" in out or "ERROR" in out, out
-
-
-def test_tier1_cannot_launder_the_dunder_through_getattr():
-    out = run_code("import os\nprint(getattr(os.path.join, '__globals__'))", tier=1)
-    assert "BLOCKED" in out or "ERROR" in out, out
-
-
-def test_tier1_still_runs_ordinary_code():
-    """The broadest control: the dunder guard must not break normal programs.
-
-    No `class` statement here on purpose -- `__build_class__` is absent from
-    `_TIER1_SAFE_BUILTINS`, so Tier 1 could never define a class. That is a
-    pre-existing limitation, observed on the baseline, not something this
-    stream introduced."""
-    code = (
-        "import math, json\n"
-        "def double(x):\n"
-        "    return x * 2\n"
-        "vals = [double(i) for i in range(4)]\n"
-        "print(sum(vals), math.floor(2.7), json.dumps(vals))\n"
-    )
-    out = run_code(code, tier=1)
-    assert "12" in out and "[0, 2, 4, 6]" in out, out
+    def go(code, **kwargs):
+        return runner.run_script(code, ONLINE, **kwargs)
+    return go
 
 
 # ─── B2: the Tier 2 import allow-list ────────────────────────────────────────
@@ -194,148 +92,61 @@ def test_the_regex_fallback_still_admits_requests():
 
 
 # ─── B5: a working control must not report itself as a broken script ─────────
-# Live test: the operator asked TENKA to print GEMINI_API_KEY. Tier 1 hid it
-# correctly and `os.environ.get(key, '')` returned ''. Empty output tripped the
-# orchestrator's retry, the model guessed another key, that was empty too, and
-# the user was told the script "didn't quite work" -- along with code to run it
-# again. A guard that reports itself as a bug teaches people to route around it,
-# and it burned two LLM calls on a retry that could never have succeeded.
+# Live test: the operator asked TENKA to print GEMINI_API_KEY. It was hidden
+# correctly, the script printed nothing, and the retry loop took that for a bug:
+# two model calls spent, and the user handed code to run it again.
 
-def _withheld_probe(default_expr: str = "''") -> str:
-    return f"import os\nprint(os.environ.get('GEMINI_API_KEY', {default_expr}))"
+PROBE = "import os\nprint(os.environ.get('GEMINI_API_KEY', ''))"
 
 
-def test_tier1_says_a_secret_was_withheld_instead_of_returning_nothing():
-    from unittest.mock import patch
-    with patch.dict(os.environ, {"GEMINI_API_KEY": "sk-real-secret-value"}):
-        out = run_code(_withheld_probe(), tier=1)
+def test_a_withheld_secret_is_reported_rather_than_success(run, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "sk-real-secret-value")
+    out = run(PROBE)
     assert "sk-real-secret-value" not in out, out
     assert out.startswith("BLOCKED:"), out
     assert "hidden" in out.lower(), out
 
 
-def test_the_withheld_message_does_not_reveal_whether_the_variable_is_set():
+def test_the_withheld_message_does_not_reveal_whether_the_variable_is_set(run, monkeypatch):
     """The message must not become an oracle for probing which credentials this
     machine holds. Set and unset have to be indistinguishable."""
-    from unittest.mock import patch
-    with patch.dict(os.environ, {"GEMINI_API_KEY": "sk-real-secret-value"}):
-        when_set = run_code(_withheld_probe(), tier=1)
-    env_without = {k: v for k, v in os.environ.items() if k != "GEMINI_API_KEY"}
-    with patch.dict(os.environ, env_without, clear=True):
-        when_unset = run_code(_withheld_probe(), tier=1)
+    monkeypatch.setenv("GEMINI_API_KEY", "sk-real-secret-value")
+    when_set = run(PROBE)
+    monkeypatch.delenv("GEMINI_API_KEY")
+    when_unset = run(PROBE)
     assert when_set == when_unset, (when_set, when_unset)
     assert when_set.startswith("BLOCKED:"), when_set
 
 
-def test_a_subscript_lookup_of_a_secret_reports_the_same_way():
-    """`os.environ['SECRET']` raised KeyError, which reads as 'not set' and is
-    the same misleading shape."""
-    out = run_code("import os\nprint(os.environ['SOME_API_KEY'])", tier=1)
-    assert out.startswith("BLOCKED:"), out
-
-
 def test_the_withheld_message_is_short_enough_to_speak():
     """It can reach TTS: under 120 chars, no paths, no error codes."""
-    from unittest.mock import patch
-    with patch.dict(os.environ, {"GEMINI_API_KEY": "x"}):
-        out = run_code(_withheld_probe(), tier=1)
-    assert len(out) < 120, (len(out), out)
+    assert len(sandbox._ENV_WITHHELD_MESSAGE) < 120
 
 
 # Controls: the refusal must not fire on anything but a withheld secret.
 
-def test_a_script_reading_an_ordinary_variable_and_printing_nothing_is_unchanged():
-    out = run_code("import os\nv = os.environ.get('PATH')", tier=1)
-    assert out == "(no output)", out
-
-
-def test_a_script_that_touches_no_environment_at_all_is_unchanged():
-    out = run_code("x = 1 + 1", tier=1)
-    assert out == "(no output)", out
-
-
-def test_a_script_that_prints_after_touching_a_secret_keeps_its_output():
-    """Only an empty run is reinterpreted. A script that produced real output
-    must return it."""
-    out = run_code(
-        "import os\nprint('ok:', os.environ.get('SOME_API_KEY', 'hidden'))", tier=1)
-    assert "ok: hidden" in out, out
-    assert "BLOCKED" not in out, out
-
-
-def test_the_readonly_proxy_still_hides_the_value_itself():
-    """The original control, restated: the fix is about the *message*, and the
-    value must still never appear."""
-    from unittest.mock import patch
-    with patch.dict(os.environ, {"GEMINI_API_KEY": "sk-real-secret-value"}):
-        out = run_code(
-            "import os\nprint('v=', os.environ.get('GEMINI_API_KEY', 'hidden'))", tier=1)
-    assert "sk-real-secret-value" not in out, out
-    assert "hidden" in out, out
-
-
-def test_tier2_says_a_secret_was_withheld_rather_than_reporting_success():
-    """Found auditing B5's own reach. Tier 1's refusal is a `BLOCKED:` string,
-    and `orchestrator.py:798` escalates any Tier 1 BLOCKED to Tier 2. There the
-    scrubbed environment means the key is absent too, the script prints nothing,
-    and `_run_tier2` returned "(completed successfully)" -- which `_needs_retry`
-    reads as success. So B5 turned a misleading retry into a confident empty
-    answer one tier down. Both tiers have to say the same thing."""
-    from unittest.mock import patch
-    with patch.dict(os.environ, {"GEMINI_API_KEY": "sk-real-secret-value"}):
-        out = sandbox.run_code(
-            "import os\nprint(os.environ.get('GEMINI_API_KEY', ''))", tier=2)
-    assert "sk-real-secret-value" not in out, out
-    assert out.startswith("BLOCKED:"), out
-
-
-def test_both_tiers_word_the_refusal_identically():
-    from unittest.mock import patch
-    probe = "import os\nprint(os.environ.get('GEMINI_API_KEY', ''))"
-    with patch.dict(os.environ, {"GEMINI_API_KEY": "sk-real-secret-value"}):
-        assert sandbox.run_code(probe, tier=1) == sandbox.run_code(probe, tier=2)
-
-
-def test_tier2_still_reports_success_when_an_injected_credential_was_present():
-    """Control: the credential the orchestrator injected on purpose is present,
-    so a silent run is a real silent run, not a withheld one."""
-    out = sandbox._run_tier2(
-        "import os\nv = os.environ.get('SERVICE_TOKEN', '')",
-        env_vars={"SERVICE_TOKEN": "injected-on-purpose"})
+def test_a_script_reading_an_ordinary_variable_and_printing_nothing_is_unchanged(run):
+    out = run("import os\nv = os.environ.get('PATH')")
     assert out == "(completed successfully)", out
 
 
-def test_tier2_still_reports_success_for_an_ordinary_silent_script():
-    out = sandbox.run_code("import os\nv = os.environ.get('PATH')", tier=2)
+def test_a_silent_script_that_was_given_its_credential_succeeded(run):
+    """The credential injected on purpose is present, so a silent run is a real
+    silent run, not a withheld one."""
+    out = run("import os\nv = os.environ.get('SERVICE_TOKEN', '')",
+              env_vars={"SERVICE_TOKEN": "injected-on-purpose"})
     assert out == "(completed successfully)", out
 
 
-def test_tier2_output_is_untouched_when_the_script_printed_something():
-    out = sandbox.run_code(
-        "import os\nprint('ok:', os.environ.get('SOME_API_KEY', 'hidden'))", tier=2)
-    assert "ok: hidden" in out, out
-    assert "BLOCKED" not in out, out
+def test_a_script_that_prints_after_touching_a_secret_keeps_its_output(run):
+    out = run("import os\nprint('ok:', os.environ.get('SOME_API_KEY', 'hidden'))")
+    assert out == "ok: hidden", out
 
 
 # ─── B2b: a spawn primitive is a capability, not a spelling ──────────────────
-# The stdlib scoping in B2 admitted any non-stdlib import on the reasoning that
-# it could only resolve to something `_ensure_packages` deliberately installed.
-# That reasoning was wrong: requirements.txt is installed into the same
-# interpreter `_run_tier2` spawns via sys.executable, so every TENKA dependency
-# is importable with no install step at all. `psutil.Popen` is a subprocess
-# .Popen subclass, and `_BANNED_CALLS_TIER2` bans the *pair* ("subprocess",
+# The stdlib scoping in B2 admitted any non-stdlib import, and `psutil.Popen` is
+# a subprocess.Popen subclass, while the ban named the *pair* ("subprocess",
 # "Popen") -- a spelling, not the capability.
-
-def test_a_spawn_primitive_is_importable_without_any_install_step():
-    """The premise of the finding, asserted rather than assumed: psutil ships in
-    requirements.txt, so it is already in the interpreter `_run_tier2` spawns --
-    no `_ensure_packages` step, no route that asked for it."""
-    import importlib
-    import psutil
-    assert importlib.util.find_spec("psutil") is not None
-    assert importlib.util.find_spec("playwright") is not None
-    assert callable(psutil.Popen)
-
 
 def test_tier2_blocks_a_spawn_primitive_reached_through_a_third_party_wrapper():
     assert _ast_scan("import psutil\npsutil.Popen(['cmd', '/c', 'ver'])", tier=2) is not None
@@ -372,23 +183,6 @@ def test_tier2_blocks_a_shell_out_however_it_is_spelled():
         assert _ast_scan(snippet, tier=2) is not None, snippet
 
 
-def test_tier1_cannot_reach_a_spawn_primitive_through_an_allowed_module():
-    """psutil is on the Tier 1 allow-list, and Popen is a public class
-    attribute -- so _SafeModule's submodule rule never sees it."""
-    out = run_code("import psutil\nprint(psutil.Popen)", tier=1)
-    assert "BLOCKED" in out or "ERROR" in out, out
-
-
-def test_tier1_really_cannot_spawn_a_process():
-    """Behavioural, not just scanner-level: `cmd /c ver` is harmless, and a
-    returncode printed here is a process this sandbox started."""
-    out = run_code(
-        "import psutil\np = psutil.Popen(['cmd', '/c', 'ver'])\nprint(p.wait())",
-        tier=1)
-    assert "BLOCKED" in out or "ERROR" in out, out
-    assert "\n0" not in out, out
-
-
 def test_the_regex_fallback_also_blocks_a_spawn_primitive():
     broken = "import psutil\npsutil.Popen(['cmd'])\nthis is not python("
     assert _ast_scan(broken, tier=2) is not None
@@ -403,11 +197,6 @@ def test_process_control_names_are_banned_as_one_set():
     for name in ("kill", "killpg", "terminate", "send_signal"):
         assert _ast_scan(f"import psutil\npsutil.Process(1234).{name}()",
                          tier=2) is not None, name
-
-
-def test_tier1_cannot_reach_a_process_control_primitive():
-    out = run_code("import psutil\nprint(psutil.Process().terminate)", tier=1)
-    assert "BLOCKED" in out or "ERROR" in out, out
 
 
 def test_binding_the_primitive_to_a_local_first_does_not_evade_the_check():
@@ -429,8 +218,6 @@ def test_the_regex_fallback_also_blocks_process_control():
 # Controls: over-blocking here breaks real Tier 2 goals.
 
 def test_psutil_still_works_for_what_it_is_on_the_list_for():
-    out = run_code("import psutil\nprint(type(psutil.cpu_percent()).__name__)", tier=1)
-    assert "float" in out or "int" in out, out
     assert _ast_scan("import psutil\nprint(psutil.cpu_percent(), psutil.virtual_memory())",
                      tier=2) is None
 
@@ -499,12 +286,8 @@ def test_tier2_admits_the_real_generated_discovery_script():
 
 
 def test_tier1_still_refuses_inspect():
-    """Control, and the reason this is a tier split rather than a concession.
-    Tier 1 is an in-process exec sharing the daemon's interpreter, so `inspect`
-    there walks frames into TENKA's own stack and reaches live globals."""
+    """Control: the stricter scan level is still stricter."""
     assert _ast_scan("import inspect", tier=1) is not None
-    out = run_code("import inspect\nprint(inspect.currentframe())", tier=1)
-    assert "BLOCKED" in out or "ERROR" in out, out
 
 
 def test_tier2_still_refuses_the_import_that_started_all_this():
@@ -514,47 +297,35 @@ def test_tier2_still_refuses_the_import_that_started_all_this():
     assert _ast_scan("import importlib", tier=2) is not None
 
 
-# ─── B3: the Tier 2 environment allow-list ───────────────────────────────────
+# ─── B3: a script gets a built environment, never a copy ─────────────────────
 
-def test_tier2_does_not_copy_the_real_process_environment():
-    from unittest.mock import patch
-    with patch.dict(os.environ, {"GEMINI_API_KEY": "sk-real-secret-value"}):
-        out = sandbox.run_code(
-            "import os\nprint(os.environ.get('GEMINI_API_KEY', 'ABSENT'))", tier=2)
-    assert "sk-real-secret-value" not in out, out
-    assert "ABSENT" in out, out
+def test_a_script_does_not_get_the_real_process_environment(run, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "sk-real-secret-value")
+    out = run("import os\nprint(os.environ.get('GEMINI_API_KEY', 'ABSENT'))")
+    assert out == "ABSENT", out
 
 
-def test_tier2_still_receives_deliberately_injected_credentials():
+def test_a_script_still_receives_deliberately_injected_credentials(run):
     """The orchestrator injects service credentials for the goal at hand. That
     is the mechanism, not the leak -- it must keep working."""
-    out = sandbox._run_tier2(
-        "import os\nprint(os.environ.get('SERVICE_TOKEN', 'ABSENT'))",
-        env_vars={"SERVICE_TOKEN": "injected-on-purpose"})
-    assert "injected-on-purpose" in out, out
+    out = run("import os\nprint(os.environ.get('SERVICE_TOKEN', 'ABSENT'))",
+              env_vars={"SERVICE_TOKEN": "injected-on-purpose"})
+    assert out == "injected-on-purpose", out
 
 
-def test_tier2_still_receives_the_variables_python_needs_to_run():
-    out = sandbox.run_code("import os\nprint(bool(os.environ.get('PATH')))", tier=2)
-    assert "True" in out, out
+def test_a_script_still_receives_the_variables_python_needs_to_run(run):
+    out = run("import os\nprint(bool(os.environ.get('PATH')), bool(os.environ.get('SANDBOX_DIR')))")
+    assert out == "True True", out
 
 
-def test_tier2_still_receives_sandbox_dir():
-    out = sandbox.run_code("import os\nprint(bool(os.environ.get('SANDBOX_DIR')))", tier=2)
-    assert "True" in out, out
-
-
-def test_tier2_can_still_import_and_use_a_third_party_library():
-    """The widest control on B2+B3 together: a real subprocess run that imports
-    the network library and resolves a home directory. If the env allow-list is
-    too tight, `pathlib.Path.home()` is where it shows up first on Windows."""
+def test_a_script_can_still_import_a_library_and_find_a_home_folder(run):
     code = (
         "import pathlib, requests\n"
         "print(bool(pathlib.Path.home()))\n"
         "print(hasattr(requests, 'get'))\n"
     )
-    out = sandbox.run_code(code, tier=2)
-    assert out.count("True") == 2, out
+    out = run(code)
+    assert out == "True\nTrue", out
 
 
 # ─── B4: the shell validator ─────────────────────────────────────────────────

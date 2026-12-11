@@ -82,6 +82,14 @@ SERVICE_BLOCKED_ACTIONS: dict[str, list[tuple[str, str]]] = {
     if svc.get("blocked_actions")
 }
 
+# What a sandboxed script may ask a messaging service for. Reading only, and
+# anything not listed is refused.
+SCRIPT_ACTIONS: dict[str, frozenset[str]] = {
+    name: frozenset(svc["script_actions"])
+    for name, svc in _SERVICES.items()
+    if svc.get("script_actions")
+}
+
 PACKAGE_ENV_ALIASES: dict[str, dict[str, str]] = {
     pkg: aliases
     for svc in _SERVICES.values()

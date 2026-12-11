@@ -30,6 +30,7 @@ import json
 import re
 from dataclasses import dataclass, field
 
+from ...core import private_output
 from ...core.known_apps import KNOWN_APPS
 
 logger = logging.getLogger("planner")
@@ -60,6 +61,9 @@ class PlanStep:
     # its tool's manifest row declares in `structured_params`. The executor
     # lays them over whatever it would otherwise re-derive from `goal`.
     parameters: dict = field(default_factory=dict)
+    # True when this step read the user's files or messages, or was built from a
+    # step that did. Its output must not reach the internet.
+    private: bool = False
 
 
 @dataclass
@@ -151,6 +155,8 @@ SINK_EGRESS_QUERY = "egress_query"
 SINK_PROMPT = "prompt"
 
 _EGRESS_SINKS = frozenset({SINK_EGRESS_URL, SINK_EGRESS_QUERY})
+
+_PRIVATE_REFUSAL = "that would send your private data online, so I won't."
 _KNOWN_SINKS = frozenset(
     {SINK_LOCAL, SINK_PROMPT} | set(_EGRESS_SINKS)
 )
@@ -176,6 +182,7 @@ TOOL_MANIFEST = {
         "inline_refs": False,
         "sink": SINK_PROMPT,
         "interactive": False,
+        "can_send": True,
     },
     "browser_action": {
         "description": "Automate browser tasks — navigate websites, fill forms, "
@@ -189,6 +196,7 @@ TOOL_MANIFEST = {
         "inline_refs": False,
         "sink": SINK_PROMPT,
         "interactive": False,
+        "can_send": True,
     },
     "app_action": {
         "description": "Automate native Windows desktop applications — click buttons, "
@@ -201,6 +209,7 @@ TOOL_MANIFEST = {
         "inline_refs": False,
         "sink": SINK_PROMPT,
         "interactive": False,
+        "can_send": True,
     },
     "web_search": {
         "description": "Search the web for current events, news, facts, prices, scores.",
@@ -1025,6 +1034,9 @@ async def _attempt_recovery(
             return []
 
         footprint = _plan_capability_footprint(plan)
+        # The model that wrote these saw the outputs above, so a goal may quote
+        # something private without a `$step_N` to show for it.
+        seen_private = any(s.private for s in plan.steps)
         recovery_steps = []
         for sd in steps_data:
             tool = sd.get("tool", "")
@@ -1040,6 +1052,7 @@ async def _attempt_recovery(
                 depends_on=sd.get("depends_on") or [],
                 condition=sd.get("condition"),
                 parameters=_structured_params(tool, sd.get("parameters")),
+                private=seen_private,
             ))
 
         if recovery_steps:
@@ -1519,6 +1532,18 @@ def _split_references(text: str, plan: Plan, tool: str) -> tuple[str, str]:
     return instruction, context
 
 
+def _refers_to_private(text: str, plan: Plan) -> bool:
+    """Does `text` pull in the output of a private step?"""
+    wanted = {int(m.group(1)) for m in _STEP_REF_RE.finditer(str(text))}
+    return any(s.private and s.step_id in wanted for s in plan.steps)
+
+
+def _can_send(tool: str) -> bool:
+    """Can this tool put its goal on the internet?"""
+    entry = TOOL_MANIFEST.get(tool, {})
+    return bool(entry.get("can_send")) or entry.get("sink") in _EGRESS_SINKS
+
+
 def _drops_reference(text: str, tool: str) -> bool:
     """Would `_split_references` leave this step without what it refers to?
 
@@ -1668,6 +1693,9 @@ async def _generate_plan(goal: str, llm_func,
             limit=8,
             header="RECENT CONVERSATION (for reference resolution only — do NOT replay these tasks):",
             session_id=get_current_session_id(),
+            # The plan may search the web; TENKA's own lines may repeat what a
+            # script read.
+            user_only=private_output.session_has_private(),
         )
     except Exception as e:
         logger.debug(f"[PLANNER] conversation context unavailable: {e}")
@@ -1836,6 +1864,13 @@ async def _synthesize_result(plan: Plan, llm_func) -> str:
             )
         except Exception:
             pass
+
+    # A refusal is said as written. A model asked to summarise it calls it a
+    # technical problem, which is not what happened.
+    refused = [s.error[len("blocked:"):].strip() for s in failed_steps
+               if s.error.startswith("blocked:")]
+    if refused:
+        return refused[0][:1].upper() + refused[0][1:]
 
     synth_prompt = (
         f'The user asked: "{plan.original_goal}"\n\n'

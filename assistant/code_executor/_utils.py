@@ -6,6 +6,7 @@ import re
 logger = logging.getLogger("code_executor")
 
 from .. import service_registry as _sr
+from .run_kinds import MESSAGING, ONLINE
 
 
 _ERROR_PREFIXES = ("BLOCKED", "ERROR:", "Traceback", "Error:", "An unexpected error")
@@ -204,6 +205,35 @@ def _parse_oauth_sentinel(s: str) -> dict | None:
         return None
 
 
+# Lines in a script's output that ask TENKA to act outside the sandbox.
+_SIGNALS = ("NEEDS_OAUTH|", "NEEDS_DEVICE_AUTH|", "APP_NOT_READY|", "CLIENT_OUTDATED|")
+
+
+def _vet_signals(result: str, kind: str, oauth_service: str | None,
+                 messaging_service: str | None) -> str:
+    """A script's output, with only the requests its run may make left in it.
+
+    Each request is believed only from the kind of run that has a reason to
+    print it, and acts on the service TENKA chose for the task, never on a name
+    the script printed. Anything else is ordinary text.
+    """
+    if kind == ONLINE and result.startswith("NEEDS_OAUTH|"):
+        parts = result.split("\n", 1)[0].split("|")
+        if oauth_service:
+            parts[1] = oauth_service
+        return "|".join(parts)
+    if kind == ONLINE and oauth_service and result.startswith("APP_NOT_READY|"):
+        return f"APP_NOT_READY|{oauth_service}"
+    if kind == MESSAGING and messaging_service:
+        if result.startswith("NEEDS_DEVICE_AUTH|"):
+            return f"NEEDS_DEVICE_AUTH|{messaging_service}|"
+        if "CLIENT_OUTDATED|" in result:
+            return f"CLIENT_OUTDATED|{messaging_service}"
+    for signal in _SIGNALS:
+        result = result.replace(signal, signal[:-1] + " ")
+    return result
+
+
 def _process_oauth_sentinel(result: str) -> str | None:
     parsed = _parse_oauth_sentinel(result)
     if not parsed:
@@ -382,7 +412,7 @@ async def _search_and_fetch(queries: list[str], direct_urls: list[str] | None = 
     return "API DOCUMENTATION:\n" + "\n\n".join(collected) + "\nUse the docs above when writing code.\n"
 
 
-def _looks_truncated(code: str) -> bool:
+def _looks_truncated(code: str, min_lines: int = 6) -> bool:
     """
     Heuristic check for truncated code that still passes syntax check.
     Returns True if the code looks incomplete.
@@ -391,9 +421,9 @@ def _looks_truncated(code: str) -> bool:
     if not lines:
         return True
 
-    # Too short — a working Tier 2 script needs at least ~8 lines
-    # (imports + token check + client init + api call + print)
-    if len(lines) < 6:
+    # Too short. The default suits a script that signs in somewhere (imports,
+    # token check, client, call, print); one that only computes can be tiny.
+    if len(lines) < min_lines:
         logger.debug(f"[CODE] Truncation check: only {len(lines)} meaningful lines")
         return True
 
