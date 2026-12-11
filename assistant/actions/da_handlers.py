@@ -379,6 +379,7 @@ async def handle_code_executor(params: dict, llm_response: str, bridge=None,
             _from_planner=_from_planner,
             preference_hints=pref_hints,
             context=context,
+            private_context=bool(params.get("_private_context")),
         )
 
         # OAuth setup signal
