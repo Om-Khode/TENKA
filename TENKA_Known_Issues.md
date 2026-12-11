@@ -887,3 +887,16 @@ Full entry: [TENKA_Known_Issues_Archive.md](./TENKA_Known_Issues_Archive.md) (se
 **Root cause:** not confirmed. The planning model added the click itself. The browser planning prompt in `automation/router.py` tells it to touch only what the goal needs, but its worked example is a full login that ends in a submit.
 
 **Shape of a fix:** drop a planned submit when the goal contains no word asking for one, in code rather than only in the prompt.
+
+---
+
+## KI-64: "unlock backup" reports success when Google Drive is not connected
+
+**Priority:** Low
+**Discovered:** 2026-12-11, live test
+
+**Symptom:** "unlock backup" says backup is unlocked. The next "back up now" fails with "check the logs", although the cause is that no Google Drive login is saved.
+
+**Root cause:** unlocking only derives the key and never asks whether the provider is connected. The failure reply does not name the cause.
+
+**Shape of a fix:** check the connection when unlocking and when a backup fails, and say to run "enable backup".
