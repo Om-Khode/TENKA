@@ -641,6 +641,11 @@ async def handle_file_task(params: dict, llm_response: str, bridge=None,
         path_obj = _extract_explicit_path(goal) or _resolve_file_path(name)
         if path_obj is None:
             return f"I couldn't find '{name}' to open."
+        # "open X from <folder>": the path in the sentence is the folder.
+        if name and path_obj.is_dir():
+            inside = path_obj / Path(name).name
+            if inside.is_file():
+                path_obj = inside
         refusal = _launch_refusal(path_obj, bool(context))
         if refusal:
             return refusal

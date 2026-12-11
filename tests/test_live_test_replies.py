@@ -13,7 +13,7 @@ import pytest
 from assistant import config
 from assistant.code_executor import orchestrator, router_examples
 from assistant.core.capabilities import Capability
-from assistant.core.speech_text import spoken_lead
+from assistant.core.speech_text import speakable, spoken_lead
 
 
 @pytest.fixture(autouse=True)
@@ -50,6 +50,7 @@ def test_the_reply_shows_where_the_files_are_but_does_not_read_it_out():
     assert reply.startswith("I resized it.")
     assert str(folder) in reply
     assert str(folder) not in spoken_lead(reply)
+    assert speakable(reply) == "I resized it."
 
 
 @pytest.mark.parametrize("last_line", [

@@ -64,6 +64,7 @@ from .retry import (
     _pending_knowledge_queue,
 )
 from ._utils import (
+    _vet_signals,
     _needs_retry, _is_scope_error,
     _strip_code_fences, _syntax_check, _sanitize_oauth_imports,
     _process_oauth_sentinel, _process_device_auth_sentinel,
@@ -223,6 +224,9 @@ async def _execute_code_task(goal: str, llm_func, tts_func=None,
         return PRIVATE_REFUSAL if private_context else "__NEEDS_GUI__"
 
     if tier == 1 and _is_system_command(goal):
+        # These run outside the sandbox, and some of them reach the network.
+        if private_context:
+            return PRIVATE_REFUSAL
         from ..automation.system_commands import run_system_command
         return await run_system_command(goal, llm_func)
 
@@ -247,8 +251,9 @@ async def _execute_code_task(goal: str, llm_func, tts_func=None,
     logger.info(f"[CODE] Kind of run: {kind}")
 
     async def _run(script: str, env: dict) -> str:
-        return await asyncio.to_thread(
+        output = await asyncio.to_thread(
             run_script, script, kind, env_vars=env, service=_msg_svc)
+        return _vet_signals(output, kind, _svc, _msg_svc)
 
     if requires:
         # The first time, this builds the script runtime: minutes, off the loop.
@@ -822,6 +827,6 @@ async def _execute_code_task(goal: str, llm_func, tts_func=None,
     # In a code block, so it is shown but not read aloud.
     folder = saved_folder(result)
     if folder and synth != "__LLM_UNAVAILABLE__":
-        final = f"{final}\n\nSaved in:\n```\n{folder}\n```"
+        final = f"{final}\n\n```\n{folder}\n```"
 
     return final
