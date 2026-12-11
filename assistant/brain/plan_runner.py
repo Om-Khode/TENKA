@@ -218,6 +218,10 @@ async def _insert_recovery(step, plan, index: int, llm_func,
     """
     from ..actions.planner.planner import _attempt_recovery
 
+    # A refusal is final: there is nothing to try differently, so do not say so.
+    if (step.error or "").startswith("blocked:"):
+        return False
+
     if not hasattr(plan, "_recovery_attempted"):
         plan._recovery_attempted = False
 
@@ -444,6 +448,9 @@ async def run(
         and last_step.tool == "synthesize"
         and last_step.status == "success"
         and len(plan.steps) >= 3
+        # A new plan would be written from this output with nothing marking it
+        # private, so private work is summed up instead of planned again.
+        and not any(s.private for s in plan.steps)
     ):
         # 6a.5 review H3. This used to be
         #   f"{goal}\n\nProgress so far: {last_step.output}"
