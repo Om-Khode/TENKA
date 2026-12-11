@@ -225,7 +225,8 @@ Unsolicited offers ("Say yes and I'll: …") need **both** `PROACTIVE_ENABLED` a
 
 | Var | Layer | Default | Purpose |
 |---|---|---|---|
-| `CODE_EXECUTOR_POWER_MODE` | env | `false` | `true` = Tier 3 unrestricted Python; `false` = Tier 1 sandbox only. Power mode bypasses the import / subprocess guards — use only on your own machine. |
+| `CODE_SHARED_FOLDERS` | env | your Downloads folder | Folders generated scripts may read, never write, separated by `;`. Set but empty = none. A drive root, your profile folder, TENKA's own folders, or anything containing them is never shared. |
+| `CODE_EXECUTOR_POWER_MODE` | env | `false` | `true` runs generated scripts **without** the sandbox, with your full access. Use only if you accept that. |
 | `CODE_EXECUTOR_INJECT_KNOWLEDGE` | env | `false` | Inject per-service knowledge entries into LLM code-gen prompts. Defaults off in v1.0; will flip back to `true` once knowledge hygiene lands in v1.1. See `assistant/config.py:421-429`. |
 
 ---
