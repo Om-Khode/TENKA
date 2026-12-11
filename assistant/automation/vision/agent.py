@@ -77,6 +77,7 @@ from .verifier import (
 )
 from ._parsing import _parse_plan, _recover_truncated_json
 from ... import config
+from ...core.known_apps import browser_title_suffixes, new_document_keys_for_window
 
 logger = logging.getLogger("computer_agent")
 
@@ -1310,12 +1311,7 @@ def get_browser_tabs() -> str:
         logger.warning(f"[AGENT] UI Automation tab read failed: {e}")
         # Fallback: return active tab titles from window titles
         from ...io import screen as _screen
-        browser_suffixes = [
-            " — Mozilla Firefox", " - Mozilla Firefox",
-            " — Google Chrome", " - Google Chrome",
-            " — Brave", " - Brave",
-            " — Microsoft Edge", " - Microsoft Edge",
-        ]
+        browser_suffixes = browser_title_suffixes()
         all_windows = _screen.get_open_windows()
         tabs = []
         for title in all_windows:
@@ -1602,11 +1598,12 @@ def execute_all_actions(actions: list[dict]) -> list[str]:
                     logger.info("[AGENT] Skipping auto-paste — active window is a browser")
                     results.append("SCREENSHOT_AND_CONTINUE")
                     break
-                # If Notepad has unsaved content, open a new file first
-                if active_win.startswith("*") and "notepad" in active_win_lower:
-                    logger.info("[AGENT] Notepad has unsaved content — opening new file before paste")
+                # An editor with unsaved content gets a new document first
+                new_doc_keys = new_document_keys_for_window(active_win)
+                if active_win.startswith("*") and new_doc_keys:
+                    logger.info("[AGENT] Unsaved content — opening new document before paste")
                     _agent_typing = True
-                    pyautogui.hotkey("ctrl", "n")
+                    pyautogui.hotkey(*new_doc_keys)
                     time.sleep(0.5)
                     _agent_typing = False
                 try:

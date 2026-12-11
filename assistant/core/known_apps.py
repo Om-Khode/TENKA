@@ -6,6 +6,8 @@ name imports from here.
 Adding a new app requires one row in KNOWN_APPS. No code changes elsewhere.
 """
 
+import ntpath
+import re
 from typing import NamedTuple, Optional
 
 
@@ -68,6 +70,126 @@ KNOWN_APPS: dict[str, AppEntry] = {
     "nano": AppEntry("text_editor", []),
     "gedit": AppEntry("text_editor", []),
 }
+
+# --- How particular apps behave ---
+#
+# Facts the automation needs that a category cannot express. Kept apart from
+# KNOWN_APPS because several readers treat every name in that table as a word
+# that signals a command.
+
+
+class AppFacts(NamedTuple):
+    exe: str = ""                          # executable name, for launching
+    install_paths: tuple[str, ...] = ()    # where it is usually installed
+    user_install_path: str = ""            # the same, under %LOCALAPPDATA%
+    title_names: tuple[str, ...] = ()      # how it signs its window titles
+    # Set when the app cannot take pasted or written text: it is typed one key
+    # at a time, under these key names.
+    key_names: Optional[dict[str, str]] = None
+    new_document_keys: tuple[str, ...] = ()  # shortcut for an empty document
+
+
+APP_FACTS: dict[str, AppFacts] = {
+    "chrome": AppFacts(
+        exe="chrome.exe",
+        install_paths=(
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        ),
+        user_install_path=r"Google\Chrome\Application\chrome.exe",
+        title_names=("Google Chrome", "Chromium"),
+    ),
+    "firefox": AppFacts(
+        exe="firefox.exe",
+        install_paths=(
+            r"C:\Program Files\Mozilla Firefox\firefox.exe",
+            r"C:\Program Files (x86)\Mozilla Firefox\firefox.exe",
+        ),
+        title_names=("Mozilla Firefox",),
+    ),
+    "edge": AppFacts(
+        exe="msedge.exe",
+        install_paths=(
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        ),
+        user_install_path=r"Microsoft\Edge\Application\msedge.exe",
+        title_names=("Microsoft Edge",),
+    ),
+    "brave": AppFacts(
+        exe="brave.exe",
+        install_paths=(
+            r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
+            r"C:\Program Files (x86)\BraveSoftware\Brave-Browser\Application\brave.exe",
+        ),
+        user_install_path=r"BraveSoftware\Brave-Browser\Application\brave.exe",
+        title_names=("Brave Browser", "Brave"),
+    ),
+    "opera": AppFacts(
+        exe="opera.exe",
+        install_paths=(
+            r"C:\Program Files\Opera\opera.exe",
+            r"C:\Program Files (x86)\Opera\opera.exe",
+        ),
+        title_names=("Opera",),
+    ),
+    "safari": AppFacts(exe="safari.exe"),
+    "vivaldi": AppFacts(title_names=("Vivaldi",)),
+    "calculator": AppFacts(
+        key_names={"+": "add", "-": "subtract", "*": "multiply", "/": "divide"},
+    ),
+    # Also matches editors whose title contains the word, such as Notepad++.
+    "notepad": AppFacts(new_document_keys=("ctrl", "n")),
+}
+
+# Used when nothing else says which browser the user wants.
+FALLBACK_BROWSER = "chrome"
+
+# Apps people name in a request that have no row in KNOWN_APPS.
+DESKTOP_APP_NAMES: tuple[str, ...] = (
+    "calculator", "settings", "file explorer", "word", "excel", "powerpoint",
+)
+
+
+def _facts_for_window(title: Optional[str]):
+    """Facts of every app whose name appears in a window title."""
+    lowered = (title or "").lower()
+    return (facts for name, facts in APP_FACTS.items() if name in lowered)
+
+
+def key_names_for_window(title: Optional[str]) -> Optional[dict[str, str]]:
+    """Key names if this window must be typed into one key at a time, else None."""
+    return next((f.key_names for f in _facts_for_window(title)
+                 if f.key_names is not None), None)
+
+
+def new_document_keys_for_window(title: Optional[str]) -> tuple[str, ...]:
+    """The shortcut that opens an empty document in this window, or ()."""
+    return next((f.new_document_keys for f in _facts_for_window(title)
+                 if f.new_document_keys), ())
+
+
+def browser_title_suffixes() -> list[str]:
+    """The endings browsers add to a page title, with either kind of dash."""
+    return [f" {dash} {name}"
+            for facts in APP_FACTS.values()
+            for name in facts.title_names
+            for dash in ("\u2014", "-")]
+
+
+def browser_from_command(command: Optional[str]) -> Optional[str]:
+    """The browser a Windows "open with" command line launches, or None.
+
+    A browser with no row here is named after its executable.
+    """
+    match = re.match(r'\s*(?:"([^"]+\.exe)"|([^"]+?\.exe))', command or "",
+                     re.IGNORECASE)
+    if not match:
+        return None
+    exe = ntpath.basename(match.group(1) or match.group(2)).lower()
+    return next((name for name, facts in APP_FACTS.items() if facts.exe == exe),
+                exe[:-len(".exe")])
+
 
 # --- Derived lookup, rebuilt when the table it derives from changes ---
 #

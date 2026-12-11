@@ -13,6 +13,7 @@ from typing import Optional, Dict, List
 
 from .. import config
 from ..core.abort import abort, UserAborted
+from ..core.known_apps import key_names_for_window
 from ..core.verdict import Outcome
 from . import foreground
 
@@ -599,20 +600,19 @@ async def type_text(text: str, selector: str = None, window: str = None) -> str:
                 # Clipboard paste (Ctrl+V) is fallback for non-ASCII text.
                 try:
                     import pyautogui
-                    # P3: Calculator doesn't support clipboard paste — use key presses per character.
-                    # Detect by active window title so this is generic (not Calculator-specific code).
-                    _is_calc = False
+                    # Some apps take neither written nor pasted text. Which
+                    # ones is a fact in core/known_apps.py.
+                    key_names = None
                     try:
                         import pygetwindow as gw
                         _aw = gw.getActiveWindow()
-                        _is_calc = _aw is not None and "calculator" in (_aw.title or "").lower()
+                        key_names = key_names_for_window(_aw.title if _aw else "")
                     except Exception:
                         pass
                     with _suppress_hotkey_hook():
-                        if _is_calc:
-                            _CALC_OPS = {'+': 'add', '-': 'subtract', '*': 'multiply', '/': 'divide'}
+                        if key_names is not None:
                             for ch in text:
-                                pyautogui.press(_CALC_OPS.get(ch, ch))
+                                pyautogui.press(key_names.get(ch, ch))
                         elif text.isascii():
                             pyautogui.write(text, interval=0.03)
                         else:
