@@ -23,7 +23,7 @@ from urllib.parse import urlparse
 
 from .. import config
 from ..core.verdict import Outcome
-from ..core.known_apps import get_apps_by_category
+from ..core.known_apps import APP_FACTS, get_apps_by_category
 
 logger = logging.getLogger("desktop_automation")
 
@@ -56,15 +56,6 @@ def _extract_domain(url_or_text: str) -> str | None:
     host = urlparse(raw).hostname or ""
     return host.removeprefix("www.").lower() or None
 
-
-# Strips the trailing browser-name suffix from an OS window title to recover
-# the underlying page <title>. Handles -, en-dash, em-dash separators and
-# Chrome/Chromium/Brave/Edge/Opera/Vivaldi.
-_BROWSER_WINDOW_SUFFIX_RE = re.compile(
-    r'\s*[-–—]\s*(Google\s+Chrome|Chromium|Brave(?:\s+Browser)?|'
-    r'Microsoft\s*Edge|Edge|Opera|Vivaldi)\s*$',
-    re.IGNORECASE,
-)
 
 _BROWSER_INTENT_PATTERNS = re.compile(
     r'\b(visit|browse|web\s*page|website|login\s+to|sign\s+in\s+to|'
@@ -890,68 +881,20 @@ async def can_handle(goal: str) -> Tuple[bool, str]:
 from ..core.json_utils import extract_json_array as _extract_json_array
 
 
-# Map of browser name → list of (App Paths registry key, fallback exe paths).
-# Resolves explicit browser requests on Windows where Python's webbrowser
-# module doesn't auto-register named browsers.
-_BROWSER_EXE_HINTS = {
-    "chrome": (
-        "chrome.exe",
-        [
-            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-        ],
-        r"Google\Chrome\Application\chrome.exe",
-    ),
-    "firefox": (
-        "firefox.exe",
-        [
-            r"C:\Program Files\Mozilla Firefox\firefox.exe",
-            r"C:\Program Files (x86)\Mozilla Firefox\firefox.exe",
-        ],
-        None,
-    ),
-    "edge": (
-        "msedge.exe",
-        [
-            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-        ],
-        r"Microsoft\Edge\Application\msedge.exe",
-    ),
-    "brave": (
-        "brave.exe",
-        [
-            r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
-            r"C:\Program Files (x86)\BraveSoftware\Brave-Browser\Application\brave.exe",
-        ],
-        r"BraveSoftware\Brave-Browser\Application\brave.exe",
-    ),
-    "opera": (
-        "opera.exe",
-        [
-            r"C:\Program Files\Opera\opera.exe",
-            r"C:\Program Files (x86)\Opera\opera.exe",
-        ],
-        None,
-    ),
-    "safari": ("safari.exe", [], None),
-}
-
-
 def _find_browser_executable(name: str) -> Optional[str]:
     """Locate a named browser's .exe on Windows.
 
     Lookup order: shutil.which (PATH) → registry App Paths
     (HKLM/HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\X.exe)
-    → well-known Program Files paths + LOCALAPPDATA fallback.
+    → the install paths listed for it → LOCALAPPDATA fallback.
     Returns absolute path or None. No-op on non-Windows."""
     import sys, os, shutil
     if not sys.platform.startswith("win"):
         return None
-    hint = _BROWSER_EXE_HINTS.get(name)
-    if not hint:
+    facts = APP_FACTS.get(name)
+    if not facts or not facts.exe:
         return None
-    exe_name, fallback_paths, localappdata_subpath = hint
+    exe_name = facts.exe
 
     # 1. PATH
     found = shutil.which(exe_name)
@@ -974,14 +917,14 @@ def _find_browser_executable(name: str) -> Optional[str]:
         pass
 
     # 3. Well-known install paths
-    for p in fallback_paths:
+    for p in facts.install_paths:
         if os.path.isfile(p):
             return p
 
     # 4. LOCALAPPDATA (per-user install)
     local_app = os.environ.get("LOCALAPPDATA", "")
-    if local_app and localappdata_subpath:
-        candidate = os.path.join(local_app, localappdata_subpath)
+    if local_app and facts.user_install_path:
+        candidate = os.path.join(local_app, facts.user_install_path)
         if os.path.isfile(candidate):
             return candidate
 
@@ -1271,11 +1214,11 @@ async def _execute_browser_task(goal: str, llm_func, *, _from_planner: bool = Fa
             url = 'https://' + url
         return await browser_automation.extract_text(url)
 
-    # Simple shortcut: web search → open Google URL in user's real browser
+    # Simple shortcut: web search → open the search page in user's real browser
     # Uses webbrowser.open(), not Playwright — user sees results in their actual browser,
     # no headless rendering, no CAPTCHA, no Playwright subprocess deadlock on Windows.
     # Skip when called from planner — the search should target the page loaded
-    # by a prior step (e.g. "search for X" on Wikipedia), not Google.
+    # by a prior step (e.g. "search for X" on Wikipedia), not a search engine.
     if not _from_planner:
         search_match = re.match(
             rf'^search\s+(?:for\s+|on\s+(?:the\s+)?(?:web|google|internet|{_BROWSER_ALT})\s+(?:for\s+)?)?(.+?)(?:\s+on\s+(?:{_BROWSER_ALT}|the\s+web|google|internet))?$',
@@ -1286,10 +1229,10 @@ async def _execute_browser_task(goal: str, llm_func, *, _from_planner: bool = Fa
             import webbrowser
             query = search_match.group(1).strip()
             if query:
-                url = f"https://www.google.com/search?q={quote_plus(query)}"
+                url = config.SEARCH_URL.replace("{query}", quote_plus(query))
                 logger.info(f"[DA] Browser search shortcut: '{query}' → {url}")
                 webbrowser.open(url)
-                return f"Opened Google search for '{query}'"
+                return f"Opened a web search for '{query}'"
 
     # ── Cache check: try cached steps before calling LLM planner ──────
     from . import step_cache as _step_cache

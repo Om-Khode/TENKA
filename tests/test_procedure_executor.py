@@ -304,12 +304,19 @@ class TestDefaultBrowser(unittest.TestCase):
             self.assertEqual(pe._default_browser(), "firefox")
             mock_get.assert_called_once_with("default_browser")
 
-    def test_falls_back_to_chrome(self):
-        with patch("assistant.preferences.get_preference", return_value=None):
+    def test_without_a_preference_uses_the_windows_default(self):
+        with patch("assistant.preferences.get_preference", return_value=None), \
+             patch.object(pe, "_windows_default_browser", return_value="firefox"):
+            self.assertEqual(pe._default_browser(), "firefox")
+
+    def test_falls_back_when_windows_will_not_say(self):
+        with patch("assistant.preferences.get_preference", return_value=None), \
+             patch.object(pe, "_windows_default_browser", return_value=None):
             self.assertEqual(pe._default_browser(), "chrome")
 
     def test_falls_back_on_error(self):
-        with patch("assistant.preferences.get_preference", side_effect=RuntimeError("DB not init")):
+        with patch("assistant.preferences.get_preference", side_effect=RuntimeError("DB not init")), \
+             patch.object(pe, "_windows_default_browser", return_value=None):
             self.assertEqual(pe._default_browser(), "chrome")
 
     def test_browser_names_is_config(self):

@@ -1094,6 +1094,12 @@ NOTCH_AUTOHIDE: bool = _runtime_setting(
                      "Notch", "toggle", order=90),
 )
 
+# ─── Web search ───────────────────────────────────────────────────────
+SEARCH_URL: str = _runtime_setting(
+    "search_url", "https://www.google.com/search?q={query}", cast=str,
+    description="Address opened for a web search. {query} is replaced with the search words.",
+)
+
 # ─── Event monitor settings ───────────────────────────────────────────
 EVENT_MONITOR_ENABLED: bool = True
 EVENT_MONITOR_MAX_ACTIVE: int = 20
@@ -1140,6 +1146,7 @@ def reload_runtime_settings(only: "set[str] | None" = None) -> None:
     global VERIFY_VISION_FALLBACK, VERIFY_STRICT_TEXT_MATCH
     global VERIFY_MIN_CONFIDENCE, VERIFY_MAX_RETRIES
     global STUDIO_API_ENABLED, STUDIO_API_PORT, STUDIO_API_ORIGINS, STUDIO_UI_PATH
+    global SEARCH_URL
     global BROWSER_DOM_CACHE_TTL, NOTCH_POSITION, NOTCH_AUTOHIDE
     global BROWSER_DOM_MODE_ENABLED, BROWSER_DOM_TREE_TOKEN_BUDGET
     global BROWSER_PREFER_EXTENSION, BROWSER_EXTENSION_RPC_TIMEOUT
@@ -1212,6 +1219,7 @@ def reload_runtime_settings(only: "set[str] | None" = None) -> None:
     STUDIO_API_PORT = new_values.get("studio_api_port", STUDIO_API_PORT)
     STUDIO_API_ORIGINS = new_values.get("studio_api_origins", STUDIO_API_ORIGINS)
     STUDIO_UI_PATH = new_values.get("studio_ui_path", STUDIO_UI_PATH)
+    SEARCH_URL = new_values.get("search_url", SEARCH_URL)
 
     BROWSER_PREFER_EXTENSION = new_values.get("browser_prefer_extension", BROWSER_PREFER_EXTENSION)
     BROWSER_EXTENSION_RPC_TIMEOUT = new_values.get("browser_extension_rpc_timeout", BROWSER_EXTENSION_RPC_TIMEOUT)

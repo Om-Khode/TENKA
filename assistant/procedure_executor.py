@@ -157,8 +157,27 @@ def _is_browser_name(name: str) -> bool:
     return get_category(name) == "browser"
 
 
+def _windows_default_browser() -> str | None:
+    """The browser Windows opens web links with, or None if it will not say."""
+    from .core.known_apps import browser_from_command
+    try:
+        import winreg
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations"
+            r"\https\UserChoice",
+        ) as key:
+            prog_id = winreg.QueryValueEx(key, "ProgId")[0]
+        command = winreg.QueryValue(
+            winreg.HKEY_CLASSES_ROOT, rf"{prog_id}\shell\open\command")
+    except (ImportError, OSError):
+        return None
+    return browser_from_command(command)
+
+
 def _default_browser() -> str:
-    """Return the user's preferred browser name, falling back to 'chrome'."""
+    """The user's preferred browser, else the one Windows opens links with."""
+    from .core.known_apps import FALLBACK_BROWSER
     try:
         from . import preferences
         pref = preferences.get_preference("default_browser")
@@ -166,7 +185,7 @@ def _default_browser() -> str:
             return pref["value"].lower().strip()
     except Exception:
         pass
-    return "chrome"
+    return _windows_default_browser() or FALLBACK_BROWSER
 
 
 # ─── Window Context ──────────────────────────────────────────────────────────

@@ -242,7 +242,11 @@ def _parse_intent_response(raw: str, original_text: str) -> IntentResult:
 # ─── Post-Classification Corrections ────────────────────────────────────────
 
 # Pattern: "verb ... on/in [app_name]" — should never be find_and_click
-from .core.known_apps import KNOWN_APPS as _KNOWN_APPS_INTENT, get_apps_by_category as _get_apps_by_cat
+from .core.known_apps import (
+    DESKTOP_APP_NAMES as _DESKTOP_APP_NAMES,
+    KNOWN_APPS as _KNOWN_APPS_INTENT,
+    get_apps_by_category as _get_apps_by_cat,
+)
 
 _app_names_for_re = sorted(
     (name for entry in _KNOWN_APPS_INTENT.items()
@@ -251,8 +255,11 @@ _app_names_for_re = sorted(
 )
 _APP_TARGETED_RE = re.compile(
     r'\b(?:on|in|from|with|using)\s+'
-    r'(' + '|'.join(re.escape(n) for n in _app_names_for_re)
-    + r'|calculator|settings|file\s*explorer|word|excel|powerpoint)\b',
+    r'(' + '|'.join(
+        [re.escape(n) for n in _app_names_for_re]
+        # "file explorer" is also said, and typed, as one word.
+        + [r'\s*'.join(map(re.escape, n.split())) for n in _DESKTOP_APP_NAMES]
+    ) + r')\b',
     re.IGNORECASE,
 )
 
