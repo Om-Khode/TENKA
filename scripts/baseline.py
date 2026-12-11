@@ -88,7 +88,7 @@ def _run_one(path: pathlib.Path) -> dict:
         proc = subprocess.run(
             [sys.executable, "-m", "pytest", str(path), "-q",
              "-p", "no:cacheprovider", "--tb=no"],
-            cwd=_ROOT, capture_output=True, text=True,
+            cwd=_ROOT, capture_output=True, text=True, errors="replace",
             timeout=PER_FILE_TIMEOUT,
         )
         out = (proc.stdout or "") + (proc.stderr or "")
@@ -203,19 +203,21 @@ def _marker_audit() -> list[tuple[str, list[str]]]:
     return offenders
 
 
-def _read_ledger() -> dict[str, str]:
+def _read_ledger(ledger: pathlib.Path | None = None) -> dict[str, str]:
     """Previous statuses, by filename. Empty when there is no ledger yet."""
-    if not LEDGER.exists():
+    ledger = ledger or LEDGER
+    if not ledger.exists():
         return {}
     known = {}
-    for line in LEDGER.read_text(encoding="utf-8").splitlines():
+    for line in ledger.read_text(encoding="utf-8").splitlines():
         m = re.match(r"\|\s*`?(test_[\w.]+\.py)`?\s*\|\s*(\w+)\s*\|", line)
         if m:
             known[m.group(1)] = m.group(2)
     return known
 
 
-def _write_ledger(rows: list[dict], offenders) -> None:
+def _write_ledger(rows: list[dict], offenders,
+                  ledger: pathlib.Path | None = None) -> None:
     by_status: dict[str, list[dict]] = {}
     for r in rows:
         by_status.setdefault(r["status"], []).append(r)
@@ -290,7 +292,7 @@ def _write_ledger(rows: list[dict], offenders) -> None:
         f"{r['errored']} | {r['skipped']} | {r['seconds']} |"
         for r in sorted(rows, key=lambda r: r["file"])
     ]
-    LEDGER.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (ledger or LEDGER).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def main() -> int:
@@ -303,6 +305,9 @@ def main() -> int:
     ap.add_argument("--check", action="store_true",
                     help="compare against the ledger and write nothing")
     ap.add_argument("--json", type=pathlib.Path, help="also dump raw results here")
+    ap.add_argument("--ledger", type=pathlib.Path,
+                    help="read and write this ledger instead of tests/BASELINE.md "
+                         "(CI keeps its own: another machine, other failures)")
     args = ap.parse_args()
 
     if args.files:
@@ -343,7 +348,8 @@ def main() -> int:
               file=sys.stderr)
         args.check = True
 
-    known = _read_ledger()
+    ledger = args.ledger or LEDGER
+    known = _read_ledger(ledger)
     rows, regressions = [], []
 
     for i, path in enumerate(paths, 1):
@@ -354,7 +360,8 @@ def main() -> int:
         if was and was == "GREEN" and r["status"] != "GREEN":
             flag = f"  <-- REGRESSION (was {was})"
             regressions.append(r)
-        elif was is None and r["status"] != "GREEN" and known:
+        elif was is None and known and r["status"] not in (
+                "GREEN", "SKIPPED", "DESELECTED"):
             flag = "  <-- NEW FILE, not green"
             regressions.append(r)
         print(f"[{i:3}/{len(paths)}] {r['status']:8} {r['file']:52} "
@@ -363,8 +370,8 @@ def main() -> int:
     offenders = _marker_audit()
 
     if not args.check:
-        _write_ledger(rows, offenders)
-        print(f"\nledger written: {LEDGER.relative_to(_ROOT)}")
+        _write_ledger(rows, offenders, ledger)
+        print(f"\nledger written: {ledger}")
     if args.json:
         args.json.write_text(json.dumps(rows, indent=2), encoding="utf-8")
 
