@@ -82,6 +82,13 @@ _NO_TESTS = re.compile(r"no tests ran", re.I)
 _DESELECTED = re.compile(r"\d+ deselected", re.I)
 
 
+def _text(partial: str | bytes | None) -> str:
+    """What a killed process had printed: text on Windows, bytes on POSIX."""
+    if isinstance(partial, bytes):
+        return partial.decode(errors="replace")
+    return partial or ""
+
+
 def _run_one(path: pathlib.Path) -> dict:
     started = time.monotonic()
     try:
@@ -95,8 +102,7 @@ def _run_one(path: pathlib.Path) -> dict:
         rc = proc.returncode
         timed_out = False
     except subprocess.TimeoutExpired as e:
-        out = ((e.stdout or b"").decode(errors="replace")
-               + (e.stderr or b"").decode(errors="replace"))
+        out = _text(e.stdout) + _text(e.stderr)
         rc = -1
         timed_out = True
 

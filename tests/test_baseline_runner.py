@@ -329,3 +329,15 @@ def test_a_new_failing_file_is_a_regression(tmp_path, monkeypatch):
 
     assert _main(monkeypatch, "--all-i-know-what-this-does",
                  "--ledger", str(other)) == 1
+
+
+@pytest.mark.parametrize("partial", ["some output", b"some output", None])
+def test_a_hang_that_printed_something_is_still_reported(monkeypatch, tmp_path,
+                                                         partial):
+    """Windows hands back text from a killed process, POSIX hands back bytes."""
+    def _hang(*args, **kwargs):
+        raise baseline.subprocess.TimeoutExpired(
+            "pytest", 1, output=partial, stderr=partial)
+
+    monkeypatch.setattr(baseline.subprocess, "run", _hang)
+    assert baseline._run_one(tmp_path / "test_whatever.py")["status"] == "HUNG"
