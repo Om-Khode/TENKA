@@ -49,6 +49,23 @@ def detect_messaging_service(requires: list[str]) -> str | None:
     return None
 
 
+def add_messaging_package(requires: list[str], slug: str | None) -> list[str]:
+    """`requires`, plus a messaging service's package when the task is named
+    for that service but the router left the package out.
+
+    Without it a script gets no bridge, and reports that the service was never
+    paired. A slug is `<service>_<action>` or `<verb>_<service>_...`, so only
+    its first two words count.
+    """
+    if not slug or detect_messaging_service(requires):
+        return requires
+    words = slug.lower().split("_")[:2]
+    for package, service in _sr.DEVICE_AUTH_PACKAGE_MAP.items():
+        if service in words:
+            return requires + [package]
+    return requires
+
+
 def _check_service_blocklist(code: str, service: str | None) -> str | None:
     """
     Check if generated code contains blocked actions for the detected service.

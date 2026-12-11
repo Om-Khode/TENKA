@@ -903,13 +903,8 @@ Full entry: [TENKA_Known_Issues_Archive.md](./TENKA_Known_Issues_Archive.md) (se
 
 ---
 
-## KI-65: Reading messages sometimes asks to pair a service that is already connected
+## KI-65: ~~Reading messages sometimes asks to pair a service that is already connected~~ FIXED
 
-**Priority:** Medium
-**Discovered:** 2026-12-11, live test
+**Priority:** was Medium (fixed; see the archived entry)
 
-**Symptom:** "read my latest whatsapp messages" answered "I need to set up Whatsapp first" while WhatsApp was connected. The same command had worked earlier.
-
-**Root cause:** the messaging bridge address is passed to a script only when the routing model lists the service's package in `requires` (`code_executor/routing.py`, `detect_messaging_service`). That time it listed a different package, so the saved script found no bridge and reported that pairing was needed. The pairing flow then opened a second connection without checking for an existing one.
-
-**Shape of a fix:** decide whether a script needs the bridge from what is already known, such as the script using it or its saved service, not only from the model's list. Skip pairing when the service is connected.
+Full entry: [TENKA_Known_Issues_Archive.md](./TENKA_Known_Issues_Archive.md) (search `KI-65`).

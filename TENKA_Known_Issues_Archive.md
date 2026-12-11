@@ -1712,3 +1712,17 @@ users on the most dangerous path in the system. The project rule -- TTS under
 **Also fixed before merge:** a chat identified by a hidden ID rather than a phone number had that ID passed on as the number. The adapter now translates it, and offers no reply address when it cannot.
 
 ---
+
+## KI-65: ~~Reading messages sometimes asks to pair a service that is already connected~~ FIXED
+
+**Priority:** Medium
+**Discovered:** 2026-12-11, live test
+**Status:** fixed, 2026-12-11.
+
+**Symptom:** "read my latest whatsapp messages" answered "I need to set up Whatsapp first" while WhatsApp was connected. The same command had worked earlier.
+
+**Root cause:** the messaging bridge was passed to a script only when the routing model listed the service's package in `requires`. That time it listed a different package, so the saved script found no bridge and reported that pairing was needed. The pairing flow then opened a second connection without checking for an existing one.
+
+**Fixed:** a task whose template name names a messaging service gets that service's package, whatever the model listed. A script that asks to pair a service which is already connected no longer starts pairing.
+
+---

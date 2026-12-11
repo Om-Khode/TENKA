@@ -45,6 +45,7 @@ from .templates import (
 )
 from .routing import (
     detect_service_from_packages, get_oauth_env_map, detect_messaging_service,
+    add_messaging_package,
     _check_service_blocklist, _route_goal, _ensure_packages,
     TIER2_ALLOWED_PACKAGES, _IMPORT_TO_PACKAGE,
 )
@@ -65,6 +66,7 @@ from ._utils import (
     _needs_retry, _is_scope_error,
     _strip_code_fences, _syntax_check, _sanitize_oauth_imports,
     _process_oauth_sentinel, _process_device_auth_sentinel,
+    _parse_device_auth_sentinel,
     _detect_app_not_running, _looks_truncated,
     _pre_gen_search, _search_and_fetch,
     _clean_error_for_user,
@@ -237,6 +239,11 @@ async def _execute_code_task(goal: str, llm_func, tts_func=None,
                 if hp not in requires:
                     requires.append(hp)
             logger.info(f"[CODE] Merged hint packages: {requires}")
+
+        _routed = requires
+        requires = add_messaging_package(requires, slug)
+        if requires != _routed:
+            logger.info(f"[CODE] '{slug}' needs the messaging bridge: {requires}")
 
         if requires:
             ok, err = _ensure_packages(requires)
@@ -422,6 +429,15 @@ async def _execute_code_task(goal: str, llm_func, tts_func=None,
                 return sig
 
         if result.startswith("NEEDS_DEVICE_AUTH|"):
+            asked = _parse_device_auth_sentinel(result)
+            if asked:
+                from ..io import messaging_bridge
+                # Pairing again would open a second connection over the first.
+                if messaging_bridge.is_connected(asked["service"]):
+                    logger.warning("[CODE] Script asked to pair a service "
+                                   "that is already connected")
+                    return (f"{asked['service'].title()} is already connected, "
+                            "but I couldn't use it just then. Try again.")
             sig = _process_device_auth_sentinel(result)
             if sig:
                 return sig
