@@ -1,6 +1,6 @@
 """Numbers and folder names in the docs match the code.
 
-Reads files only. CLAUDE.md and ARCHITECTURE.md are checked when present.
+Reads files only.
 """
 
 import re
@@ -13,12 +13,11 @@ from assistant import config
 from assistant.storage.db import Database
 
 ROOT = Path(__file__).resolve().parents[1]
-PUBLIC = [
+DOCS = [
+    "CLAUDE.md", "ARCHITECTURE.md",
     "TENKA_Architecture.md", "README.md", "CONTRIBUTING.md",
     ".claude/rules/storage.md", ".claude/rules/llm-and-intents.md",
 ]
-LOCAL = ["CLAUDE.md", "ARCHITECTURE.md"]
-DOCS = PUBLIC + [name for name in LOCAL if (ROOT / name).is_file()]
 
 
 def _text(name):
@@ -48,12 +47,11 @@ def test_every_stated_number_is_true(fact):
     pattern, truth = FACTS[fact]
     stated = [(name, int(found)) for name in DOCS
               for found in re.findall(pattern, _text(name), re.IGNORECASE)]
-    assert [n for n, _ in stated if n in PUBLIC], f"no public doc states {fact}"
+    assert stated, f"no doc states {fact}"
     assert [(n, v) for n, v in stated if v != truth()] == []
 
 
-@pytest.mark.parametrize("name", ["TENKA_Architecture.md", *[
-    n for n in ["ARCHITECTURE.md"] if (ROOT / n).is_file()]])
+@pytest.mark.parametrize("name", ["TENKA_Architecture.md", "ARCHITECTURE.md"])
 def test_every_package_is_in_the_folder_map(name):
     packages = [p.name for p in (ROOT / "assistant").iterdir()
                 if p.is_dir() and p.name != "__pycache__"
