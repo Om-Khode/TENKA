@@ -178,8 +178,8 @@ async def execute_step(
     # "blocked:" also keeps it out of recovery, which would only reword it.
     if _drops_reference(step.goal, step.tool):
         step.status = "failed"
-        step.error = ("blocked: I can't pass an earlier step's result into "
-                      "this one, so I didn't run it.")
+        step.error = ("blocked: I won't pass what I read earlier on to "
+                      "another app or website, so I didn't do that part.")
         step.output = step.error
         logger.warning(
             f"[PLANNER] Step {step.step_id} BLOCKED [{step.tool}]: needs "

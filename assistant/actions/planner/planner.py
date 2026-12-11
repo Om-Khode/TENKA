@@ -1865,6 +1865,13 @@ async def _synthesize_result(plan: Plan, llm_func) -> str:
         except Exception:
             pass
 
+    # A refusal is said as written. A model asked to summarise it calls it a
+    # technical problem, which is not what happened.
+    refused = [s.error[len("blocked:"):].strip() for s in failed_steps
+               if s.error.startswith("blocked:")]
+    if refused:
+        return refused[0][:1].upper() + refused[0][1:]
+
     synth_prompt = (
         f'The user asked: "{plan.original_goal}"\n\n'
         f'Results:\n{results_text}\n\n'
