@@ -14,13 +14,20 @@ import psutil
 logger = logging.getLogger("code_executor")
 
 
-def _volume_percent() -> int:
+def speakers():
+    """The default speakers' volume control, in TENKA's own process."""
     import comtypes
     from pycaw.pycaw import AudioUtilities
 
-    comtypes.CoInitialize()  # this may be a thread that has not used COM yet
-    endpoint = AudioUtilities.GetSpeakers().EndpointVolume
-    return round(endpoint.GetMasterVolumeLevelScalar() * 100)
+    try:
+        comtypes.CoInitialize()  # this may be a thread that has not used COM yet
+    except OSError:  # it already has, in its own way
+        pass
+    return AudioUtilities.GetSpeakers().EndpointVolume
+
+
+def _volume_percent() -> int:
+    return round(speakers().GetMasterVolumeLevelScalar() * 100)
 
 
 def _battery_percent() -> int | None:
