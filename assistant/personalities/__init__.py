@@ -104,7 +104,6 @@ class PersonalityLoader:
     def get_feature_flags(self) -> dict[str, bool]:
         return {
             "sycophancy_filter": self._traits_config.get("sycophancy_filter", False),
-            "wellbeing_checkin": self._traits_config.get("wellbeing_checkin", False),
         }
 
     def get_responses(self) -> dict[str, list[str]]:

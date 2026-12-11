@@ -11,7 +11,6 @@
   "has_modifiers": false,
   "terse": true,
   "sycophancy_filter": false,
-  "wellbeing_checkin": false,
   "reflection_hints": {
     "identity": "A concise, no-personality assistant focused on efficiency.",
     "drift_check": "Did I add unnecessary personality or flair? Responses should be dry and direct.",
