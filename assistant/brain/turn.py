@@ -87,24 +87,24 @@ async def run_turn(
 
     # The one place a stop is forgotten. Everything after this, thinking time
     # included, is this turn's, so nothing further down may clear the flag.
-    abort.new_turn()
+    with abort.turn():
+        # Order is the contract. See the module docstring for why each position
+        # is where it is, and `main.py`'s own comment for the review that found
+        # it.
+        principal_token = set_principal(principal)
+        raise_token = set_raise_context(raise_context)
+        # Grants LAST. Nothing may be added between this line and the `try`.
+        grants_token = set_grants(grants)
 
-    # Order is the contract. See the module docstring for why each position is
-    # where it is, and `main.py`'s own comment for the review that found it.
-    principal_token = set_principal(principal)
-    raise_token = set_raise_context(raise_context)
-    # Grants LAST. Nothing may be added between this line and the `try`.
-    grants_token = set_grants(grants)
-
-    try:
-        return await work()
-    finally:
-        # Reverse order, grants first: the window in which grants are installed
-        # is closed before anything else is touched.
-        current_grants.reset(grants_token)
-        current_raise_context.reset(raise_token)
-        current_principal.reset(principal_token)
-        logger.debug(f"[BRAIN] {label}: authority reset")
+        try:
+            return await work()
+        finally:
+            # Reverse order, grants first: the window in which grants are
+            # installed is closed before anything else is touched.
+            current_grants.reset(grants_token)
+            current_raise_context.reset(raise_token)
+            current_principal.reset(principal_token)
+            logger.debug(f"[BRAIN] {label}: authority reset")
 
 
 async def run_local_intent(

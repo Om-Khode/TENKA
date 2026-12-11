@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from contextlib import contextmanager
 from typing import Callable
 
 logger = logging.getLogger("abort")
@@ -29,6 +30,8 @@ class AbortController:
         self._aborted = False
         self._reason: str | None = None
         self._tasks: set[str] = set()
+        self._turns: set[object] = set()
+        self._stopped_turns: set[object] = set()
         self._last_reset_ts: float = time.time()
         self._subscribers: list[Callable[[str], None]] = []
 
@@ -51,10 +54,29 @@ class AbortController:
         raise UserAborted(reason)
 
     def new_turn(self) -> None:
-        """Forget a stop left over from an earlier turn. Kept while a task is
-        still running, because that task has yet to read it."""
-        if not self.has_tasks():
-            self.reset()
+        """Forget a stop left over from an earlier turn. Kept while a task, or
+        a turn it was aimed at, is still running: that one has yet to read
+        it."""
+        with self._lock:
+            if self._tasks or self._stopped_turns:
+                return
+        self.reset()
+
+    @contextmanager
+    def turn(self):
+        """Bracket one turn. Turns can overlap (a scheduled one may start while
+        she is still thinking about yours), so a stop is remembered against
+        every turn running when it was pressed."""
+        self.new_turn()
+        mine = object()
+        with self._lock:
+            self._turns.add(mine)
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._turns.discard(mine)
+                self._stopped_turns.discard(mine)
 
     def request_abort(self, reason: str = "user") -> None:
         # Subscribers (e.g. stop_streaming + the STOPPED status) fire on EVERY call,
@@ -69,6 +91,7 @@ class AbortController:
             if not already:
                 self._aborted = True
                 self._reason = reason
+            self._stopped_turns |= self._turns
             subs = list(self._subscribers)
         logger.info("[abort] requested: %s%s", reason, " (repeat)" if already else "")
         for cb in subs:

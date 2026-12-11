@@ -22,6 +22,7 @@ from ... import config
 from . import playback
 from .sentence_buffer import SentenceBuffer
 from .tts import (
+    synthesize,
     _format_for_tts,
     _preprocess_for_speech,
     _pipeline,
@@ -156,14 +157,7 @@ async def _tts_worker(
                 from .tts import _pipeline as _refreshed
                 pipeline = _refreshed
 
-            def _generate(p=pipeline, t=text, v=voice, s=speed):
-                chunks = []
-                for _, _, audio in p(t, voice=v, speed=s):
-                    if audio is not None:
-                        chunks.append(audio)
-                return np.concatenate(chunks) if chunks else None
-
-            audio = await asyncio.to_thread(_generate)
+            audio = await asyncio.to_thread(synthesize, pipeline, text, voice, speed)
             if audio is None:
                 logger.error(f"[streaming] Kokoro returned no audio for: {text[:50]}")
                 continue

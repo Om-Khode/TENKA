@@ -1436,14 +1436,11 @@ async def run_pipeline(bridge: UnityBridge, from_wake_word: bool = False):
         # ECAPA runs in ~50-100ms, Whisper in ~300-500ms.
         # Running in parallel means verification is "free" — hidden by Whisper latency.
         if config.SPEAKER_VERIFY_ENABLED and speaker_verify.is_enrolled():
-            import concurrent.futures
             _stt_start = _time.monotonic()
-            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-                sv_future = pool.submit(speaker_verify.verify, audio)
-                stt_future = pool.submit(transcribe, audio)
-
-                sv_result = sv_future.result()
-                transcription = stt_future.result()
+            sv_result, transcription = await asyncio.gather(
+                asyncio.to_thread(speaker_verify.verify, audio),
+                asyncio.to_thread(transcribe, audio),
+            )
             _stt_ms = int((_time.monotonic() - _stt_start) * 1000)
 
             if not sv_result["is_owner"]:
@@ -1459,7 +1456,7 @@ async def run_pipeline(bridge: UnityBridge, from_wake_word: bool = False):
                 return
         else:
             _stt_start = _time.monotonic()
-            transcription = transcribe(audio)
+            transcription = await asyncio.to_thread(transcribe, audio)
             _stt_ms = int((_time.monotonic() - _stt_start) * 1000)
 
         if not transcription.strip():
@@ -3984,7 +3981,7 @@ async def _follow_up_listen() -> tuple[str, int | None]:
             )
             return "", None
     _stt_start = _time.monotonic()
-    text = transcribe(audio).strip()
+    text = (await asyncio.to_thread(transcribe, audio)).strip()
     _stt_ms = int((_time.monotonic() - _stt_start) * 1000)
     if not text:
         return "", None

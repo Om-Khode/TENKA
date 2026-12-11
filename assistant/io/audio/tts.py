@@ -16,7 +16,9 @@ anime-style character voice across all emotions. Kokoro's native speed
 param handles emotional pacing. No librosa dependency.
 """
 
+import asyncio
 import logging
+import threading
 import numpy as np
 import sounddevice as sd
 import warnings
@@ -325,6 +327,18 @@ def _publish_reply(text: str) -> None:
         logger.warning("[tts] reply not published: %s", type(e).__name__)
 
 
+# One voice model, and more than one thread may ask it to speak.
+_synthesis_lock = threading.Lock()
+
+
+def synthesize(pipeline, text: str, voice: str, speed: float):
+    """The audio for `text`, or None. Blocks for seconds: call it off the loop."""
+    with _synthesis_lock:
+        chunks = [audio for _, _, audio in pipeline(text, voice=voice, speed=speed)
+                  if audio is not None]
+    return np.concatenate(chunks) if chunks else None
+
+
 async def speak(text: str, bridge=None, emotion: str = "neutral",
                 publish: bool = True, private: bool = False) -> bool:
     """
@@ -406,21 +420,16 @@ async def speak(text: str, bridge=None, emotion: str = "neutral",
             _current_voice = voice
 
         # ─── Generate audio using Kokoro ──────────────────────────────────
-        audio_chunks = []
-        for _, _, audio in pipeline(text, voice=voice, speed=speed):
-            if audio is not None:
-                audio_chunks.append(audio)
+        full_audio = await asyncio.to_thread(synthesize, pipeline, text, voice, speed)
 
-        if not audio_chunks:
+        if full_audio is None:
             logger.error("Kokoro returned no audio")
             return False
 
-        # Concatenate all audio chunks
-        full_audio = np.concatenate(audio_chunks)
-
         # ─── Vocal voice post-processing ──────────────────────────────────
         if config.VOCAL_VOICE_ENABLED:
-            full_audio = process_vocal_voice(
+            full_audio = await asyncio.to_thread(
+                process_vocal_voice,
                 full_audio, sr=config.TTS_SAMPLE_RATE, emotion=emotion
             )
 
