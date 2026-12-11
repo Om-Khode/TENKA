@@ -91,14 +91,3 @@ def test_with_the_token_it_answers(adapter, server, method, path):
 def test_the_token_is_long_and_random():
     assert len(mb.get_token()) >= 32
 
-
-def test_a_saved_script_from_before_the_token_is_not_reused(tmp_path, monkeypatch):
-    from assistant.code_executor import templates
-
-    monkeypatch.setattr(templates, "_templates_dir", lambda: tmp_path)
-    old = "port = os.environ.get('MESSAGING_BRIDGE_PORT')\n"
-    new = old + "token = os.environ.get('MESSAGING_BRIDGE_TOKEN')\n"
-    (tmp_path / "chat_old.py").write_text("# version: 2\n" + old, encoding="utf-8")
-    (tmp_path / "chat_new.py").write_text("# version: 2\n" + new, encoding="utf-8")
-    assert templates._load_template("chat_old") == (None, "")
-    assert templates._load_template("chat_new")[0] == new

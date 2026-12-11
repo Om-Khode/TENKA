@@ -87,14 +87,14 @@
       "env_aliases": {},
       "developer_url": null,
       "script_actions": ["read_messages", "list_chats", "get_contacts"],
-      "router_hint": "WhatsApp messages -> neonize. Uses messaging bridge HTTP API."
+      "router_hint": "WhatsApp messages -> neonize."
     }
   },
   "generic_constructor_names": ["Client"],
   "generic_router_hints": [
-    "System audio (volume/mute) -> pycaw.",
+    "Volume, mute, memory, processor, battery, disk space, running programs -> no package.",
     "Weather/generic HTTP -> requests.",
-    "Telegram messages -> telethon. Uses messaging bridge HTTP API.",
+    "Telegram messages -> telethon.",
     "Image processing, color detection, pixel analysis, grid sampling, contour detection, HSV classification -> opencv-python + numpy. NEVER use Pillow/PIL for image analysis -- always use opencv-python."
   ]
 }

@@ -9,7 +9,9 @@ logger = logging.getLogger("code_executor")
 
 from ._utils import _syntax_check
 
-_SCHEMA_VERSION = 2
+# 3: a template records the kind of run it was written for. Older ones were
+# written for a script that could reach everything, so they are not reused.
+_SCHEMA_VERSION = 3
 
 
 def _templates_dir() -> Path:
@@ -19,7 +21,7 @@ def _templates_dir() -> Path:
     return d
 
 def _read_template_file(path: Path, slug: str) -> tuple[str, str, dict]:
-    """Read and parse a template file, stripping version/goal/params headers.
+    """Read and parse a template file, stripping version/kind/goal/params headers.
 
     Returns (code, stored_goal, stored_params). Empty defaults if a header
     is missing. Malformed # PARAMS: JSON yields {} and logs a warning.
@@ -30,6 +32,8 @@ def _read_template_file(path: Path, slug: str) -> tuple[str, str, dict]:
     if text.startswith("# version: "):
         first_newline = text.index("\n")
         text = text[first_newline + 1:]
+    if text.startswith("# KIND: "):
+        text = text[text.index("\n") + 1:]
     if text.startswith("# GOAL: "):
         first_newline = text.index("\n")
         stored_goal = text[8:first_newline].strip()
@@ -81,38 +85,38 @@ def _find_legacy_template(slug: str, tdir: Path) -> Path | None:
     return None
 
 
-def _predates_bridge_token(code: str) -> bool:
-    """A saved bridge script that sends no token can only be refused."""
-    return "MESSAGING_BRIDGE_PORT" in code and "MESSAGING_BRIDGE_TOKEN" not in code
+def _saved_for(path: Path, kind: str) -> bool:
+    """Was this template saved, in the current format, for this kind of run?"""
+    with open(path, encoding="utf-8") as f:
+        return (f.readline() == f"# version: {_SCHEMA_VERSION}\n"
+                and f.readline() == f"# KIND: {kind}\n")
 
 
-def _load_template(slug: str) -> tuple[str | None, str]:
-    """Returns (code, stored_goal). Code is None if no template exists.
-    Handles versioned (# version: N) and legacy (no version header) formats.
-    Falls back to legacy service-prefixed templates when category slug not found."""
+def _load_template(slug: str, kind: str) -> tuple[str | None, str]:
+    """Returns (code, stored_goal). Code is None if no usable template exists.
+
+    A template is only reused for the kind of run it was written for.
+    Falls back to legacy service-prefixed names when the slug is not found."""
     tdir = _templates_dir()
     path = tdir / f"{slug}.py"
-    if path.exists():
-        code, goal, _params = _read_template_file(path, slug)
-        if _predates_bridge_token(code):
+    if not path.exists():
+        path = _find_legacy_template(slug, tdir)
+        if path is None:
             return None, ""
-        return code, goal
+        logger.info(f"[CODE] Legacy fallback: '{slug}' → {path.name}")
+    if not _saved_for(path, kind):
+        logger.info(f"[CODE] Template '{path.stem}' was not saved for a {kind} run — not reused")
+        return None, ""
+    code, goal, _params = _read_template_file(path, slug)
+    return code, goal
 
-    legacy = _find_legacy_template(slug, tdir)
-    if legacy:
-        logger.info(f"[CODE] Legacy fallback: '{slug}' → {legacy.name}")
-        code, goal, _params = _read_template_file(legacy, slug)
-        if _predates_bridge_token(code):
-            return None, ""
-        return code, goal
 
-    return None, ""
-
-def _save_template(slug: str, code: str, goal: str = "", params: dict | None = None) -> None:
+def _save_template(slug: str, code: str, goal: str = "", params: dict | None = None,
+                   *, kind: str) -> None:
     if params:
         code = _parameterize_code(code, params)
     path = _templates_dir() / f"{slug}.py"
-    header = f"# version: {_SCHEMA_VERSION}\n"
+    header = f"# version: {_SCHEMA_VERSION}\n# KIND: {kind}\n"
     if goal:
         header += f"# GOAL: {goal}\n"
     if params:

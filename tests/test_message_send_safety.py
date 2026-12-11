@@ -161,7 +161,7 @@ def test_reading_is_left_to_the_script_path(adapter, slug, params):
 def test_the_orchestrator_asks_before_it_loads_or_writes_a_script():
     src = (_ROOT / "assistant" / "code_executor" / "orchestrator.py").read_text(
         encoding="utf-8")
-    assert src.index("messaging_send.handle(") < src.index("_load_template(slug)")
+    assert src.index("messaging_send.handle(") < src.index("_load_template(slug, kind)")
 
 
 # ─── The announcement and the answer ─────────────────────────────────────────

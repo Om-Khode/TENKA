@@ -28,15 +28,17 @@ class TemplateInfo:
     goal: str = ""
     params: dict = field(default_factory=dict)
     requires: list[str] = field(default_factory=list)
+    kind: str = ""
 
 
 # ─── Scan ──────────────────────────────────────────────────────────────────
 
+_KIND_RE = re.compile(r"\A# version: \d+\n# KIND: (\w+)\n")
 _IMPORT_RE = re.compile(r"^[ \t]*(?:import\s+([\w\.,\t ]+)|from\s+([\w\.]+)\s+import)", re.MULTILINE)
 
 
 def _parse_header(text: str, slug: str) -> tuple[str, str, dict]:
-    """Strip # version: / # GOAL: / # PARAMS: header lines.
+    """Strip # version: / # KIND: / # GOAL: / # PARAMS: header lines.
 
     Returns (code, goal, params). Malformed PARAMS yields {} + warning.
     """
@@ -46,6 +48,8 @@ def _parse_header(text: str, slug: str) -> tuple[str, str, dict]:
     goal = ""
     params: dict = {}
     if text.startswith("# version: "):
+        text = text[text.index("\n") + 1:]
+    if text.startswith("# KIND: "):
         text = text[text.index("\n") + 1:]
     if text.startswith("# GOAL: "):
         nl = text.index("\n")
@@ -101,7 +105,9 @@ def scan_templates(scripts_dir: Path) -> list[TemplateInfo]:
             continue
         code, goal, params = _parse_header(text, slug)
         requires = _infer_requires(code)
-        infos.append(TemplateInfo(slug=slug, goal=goal, params=params, requires=requires))
+        kind = _KIND_RE.match(text)
+        infos.append(TemplateInfo(slug=slug, goal=goal, params=params, requires=requires,
+                                  kind=kind.group(1) if kind else ""))
     return infos
 
 
@@ -161,16 +167,16 @@ def build_dynamic_examples(scripts_dir: Path) -> str:
         sanitized = _sanitize_goal(info.goal)
         if sanitized:
             lines.append(f"// {sanitized}")
-        json_line = _json.dumps(
-            {
-                "tier": 2,
-                "template_slug": info.slug,
-                "requires": info.requires,
-                "params": info.params,
-            },
-            separators=(",", ":"),
-        )
-        lines.append(json_line)
+        example = {
+            "tier": 2,
+            "template_slug": info.slug,
+            "requires": info.requires,
+            "params": info.params,
+        }
+        if info.kind:
+            example["needs_files"] = info.kind == "local"
+            example["needs_internet"] = info.kind == "online"
+        lines.append(_json.dumps(example, separators=(",", ":")))
     return "\n".join(lines)
 
 

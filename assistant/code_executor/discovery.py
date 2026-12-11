@@ -6,7 +6,7 @@ import re
 logger = logging.getLogger("code_executor")
 
 from .. import service_registry as _sr
-from .sandbox import _run_tier2
+from .runner import run_script
 from ._utils import _syntax_check, _sanitize_debug_output
 
 
@@ -694,8 +694,12 @@ def _strip_fields_param(code: str) -> str:
     return fixed
 
 
-def _run_discovery(code: str, env_vars: dict, error_category: str = "") -> str | None:
-    """Run the mechanical discovery script and return parsed results."""
+def _run_discovery(code: str, env_vars: dict, *, kind: str, service: str | None,
+                   error_category: str = "") -> str | None:
+    """Run the mechanical discovery script and return parsed results.
+
+    It runs as the same kind of run as the script it is helping to fix.
+    """
     discovery_code = _build_discovery_script(code, env_vars, error_category=error_category)
     if discovery_code is None:
         logger.info("[CODE] Discovery: could not build script")
@@ -707,7 +711,7 @@ def _run_discovery(code: str, env_vars: dict, error_category: str = "") -> str |
         logger.debug(f"[CODE] Discovery code:\n{discovery_code}")
         return None
 
-    result = _run_tier2(discovery_code, env_vars=env_vars, timeout=30)
+    result = run_script(discovery_code, kind, env_vars=env_vars, timeout=30, service=service)
 
     discovery_lines = [ln for ln in result.splitlines() if ln.strip().startswith("DISCOVERY:")]
     if not discovery_lines:
