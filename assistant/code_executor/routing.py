@@ -152,7 +152,9 @@ async def _route_goal(goal: str, llm_func, preference_hints: str = "") -> dict:
         if tier not in (1, 2, "gui"):
             tier = 1
         return {"tier": tier, "template_slug": data.get("template_slug") or None,
-                "requires": data.get("requires", []), "params": data.get("params", {}),
+                # Package names are not case-sensitive; the lists are lower case.
+                "requires": [str(p).lower() for p in data.get("requires") or []],
+                "params": data.get("params", {}),
                 "verification_needed": bool(data.get("verification_needed", False)),
                 "needs_files": _said_yes(data.get("needs_files")),
                 "needs_internet": _said_yes(data.get("needs_internet"))}
