@@ -78,10 +78,13 @@ def test_prompt_char_size_reasonable():
     bringing a catalogue row, a disambiguation rule and a few-shot, on a cap
     set before any of them existed. Re-set with headroom for a few more, and
     kept low enough that a pasted-in section still trips it.
+
+    Raised again to 13000 at 12.7k, for later intents and the rules that keep
+    quizzes and word games in chat.
     """
     prompt = config.INTENT_SYSTEM_PROMPT
-    assert len(prompt) < 11500, (
-        f"Prompt too large: {len(prompt)} chars (limit 11500). "
+    assert len(prompt) < 13000, (
+        f"Prompt too large: {len(prompt)} chars (limit 13000). "
         f"Did someone add verbose examples or a new section?"
     )
 
@@ -105,5 +108,9 @@ def test_the_catalogue_stays_one_line_per_intent():
         f"only in catalogue: {sorted(named - expected)}, "
         f"only in INTENTS: {sorted(expected - named)}"
     )
+    # Two rows have to say what they are not, which takes the room: a quiz
+    # with rules must not be planned, and closing TENKA is not closing Windows.
+    longer = {"small_talk": 320, "shutdown": 250}
     for ln in rows:
-        assert len(ln) <= 220, f"catalogue row is prose, not a row: {ln[:80]}..."
+        limit = longer.get(ln.split("|")[0].strip(), 220)
+        assert len(ln) <= limit, f"catalogue row is prose, not a row: {ln[:80]}..."
