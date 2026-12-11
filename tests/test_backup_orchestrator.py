@@ -259,20 +259,10 @@ def test_run_restore_extracts_archive(sandbox, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "SANDBOX_DIR", restore_target)
 
     orchestrator.run_restore(phrase)
+    assert orchestrator.apply_pending_restore() is True
 
     assert (restore_target / "memory" / "tenka.db").exists()
     assert (restore_target / "Notes" / "todo.md").exists()
-
-    # The connection must not survive the file swap underneath it — a
-    # stale connection writing through it afterward is how corruption
-    # happens. It stays closed (not reopened): other modules cache their
-    # own repo/Database reference at startup independent of this
-    # singleton (memory.py's _repo, etc.), so a fresh storage/db.py
-    # connection wouldn't reach them anyway — only a real process restart
-    # rebuilds every one of those correctly. The caller (backup_pending.py)
-    # requests a full shutdown instead of trying to keep going.
-    from assistant.storage.db import get_db
-    assert get_db() is None
 
 
 def test_run_restore_purges_stale_wal_sidecars(sandbox, tmp_path, monkeypatch):
@@ -315,65 +305,11 @@ def test_run_restore_purges_stale_wal_sidecars(sandbox, tmp_path, monkeypatch):
     (memory_dir / "tenka.db-shm").write_bytes(b"stale-shm-content")
 
     orchestrator.run_restore(phrase)
+    assert orchestrator.apply_pending_restore() is True
 
     assert not (memory_dir / "tenka.db-wal").exists()
     assert not (memory_dir / "tenka.db-shm").exists()
     assert (memory_dir / "tenka.db").exists()
-
-
-def test_run_restore_tolerates_a_still_locked_sidecar(sandbox, tmp_path, monkeypatch):
-    """close_for_restore() releases this process's own lock on -wal/-shm
-    before the unlink attempt, but something external (AV scanner, search
-    indexer) could still hold a transient lock — restore must not crash
-    over a failed sidecar cleanup once the file it actually cares about
-    (tenka.db itself) has already been safely swapped in."""
-    from assistant.io.backup import orchestrator, crypto, backup_provider_registry
-    from assistant import config
-    from pathlib import Path
-
-    phrase = crypto.generate_recovery_phrase()
-    orchestrator.set_unlocked_key(crypto.derive_key(phrase))
-
-    class _FakeProvider:
-        name = "google_drive"
-        def __init__(self):
-            self.uploads: dict[str, bytes] = {}
-        def is_connected(self): return True
-        def upload(self, blob, label): self.uploads[label] = blob
-        def list_versions(self): return sorted(self.uploads.keys(), reverse=True)
-        def download(self, label): return self.uploads[label]
-        def delete(self, label): del self.uploads[label]
-
-    fake = _FakeProvider()
-    monkeypatch.setattr(backup_provider_registry, "_entries", {"google_drive": fake})
-
-    orchestrator.run_backup()
-
-    restore_target = tmp_path / "restored_TENKA"
-    monkeypatch.setattr(config, "SANDBOX_DIR", restore_target)
-
-    memory_dir = restore_target / "memory"
-    memory_dir.mkdir(parents=True)
-    (memory_dir / "tenka.db-wal").write_bytes(b"stale-wal-content")
-
-    real_unlink = Path.unlink
-
-    def _locked_unlink(self, *args, **kwargs):
-        if self.name.endswith("-wal") or self.name.endswith("-shm"):
-            raise PermissionError(
-                "[WinError 32] The process cannot access the file "
-                "because it is being used by another process"
-            )
-        return real_unlink(self, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "unlink", _locked_unlink)
-
-    # Must not raise — a locked sidecar is a warning, not a fatal error.
-    orchestrator.run_restore(phrase)
-
-    assert (memory_dir / "tenka.db").exists()
-
-    orchestrator.set_unlocked_key(None)
 
 
 def test_run_restore_wrong_phrase_raises(sandbox, tmp_path, monkeypatch):
@@ -502,6 +438,7 @@ def test_run_restore_falls_back_to_older_version_when_latest_is_corrupted(sandbo
     monkeypatch.setattr(config, "SANDBOX_DIR", restore_target)
 
     orchestrator.run_restore(phrase)
+    assert orchestrator.apply_pending_restore() is True
 
     assert (restore_target / "memory" / "tenka.db").exists()
     assert (restore_target / "Notes" / "todo.md").exists()

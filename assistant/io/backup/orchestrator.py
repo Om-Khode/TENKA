@@ -4,12 +4,16 @@ io/backup/orchestrator.py — Archive, encrypt, upload, and restore.
 run_backup() builds an archive, encrypts it with the in-memory unlocked
 key, uploads it via the configured provider, and applies a fixed-count
 retention policy. run_restore() downloads, decrypts, and extracts a
-backup into SANDBOX_DIR. start()/stop() run a background scheduler
+backup into a holding folder; apply_pending_restore() swaps it into
+SANDBOX_DIR at the next start. start()/stop() run a background scheduler
 thread that checks periodically and calls run_backup() when a backup
 is due (see _maybe_run_scheduled_backup()).
 """
+import json
 import logging
+import os
 import shutil
+import sqlite3
 import tarfile
 import tempfile
 import threading
@@ -33,7 +37,14 @@ _EXCLUDED_DIRS = {
     "browser-cache",   # Playwright's bundled Chromium profile — pure cache
 }
 
-_DB_SIDECAR_SUFFIXES = (".db", ".db-wal", ".db-shm", ".db-journal")
+# Files SQLite keeps beside a database. A snapshot already contains what is in
+# them, and a leftover one would be replayed over a restored database.
+_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
+
+# A restore waiting for the next start, under SANDBOX_DIR. Never archived.
+_PENDING_DIR = ".restore"
+_PENDING_MARKER = "ready.json"   # written last: no marker, no restore
+_PENDING_VERSION = 1
 
 _RETENTION_COUNT = 3
 
@@ -75,14 +86,14 @@ def _backed_up_dirs() -> tuple[str, ...]:
 def _build_archive(dest_path: Path) -> None:
     """Tar up everything under SANDBOX_DIR a restore needs.
 
-    The SQLite DB is snapshotted via Database.backup_to() into a temp
-    file first, rather than tarring the live .db file directly — WAL
-    mode means the .db file alone can be mid-write. The directory list
+    Every SQLite database is snapshotted into a temp file first, rather
+    than tarring the live .db file directly — WAL mode means the .db file
+    alone can be mid-write, or missing recent rows. The directory list
     comes from _backed_up_dirs(); _EXCLUDED_DIRS prunes regenerable
     caches and machine-scoped secrets wherever they appear inside it.
     """
     from ... import config
-    from ...storage.db import get_db
+    from ...storage.db import get_db, snapshot_file
 
     db = get_db()
     if db is None:
@@ -103,10 +114,23 @@ def _build_archive(dest_path: Path) -> None:
                 for item in src_dir.rglob("*"):
                     if item.is_dir():
                         continue
-                    if item.name.endswith(_DB_SIDECAR_SUFFIXES):
-                        continue  # already snapshotted above (or a live WAL-mode sidecar)
+                    if item.name.endswith(tuple(".db" + s for s in _SIDECAR_SUFFIXES)):
+                        continue
                     rel = item.relative_to(config.SANDBOX_DIR)
                     if any(part in _EXCLUDED_DIRS for part in rel.parts):
+                        continue
+                    if rel.as_posix() == "memory/tenka.db":
+                        continue  # already snapshotted above
+                    if item.suffix == ".db":
+                        # Another program's database (a messaging login).
+                        snapshot = Path(tmp) / "other.db"
+                        snapshot.unlink(missing_ok=True)
+                        try:
+                            snapshot_file(item, snapshot)
+                        except sqlite3.Error as exc:
+                            logger.warning(f"[BACKUP] Left out {rel}, could not read it: {exc}")
+                            continue
+                        tar.add(snapshot, arcname=rel.as_posix())
                         continue
                     tar.add(item, arcname=str(rel))
 
@@ -212,15 +236,18 @@ def run_restore(
     provider_name: str = "google_drive",
     label: str | None = None,
 ) -> None:
-    """Download, decrypt, and extract a backup into SANDBOX_DIR.
+    """Download, decrypt, and extract a backup, ready for the next start.
 
-    Raises RuntimeError with a user-facing message on any failure —
-    wrong phrase, corrupted blob, no backups found, or a structurally
-    bad archive. Never applies a partial or corrupt extraction: each
-    candidate archive is extracted into a scratch staging directory
-    first (with tarfile's 'data' filter, guarding against path
-    traversal via malicious member paths/symlinks — PEP 706), and only
-    copied into the live SANDBOX_DIR after extraction fully succeeds.
+    Nothing live is touched: apply_pending_restore() does the swap, once
+    this process is gone and no file is open. The caller must therefore
+    ask for a restart.
+
+    Raises RuntimeError with a user-facing message on a wrong phrase, a
+    corrupted blob, no backups found, or a structurally bad archive, and
+    OSError if it cannot be written to disk. Each candidate archive is
+    extracted into a scratch directory first (with tarfile's 'data'
+    filter, guarding against path traversal via malicious member
+    paths/symlinks — PEP 706).
 
     When label is None, every stored version is a fallback candidate,
     newest first: a decrypt (InvalidTag) or extract failure on one
@@ -280,54 +307,93 @@ def run_restore(
         if staging_dir is None:
             raise last_error
 
-        # Only touch the live sandbox once the archive is proven fully
-        # extractable — nothing above this line has written to it.
-        config.SANDBOX_DIR.mkdir(parents=True, exist_ok=True)
+        _stage_restore(staging_dir, target_label)
 
-        # The live process's own tenka.db connection must not survive
-        # having its file replaced out from under it: if anything writes
-        # through the stale connection afterward, SQLite writes new WAL
-        # frames against a file whose physical structure no longer matches
-        # what the connection last read — real corruption, not just a
-        # missed restore. Closing it first (close_for_restore()) prevents
-        # that.
-        #
-        # Deliberately NOT reopened afterward: storage/db.py's own
-        # singleton isn't the only reference in play — memory.py (and the
-        # rest of the 13-repo convention) each cache their own repo object
-        # at startup instead of calling get_db() fresh every time, so a
-        # new storage/db.py singleton wouldn't reach them anyway. A real
-        # process restart is the only thing that rebuilds every one of
-        # those caches correctly — this is why run_restore()'s caller
-        # (actions/backup_pending.py) requests a full shutdown rather than
-        # trying to keep the current process alive.
-        from ...storage.db import close_for_restore
-        close_for_restore()
+    logger.info(f"[BACKUP] Version '{target_label}' from {provider_name} "
+                "is ready; it is applied at the next start")
 
-        # Backups never contain -wal/-shm/-journal sidecars (excluded by
-        # _build_archive — the DB is checkpointed into a clean single file
-        # via Database.backup_to() before archiving). copytree only
-        # overwrites files the archive actually has, so a stale sidecar
-        # left over from the live/pre-restore database would otherwise sit
-        # untouched next to the freshly restored .db file — and in WAL
-        # mode, SQLite replays an existing -wal file over the main file's
-        # content on next open, silently discarding the restore. Now that
-        # the connection above is closed, SQLite has released its lock on
-        # these, so the unlink can't hit Windows' WinError 32 the way it
-        # would against a still-open handle — but stay defensive anyway.
-        for db_file in staging_dir.rglob("*.db"):
-            rel = db_file.relative_to(staging_dir)
-            live_db = config.SANDBOX_DIR / rel
-            for suffix in ("-wal", "-shm", "-journal"):
-                stale = live_db.with_name(live_db.name + suffix)
-                try:
-                    stale.unlink(missing_ok=True)
-                except OSError as exc:
-                    logger.warning(f"[BACKUP] Could not remove {stale.name}: {exc}")
 
-        shutil.copytree(staging_dir, config.SANDBOX_DIR, dirs_exist_ok=True)
+def _stage_restore(extracted: Path, label: str) -> None:
+    """Copy an extracted archive into the holding folder, then mark it ready."""
+    from ... import config
 
-    logger.info(f"[BACKUP] Restored version '{target_label}' from {provider_name}")
+    pending = config.SANDBOX_DIR / _PENDING_DIR
+    shutil.rmtree(pending, ignore_errors=True)
+    pending.mkdir(parents=True)
+    try:
+        shutil.copytree(extracted, pending / "new")
+        (pending / _PENDING_MARKER).write_text(
+            json.dumps({"version": _PENDING_VERSION, "label": label}),
+            encoding="utf-8",
+        )
+    except OSError:
+        shutil.rmtree(pending, ignore_errors=True)
+        raise
+
+
+def apply_pending_restore() -> bool:
+    """Swap in a restore left by run_restore(). True if one was applied.
+
+    Call at startup, before anything opens a file under SANDBOX_DIR. All or
+    nothing: replaced files are moved aside, and moved back if any other file
+    cannot be replaced. Files the backup does not have are left alone.
+    """
+    from ... import config
+
+    pending = config.SANDBOX_DIR / _PENDING_DIR
+    if not pending.exists():
+        return False
+    try:
+        marker = json.loads((pending / _PENDING_MARKER).read_text(encoding="utf-8"))
+        version = marker.get("version")
+    except (OSError, ValueError, AttributeError):
+        version = None
+    if version != _PENDING_VERSION:
+        logger.warning("[BACKUP] Discarding an unfinished or outdated restore")
+        shutil.rmtree(pending, ignore_errors=True)
+        return False
+
+    new_dir, old_dir = pending / "new", pending / "old"
+    # True when an earlier start was interrupted partway through this swap.
+    resumed = old_dir.exists()
+    moves: list[tuple[Path, Path]] = []
+
+    def move(src: Path, dst: Path) -> None:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(src, dst)
+        moves.append((src, dst))
+
+    try:
+        for staged in sorted(p for p in new_dir.rglob("*") if p.is_file()):
+            live = config.SANDBOX_DIR / staged.relative_to(new_dir)
+            outgoing = [live]
+            if live.suffix == ".db":
+                outgoing += [live.with_name(live.name + s) for s in _SIDECAR_SUFFIXES]
+            for path in outgoing:
+                if path.exists():
+                    move(path, old_dir / path.relative_to(config.SANDBOX_DIR))
+            move(staged, live)
+    except OSError as exc:
+        logger.error(f"[BACKUP] Restore failed, putting your files back: {exc}")
+        stuck = False
+        for src, dst in reversed(moves):
+            try:
+                os.replace(dst, src)
+            except OSError as undo_exc:
+                stuck = True
+                logger.error(f"[BACKUP] Could not put back {src}: {undo_exc}")
+        if stuck or resumed:
+            kept = pending.with_name(f"{_PENDING_DIR}-failed-{int(time.time())}")
+            os.replace(pending, kept)
+            logger.error(f"[BACKUP] Your previous files are in {kept / 'old'}")
+        else:
+            shutil.rmtree(pending, ignore_errors=True)
+        return False
+
+    (pending / _PENDING_MARKER).unlink(missing_ok=True)
+    shutil.rmtree(pending, ignore_errors=True)
+    logger.info("[BACKUP] Restore applied")
+    return True
 
 
 def start() -> None:
