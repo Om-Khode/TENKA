@@ -683,6 +683,8 @@ def _run_tier2(code: str, env_vars: dict | None = None, timeout: int = 30) -> st
                 env[str(k)] = str(v)
         logger.info(f"[CODE] Tier2 running ({len(code)} chars, {timeout}s)...")
 
+        # The poll loop below would kill it, but only after it had started.
+        abort.raise_if_aborted()
         proc = subprocess.Popen(
             [sys.executable, tmp],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,

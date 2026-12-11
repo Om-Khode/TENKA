@@ -37,7 +37,6 @@ async def handle_computer_task(params: dict, llm_response: str, bridge=None,
     from ..io.status_broadcaster import status, StatusPhase
     _task_id = f"computer_task:{_uuid.uuid4().hex[:8]}"
     if not _from_planner:
-        abort.reset()
         abort.register_task(_task_id)
     status.set(StatusPhase.THINKING, detail=str(params.get("goal", ""))[:40])
 
@@ -244,7 +243,6 @@ async def handle_find_and_click(params: dict, llm_response: str, bridge=None,
 
     target = params.get("target", params.get("text", ""))
     if not _from_planner:
-        abort.reset()
         abort.register_task(_task_id)
     status.set(StatusPhase.THINKING, detail=target[:40])
 
@@ -343,7 +341,6 @@ async def handle_code_executor(params: dict, llm_response: str, bridge=None,
     # it back into `goal` here would undo the split (spec §5.3).
     context = params.get("context", "")
     if not _from_planner:
-        abort.reset()
         abort.register_task(_task_id)
     status.set(StatusPhase.THINKING, detail=goal[:40])
 
@@ -546,7 +543,6 @@ async def handle_browser_action(params: dict, llm_response: str, bridge=None,
     _task_id = f"browser_action:{_uuid.uuid4().hex[:8]}"
 
     if not _from_planner:
-        abort.reset()
         abort.register_task(_task_id)
     status.set(StatusPhase.THINKING, detail=params.get("url", "")[:40])
 
@@ -643,7 +639,6 @@ async def handle_app_action(params: dict, llm_response: str, bridge=None,
     _task_id = f"app_action:{_uuid.uuid4().hex[:8]}"
 
     if not _from_planner:
-        abort.reset()
         abort.register_task(_task_id)
     status.set(StatusPhase.THINKING, detail=params.get("app", "")[:40])
 

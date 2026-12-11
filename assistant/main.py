@@ -2796,7 +2796,6 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                             step=(index, total))
 
             _plan_task_id = f"planner:{_uuid.uuid4().hex[:8]}"
-            _abort.reset()
             _abort.register_task(_plan_task_id)
             _status.set(_StatusPhase.THINKING, detail=str(_plan_goal)[:40])
             try:

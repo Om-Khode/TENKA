@@ -1646,6 +1646,7 @@ async def _resolve_target_window(target_app: str) -> Optional[str]:
         open_res = await app_automation.open_app(target_app)
         logger.info(f"[DA] open_app result: {open_res}")
     except Exception as e:
+        _reraise_if_user_aborted(e)
         logger.warning(f"[DA] open_app crashed for '{target_app}': {e}")
         return None
 

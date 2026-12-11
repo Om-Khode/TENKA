@@ -83,6 +83,11 @@ async def run_turn(
         current_grants, current_principal, current_raise_context,
         set_grants, set_principal, set_raise_context,
     )
+    from ..core.abort import abort
+
+    # The one place a stop is forgotten. Everything after this, thinking time
+    # included, is this turn's, so nothing further down may clear the flag.
+    abort.new_turn()
 
     # Order is the contract. See the module docstring for why each position is
     # where it is, and `main.py`'s own comment for the review that found it.

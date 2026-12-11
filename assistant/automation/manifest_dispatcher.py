@@ -115,6 +115,7 @@ class ManifestDispatcher:
                     active_window=active_window,
                 )
                 if healed.ok:
+                    abort.raise_if_aborted()
                     retry = execute_primitive(
                         failing_selector,
                         terminator=term, active_window=active_window,

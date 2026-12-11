@@ -500,6 +500,7 @@ async def _execute_code_task(goal: str, llm_func, tts_func=None,
             elif tts_func:
                 await tts_func(f"Opening {_app_launch_svc}, one moment...")
             try:
+                abort.raise_if_aborted()
                 await _aa.open_app(_app_launch_svc)
                 _app_opened = True
                 _polls = 2 if _already_running else 4
@@ -521,6 +522,8 @@ async def _execute_code_task(goal: str, llm_func, tts_func=None,
                     if _still_device:
                         continue  # app not ready yet — keep polling
                     break  # success or different error
+            except UserAborted:
+                raise
             except Exception as _le:
                 logger.warning(f"[CODE] App launch failed: {_le}")
 

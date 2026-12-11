@@ -12,6 +12,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
+from ...core.abort import abort
 from . import dom as browser_dom
 from .page_adapter import LocatorAdapter
 from .dom_mapper import FillInstruction, FormMapping
@@ -307,6 +308,7 @@ async def fill_combobox(
         match = _find_matching_option(option_tree, value)
         if match:
             opt_ref, opt_loc = match
+            abort.raise_if_aborted()
             try:
                 await opt_loc.click(timeout=timeout_ms)
                 return FillResult(
@@ -341,6 +343,7 @@ async def fill_combobox_multi(
     """Fill a multi-value combobox: one value at a time, re-opening each time."""
     results: list[FillResult] = []
     for val in values:
+        abort.raise_if_aborted()
         result = await fill_combobox(locator, elem, val, page=page, timeout_ms=timeout_ms)
         results.append(result)
         if not result.succeeded:
@@ -368,6 +371,7 @@ async def fill_form(
     fills: list[FillResult] = []
 
     for instr in mapping.fills:
+        abort.raise_if_aborted()
         elem = ref_to_elem.get(instr.ref)
         locator = tree.ref_to_locator.get(instr.ref)
 
@@ -421,6 +425,7 @@ async def fill_form(
     if mapping.submit_ref and not mapping.skip_submit:
         submit_loc = tree.ref_to_locator.get(mapping.submit_ref)
         if submit_loc:
+            abort.raise_if_aborted()
             try:
                 await submit_loc.click(timeout=timeout_ms)
                 submit_clicked = True

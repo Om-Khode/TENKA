@@ -54,7 +54,6 @@ async def handle_web_search(params: dict, llm_response: str, bridge=None,
 
     _task_id = f"web_search:{_uuid.uuid4().hex[:8]}"
     if not _from_planner:
-        abort.reset()
         abort.register_task(_task_id)
     status.set(StatusPhase.BROWSING, detail=query[:40], cursor_follows=False)
 
@@ -256,7 +255,6 @@ async def handle_browse_url(params: dict, llm_response: str, bridge=None,
 
     _task_id = f"browse_url:{_uuid.uuid4().hex[:8]}"
     if not _from_planner:
-        abort.reset()
         abort.register_task(_task_id)
     status.set(StatusPhase.BROWSING, detail=url[:40], cursor_follows=False)
 

@@ -12,6 +12,7 @@ import logging
 from typing import Optional, Dict, List
 
 from .. import config
+from ..core.abort import abort, UserAborted
 from ..core.verdict import Outcome
 from . import foreground
 
@@ -179,6 +180,7 @@ async def open_app(name: str) -> str:
         else:
             await _to_thread(_sync_open_app, name)
         await asyncio.sleep(2.0)  # Wait for app to appear
+        abort.raise_if_aborted()
 
         # Check if app actually opened + bring to foreground
         import pyautogui
@@ -201,8 +203,10 @@ async def open_app(name: str) -> str:
         with _suppress_hotkey_hook():
             pyautogui.hotkey("win")
             await asyncio.sleep(0.7)
+            abort.raise_if_aborted()
             pyautogui.write(name, interval=0.04)
             await asyncio.sleep(0.8)
+            abort.raise_if_aborted()
             pyautogui.press("enter")
             await asyncio.sleep(2.5)
 
@@ -215,6 +219,8 @@ async def open_app(name: str) -> str:
             return f"Opened application: {matches[0].title}"
 
         return f"Opened application: {name}"
+    except UserAborted:
+        raise
     except Exception as e:
         logger.error(f"[APP] Open app error: {e}")
         return f"Error opening {name}: {e}"
