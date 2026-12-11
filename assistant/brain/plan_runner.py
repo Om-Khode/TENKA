@@ -546,7 +546,10 @@ async def resume(interaction_result: str = "") -> Optional[str]:
     if resume_from > 0:
         waiting_step = plan.steps[resume_from - 1]
         if waiting_step.status == "waiting":
-            if interaction_result and not _step_failed(interaction_result):
+            from ..actions.responses import is_cancellation
+            if (interaction_result
+                    and not is_cancellation(interaction_result)
+                    and not _step_failed(interaction_result)):
                 waiting_step.status = "success"
                 waiting_step.answered = True
                 waiting_step.output = interaction_result

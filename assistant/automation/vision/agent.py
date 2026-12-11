@@ -2321,23 +2321,22 @@ def _action_failed(result: str) -> bool:
     """
     True if the action result string indicates failure or abort.
     Used by the matcher to skip marking TODOs from doomed actions.
-    Kept lenient (substring checks) — execute_all_actions returns prose,
-    not structured codes.
+    execute_all_actions returns prose, not structured codes.
     """
     if not isinstance(result, str):
         return True
     r = result.strip().lower()
     if not r:
         return True
-    # Common failure prefixes from action handlers
-    if r.startswith(("failed:", "error:", "aborted")):
+    # A success line quotes what was typed or clicked, which may say anything.
+    if r.startswith(("typed", "clicked", "double-clicked", "pressed",
+                     "opened", "focused", "scrolled")):
+        return False
+    # "warning:" is keyboard_type saying its keys went somewhere else.
+    if r.startswith(("failed:", "error:", "aborted", "warning:", "could not",
+                     "focus_application failed")):
         return True
-    # Common failure tokens anywhere in the message
-    return any(token in r for token in (
-        "aborted_wrong_focus",
-        "not found",
-        "no input focused",  # keyboard_type's no-focus warning is informational, not failure — handle below
-    )) and "aborted" in r  # belt-and-braces: only treat as failed when actually aborted
+    return "aborted_wrong_focus" in r or "not found" in r
 
 
 def _texts_overlap(a: str, b: str, threshold: float = _CLICK_FUZZ_THRESHOLD) -> bool:

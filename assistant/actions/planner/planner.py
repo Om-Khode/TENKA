@@ -1543,28 +1543,21 @@ def _evaluate_condition(condition: str, plan: Plan) -> bool:
     if not condition:
         return True
 
-    resolved = _resolve_references(condition, plan)
-
+    # Parsed before references are filled in, so a step's output cannot change
+    # what is being asked, however many lines it runs to.
     m = re.match(
-        r"if\s+(.+?)\s+contains\s+['\"](.+?)['\"]",
-        resolved, re.IGNORECASE
+        r"\s*(?:if\s+)?(.+?)\s+(contains|does\s+not\s+contain)\s+['\"](.+?)['\"][\s.]*$",
+        condition, re.IGNORECASE | re.DOTALL
     )
-    if m:
-        haystack = m.group(1).lower()
-        needle = m.group(2).lower()
-        return needle in haystack
+    if not m:
+        # A condition guards a step, often a send. Unreadable means not met.
+        logger.warning(f"[PLANNER] Unknown condition format, skipping: {condition}")
+        return False
 
-    m = re.match(
-        r"if\s+(.+?)\s+does\s+not\s+contain\s+['\"](.+?)['\"]",
-        resolved, re.IGNORECASE
-    )
-    if m:
-        haystack = m.group(1).lower()
-        needle = m.group(2).lower()
-        return needle not in haystack
-
-    logger.warning(f"[PLANNER] Unknown condition format: {condition}")
-    return True
+    haystack = _resolve_references(m.group(1), plan).lower()
+    needle = _resolve_references(m.group(3), plan).lower()
+    found = needle in haystack
+    return found if m.group(2).lower() == "contains" else not found
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
