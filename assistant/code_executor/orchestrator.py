@@ -38,7 +38,7 @@ def _disambiguate_slug_on_mismatch(slug: str, params: dict | None) -> str:
 
 from .. import service_registry as _sr
 from ..core import private_output
-from .runner import run_script
+from .runner import run_script, saved_folder
 from .run_kinds import ONLINE, PRIVATE_REFUSAL, Refused, choose_kind
 from .prompts import code_gen_system_prompt, environment_note, render_untrusted_block
 from .templates import (
@@ -817,5 +817,11 @@ async def _execute_code_task(goal: str, llm_func, tts_func=None,
         f'The user cannot see the raw output — you are their only way to learn it, so do not '
         f'just say the task is done.', task_type="synthesis", max_tokens=400)
     final = synth if synth != "__LLM_UNAVAILABLE__" else result
+
+    # A summary rarely repeats a path, and the user needs it to find the file.
+    # In a code block, so it is shown but not read aloud.
+    folder = saved_folder(result)
+    if folder and synth != "__LLM_UNAVAILABLE__":
+        final = f"{final}\n\nSaved in:\n```\n{folder}\n```"
 
     return final

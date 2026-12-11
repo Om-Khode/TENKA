@@ -7,6 +7,7 @@ executor understands. If the wall cannot be set up, the script does not run.
 
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -47,6 +48,9 @@ _cleaned_up = False
 
 # ─── Scratch folders ─────────────────────────────────────────────────────────
 
+_SAVED = "Saved in: "
+
+
 def _scratch_root() -> Path:
     from .. import config
     return config.SANDBOX_DIR / "scratch"
@@ -82,6 +86,21 @@ def _new_scratch() -> Path:
     folder = _scratch_root() / uuid.uuid4().hex[:12]
     folder.mkdir(parents=True)
     return folder
+
+
+def saved_folder(result: str) -> str | None:
+    """The scratch folder a run kept, if `result` ends with the line naming it.
+
+    The line shares the output with whatever the script printed, so only a
+    folder of the shape made here counts.
+    """
+    last = result.rstrip().rsplit("\n", 1)[-1]
+    if not last.startswith(_SAVED):
+        return None
+    folder = Path(last[len(_SAVED):])
+    if folder.parent != _scratch_root() or not re.fullmatch(r"[0-9a-f]{12}", folder.name):
+        return None
+    return str(folder)
 
 
 def _made_something(scratch: Path) -> bool:
@@ -209,7 +228,7 @@ def run_script(code: str, kind: str, *, env_vars: dict[str, str] | None = None,
         result, succeeded = _describe(run, code, env)
         if succeeded and _made_something(scratch):
             keep = True
-            result = f"{result}\nSaved in: {scratch}"
+            result = f"{result}\n{_SAVED}{scratch}"
         return result
     except UserAborted:
         raise
