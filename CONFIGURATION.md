@@ -112,6 +112,7 @@ Set to `false` only if you're profiling — the log is overwritten per run, does
 |---|---|---|---|
 | `TTS_VOICE` | env + runtime | `af_bella` | Kokoro voice id. Other built-ins include `af_heart`, `af_sarah`, `am_adam`. |
 | `TTS_SPEED` | env + runtime | `1.0` | Speech rate multiplier (0.5–2.0). Lower = slower & clearer. |
+| `TTS_DEVICE` | env | `auto` | Where the voice runs: `auto` (the graphics card when PyTorch can use it, else the processor), `cuda` or `cpu`. A card that is missing or full falls back to the processor. Needs the GPU build of PyTorch to use the card. |
 
 Runtime: `/set tts_speed 1.15`.
 
