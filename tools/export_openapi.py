@@ -19,6 +19,10 @@ from tests.fakes.studio_runtime import build_fake_runtime  # noqa: E402
 
 
 def main() -> int:
+    # The only argument is a file name. A flag taken for one gets written to disk.
+    if len(sys.argv) > 1 and sys.argv[1].startswith("-"):
+        print(__doc__)
+        return 2
     destination = Path(sys.argv[1] if len(sys.argv) > 1 else "openapi.json")
     app = create_app(build_fake_runtime(), TokenVault(Path.cwd() / ".openapi-tmp"),
                      origins=["http://localhost:3000"])

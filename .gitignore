@@ -77,8 +77,6 @@ desktop.ini
 .superpowers/
 
 # ─── Private / internal docs (not for public repo) ───────
-CLAUDE.md
-ARCHITECTURE.md
 docs/*
 # ...except the README's public images.
 !docs/assets/

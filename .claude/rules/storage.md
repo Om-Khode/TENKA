@@ -21,16 +21,16 @@ Where data lives: `ARCHITECTURE.md` §18.
 
 ## One connection
 
-**One SQLite connection, 13 repos**, all sharing the `storage/db.py` singleton at
+**One SQLite connection, 14 repos**, all sharing the `storage/db.py` singleton at
 `~/TENKA/memory/tenka.db`. **Never open a second connection.** The memory repo additionally
 keeps its own FAISS index + ID-map files.
 
 Every thread shares that connection and therefore its transaction. A write that takes more
 than one statement and must not half-happen goes in `with db.transaction():`.
 
-Schema is at **v20**. Migrations are a numbered dict in `storage/db.py:_migrate()` — add
-`_migrate_vN`, register it, and bump `_LATEST_VERSION`. Recent: v18 `kg_commitments`, v19 an
-FTS trigger fix, v20 `conversations.security_skip`.
+Current schema: **v25**. Migrations are a numbered dict in `storage/db.py:_migrate()` — add
+`_migrate_vN`, register it, and bump `_LATEST_VERSION`. Recent: v21 who installed anything
+that runs later, v22 tasks, v23–v25 telemetry columns.
 
 `core/runtime_config.py` reads SQLite **lazily** via `get_db()`. `config.py` itself never
 imports `sqlite3` or `storage` — it is a single module, not a package, and a test asserts
