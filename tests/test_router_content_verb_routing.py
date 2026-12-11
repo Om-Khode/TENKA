@@ -41,9 +41,9 @@ sys.path.insert(0, str(Path(__file__).parent))
 import assistant.automation.router as da
 
 
-class _FakeCdpState:
-    def __init__(self, available: bool):
-        self.available = available
+class _FakeDriverState:
+    def __init__(self, connected: bool):
+        self.connected = connected
 
 
 # ─── Bug 1: site-name false-match against running browser ───────────────
@@ -95,11 +95,11 @@ class TestRunningBrowserContentRouting(unittest.TestCase):
 
     def test_form_intent_with_chrome_open_still_uses_route_browser_content(self):
         # Existing carve-out preserved: "fill the form" with Chrome open
-        # AND CDP up → DOM mode (not bundled-browser).
+        # AND the extension connected → DOM mode (not bundled-browser).
         with patch("assistant.automation.router._detect_running_app",
                    return_value="Truein - Google Chrome"), \
-             patch("assistant.automation.browser.cdp.cdp_state_snapshot",
-                   return_value=_FakeCdpState(True)), \
+             patch("assistant.io.api.extension_ws.drover_state_snapshot",
+                   return_value=_FakeDriverState(True)), \
              patch("assistant.preferences.get_preference", return_value=None):
             backend, meta = da.detect_backend(
                 "open chrome and fill the form with my email"

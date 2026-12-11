@@ -188,10 +188,13 @@ async def test_an_ordinary_local_answer_is_still_spoken(
     """The control for the streaming half. Asserted on `speak_streaming`, not
     on `out.spoken` -- the streaming path never calls `tts.speak`, so the
     obvious assertion here fails for a reason that has nothing to do with the
-    guard."""
+    guard.
+
+    Spoken, not typed: a typed turn is written on screen instead of streamed
+    to the speaker."""
     _detect_as(monkeypatch, "small_talk")
 
-    await turn("hello", _local_grants(), source="chat")
+    await turn("hello", _local_grants(), source="stt")
 
     assert streamed, "a local conversational turn stopped reaching the speaker"
 

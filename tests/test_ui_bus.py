@@ -630,6 +630,7 @@ def test_only_genuine_yes_no_questions_declare_answers():
     assert with_cards == {
         "destructive": ("confirm", "cancel"),
         "camera_settings": ("yes", "no"),
+        "egress_confirm": ("yes", "no"),
         "knowledge_approval": ("yes", "no"),
         "messaging_send": ("yes", "no"),
         "proactive_offer": ("yes", "no"),

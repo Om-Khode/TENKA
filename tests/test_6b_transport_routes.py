@@ -405,5 +405,5 @@ def test_the_listing_reports_pairable_off_the_policy_not_the_name(tmp_path,
             for row in client.get("/v1/transports").json()["data"]["transports"]}
 
     assert rows["unpairable"]["pairable"] is False
-    assert all(rows[name]["pairable"] is True
-               for name in POLICIES if name != "unpairable")
+    for name, policy in POLICIES.items():
+        assert rows[name]["pairable"] is policy.pairable, name

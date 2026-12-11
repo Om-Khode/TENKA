@@ -526,8 +526,8 @@ async def test_CLOSED_the_3d_replan_does_not_launder_output_into_the_goal(
         monkeypatch):
     """How `plan.original_goal` USED to become attacker-controlled with no
     user involvement. `planner.py` built a continuation goal as
-    `f"{goal}\\n\\nProgress so far: {last_step.output}"` and re-entered
-    `execute_plan` with it. At depth 1 that string IS `plan.original_goal`,
+    `f"{goal}\\n\\nProgress so far: {last_step.output}"` and planned again
+    from it. At depth 1 that string IS `plan.original_goal`,
     the field the fence treats as the user's own words.
 
     The progress now travels beside the goal as fenced data. It still reaches
@@ -536,6 +536,7 @@ async def test_CLOSED_the_3d_replan_does_not_launder_output_into_the_goal(
     it never rides `_planner_goal` into the browser."""
     import assistant.actions as actions_mod
     from assistant.actions.planner import planner
+    from assistant.brain import plan_runner
 
     plans_asked = []
 
@@ -557,14 +558,20 @@ async def test_CLOSED_the_3d_replan_does_not_launder_output_into_the_goal(
 
     seen = {}
 
-    async def _fake_execute(intent, params, llm_response, **kw):
+    async def _fake_execute(intent, params, llm_response="", *a, **kw):
+        # The plan itself is written by the real generator, so the test sees
+        # the prompt it really builds. Every tool is faked.
+        if intent == "planner":
+            return await planner._generate_plan(
+                params["goal"], _fake_llm,
+                prior_context=params.get("prior_context", ""))
         if intent == "browser_action":
             seen["browser_params"] = params
         return "ok"
 
     monkeypatch.setattr(actions_mod, "execute", _fake_execute)
 
-    await planner.execute_plan("read my notes", _fake_llm)
+    await plan_runner.run("read my notes", llm_func=_fake_llm)
 
     # the planted text does still reach the depth-1 planning call...
     assert PLANTED in plans_asked[1]

@@ -26,15 +26,17 @@ _BROKEN = (
     "import threading\n" + _PADDING +
     "def worker(idx):\n"
     "    pass\n"
-    "threads = [threading.Thread(target=worker, args=(i)) for i in range(2)]\n"
+    "threads = [threading.Thread(target=worker, args=(i)) for i in range(1)]\n"
     "for t in threads:\n"
     "    t.start()\n"
     "for t in threads:\n"
     "    t.join()\n"
     'print("0.0")\n'
 )
-_BUG_LINE = "threads = [threading.Thread(target=worker, args=(i)) for i in range(2)]"
-_FIX_LINE = "threads = [threading.Thread(target=worker, args=(i,)) for i in range(2)]"
+# One thread: two crashing at once interleave their tracebacks, and the error
+# text the test looks for is sometimes cut in half.
+_BUG_LINE = "threads = [threading.Thread(target=worker, args=(i)) for i in range(1)]"
+_FIX_LINE = "threads = [threading.Thread(target=worker, args=(i,)) for i in range(1)]"
 _FIXED = _BROKEN.replace(_BUG_LINE, _FIX_LINE)
 
 

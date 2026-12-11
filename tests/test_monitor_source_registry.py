@@ -40,4 +40,8 @@ def test_all_event_types():
     all_types = set()
     for source in source_registry.list_all().values():
         all_types |= source.event_types
-    assert all_types == {"media_changed", "window_focus", "window_title"}
+    assert all_types == {
+        "media_changed", "window_focus", "window_title",
+        "browser_tab_opened", "browser_tab_closed", "browser_navigated",
+        "browser_download_started", "browser_download_finished",
+    }

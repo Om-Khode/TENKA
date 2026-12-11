@@ -137,8 +137,8 @@ class TestMainDoesNotClobberHandlerOutcomes(unittest.TestCase):
                 isinstance(s, ast.Assign)
                 and any(isinstance(t, ast.Attribute)
                         and t.attr == "action_outcome" for t in s.targets)
-                and isinstance(s.value, ast.Constant)
-                and s.value.value == "success"
+                and ast.unparse(s.value).startswith(
+                    ("'success'", "_dispatch_outcome("))
                 for s in node.body
             )
             if assigns_success:
@@ -146,7 +146,7 @@ class TestMainDoesNotClobberHandlerOutcomes(unittest.TestCase):
 
         assert guarded, (
             "walked nothing: no `if <x>.action_outcome ...: <y>.action_outcome "
-            "= \"success\"` in main.py. If the post-dispatch stamp moved, "
+            "= _dispatch_outcome(...)` in main.py. If the post-dispatch stamp moved, "
             "re-point this sweep -- an empty walk is not a pass."
         )
         self.assertGreaterEqual(len(guarded), 2, "expected the planner and "

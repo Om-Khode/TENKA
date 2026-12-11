@@ -90,6 +90,7 @@ _KNOWN: dict[str, Provenance] = {
     "explicit": Provenance.EXPLICIT_USER_STATEMENT,
     "user_msg": Provenance.EXPLICIT_USER_STATEMENT,
     "confirmed": Provenance.EXPLICIT_USER_STATEMENT,
+    "quick": Provenance.EXPLICIT_USER_STATEMENT,   # a control tapped in the notch
     "correction": Provenance.USER_CORRECTION,
     # TENKA watched it happen
     "verified": Provenance.VERIFIED_OBSERVATION,

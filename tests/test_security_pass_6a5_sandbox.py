@@ -409,8 +409,8 @@ def test_run_system_command_end_to_end_still_returns_real_output():
 def test_a_known_command_still_runs_through_the_argv_path():
     """`_run_known_command` hands `_run_shell` a plain string today. The argv
     change must carry that call site with it."""
-    ok, out = sc._run_known_command({"cmd": "netsh wlan show profiles",
-                                     "elevated": False})
+    # `ipconfig`: needs no Wi-Fi adapter or service, so it answers anywhere.
+    ok, out = sc._run_known_command({"cmd": "ipconfig /all", "elevated": False})
     assert ok, out
 
 

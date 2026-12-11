@@ -4,6 +4,14 @@ import pathlib
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _no_embeddings(monkeypatch):
+    """A saved turn is embedded, which loads a real model -- and tries to
+    download it on a machine that has none."""
+    from assistant.storage.repos.memory import MemoryRepo
+    monkeypatch.setattr(MemoryRepo, "_embed", lambda self, texts: None)
+
+
 def test_the_flag_defaults_to_off():
     from assistant.core import runtime_config
     import assistant.config  # noqa: F401  — registers the settings
