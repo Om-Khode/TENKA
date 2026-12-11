@@ -908,3 +908,29 @@ Full entry: [TENKA_Known_Issues_Archive.md](./TENKA_Known_Issues_Archive.md) (se
 **Priority:** was Medium (fixed; see the archived entry)
 
 Full entry: [TENKA_Known_Issues_Archive.md](./TENKA_Known_Issues_Archive.md) (search `KI-65`).
+
+---
+
+## KI-66: "Submit this form" can ignore the open tab and fill a form found by web search
+
+**Priority:** Medium
+**Discovered:** 2026-12-11, live test
+
+**Symptom:** with a form open in the user's browser, "fill the form with test values and submit it" opened TENKA's own browser, searched the web for a form, filled one on an unrelated site and submitted it. Naming the browser ("submit this form in firefox with ...") did the same. Without "and" or a browser name, "submit this form with ..." was read as a request to find that sentence on screen and click it.
+
+**Root cause:** the planner sends these to the `browser_action` handler, which works in TENKA's own browser and, with no address in the goal, takes one from a web search. The path that acts on the user's open tab is never reached.
+
+**Shape of a fix:** a goal that points at "this" page or form goes to the connected browser's current tab. With no address and no open page, ask which page instead of searching for one.
+
+---
+
+## KI-67: The browser tier guesses a submit button's selector and misses it
+
+**Priority:** Low
+**Discovered:** 2026-12-11, live test
+
+**Symptom:** on `httpbin.org/forms/post` the customer name was filled, then the step failed with `target 'button[type="submit"]' not visible before click`.
+
+**Root cause:** not confirmed. The planned selector did not match the page's submit button, although the page's interactive elements had been scanned and given to the planning model.
+
+**Shape of a fix:** have planned steps refer to scanned elements by their reference rather than by a selector the model writes.
