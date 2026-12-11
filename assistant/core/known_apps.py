@@ -177,6 +177,22 @@ def browser_title_suffixes() -> list[str]:
             for dash in ("\u2014", "-")]
 
 
+def browser_named_in(text: Optional[str]) -> Optional[str]:
+    """The browser a request ends by asking for ("... in edge"), or None."""
+    names = sorted(
+        (name for canonical in get_apps_by_category("browser")
+         for name in (canonical, *KNOWN_APPS[canonical].aliases)),
+        key=len, reverse=True,
+    )
+    wanted = "|".join(map(re.escape, names))
+    match = re.search(
+        rf"\b(?:in|on|using|with)\s+(?:the\s+(?=(?:{wanted})\s+browser))?"
+        rf"({wanted})(?:\s+browser)?\s*[.!?]*\s*$",
+        text or "", re.IGNORECASE,
+    )
+    return resolve_app(match.group(1))[0] if match else None
+
+
 def browser_from_command(command: Optional[str]) -> Optional[str]:
     """The browser a Windows "open with" command line launches, or None.
 

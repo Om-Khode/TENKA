@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 
 logger = logging.getLogger("automation")
 
@@ -27,39 +26,14 @@ _PROMOTE_EVERY_N_SAVES = 50
 # create_task() result can be GC'd mid-cycle, silently killing the run.
 _background_tasks: set = set()
 
-_STOP = frozenset({
-    "my", "me", "i", "the", "a", "an", "to", "of", "in", "on",
-    "do", "have", "is", "are", "can", "get", "what", "how",
-    "please", "just", "from", "for", "and", "or", "all",
-    "it", "that", "this", "with", "using",
-})
-
-
 def _make_goal_slug(goal: str) -> str:
-    words = re.sub(r"[^\w\s]", "", goal.lower()).split()
-    keywords = sorted(w for w in words if len(w) > 1 and w not in _STOP)
-    return "_".join(keywords) if keywords else "unknown"
+    """The key saved steps are filed under: the request itself.
 
-
-def _goal_matches_cached(current_goal: str, stored_goal: str) -> bool:
-    if not stored_goal:
-        return True
-
-    def _keywords(text: str) -> set[str]:
-        return {w for w in re.sub(r"[^\w\s]", "", text.lower()).split()
-                if len(w) > 1 and w not in _STOP}
-
-    cur = _keywords(current_goal)
-    stored = _keywords(stored_goal)
-
-    if not cur or not stored:
-        return True
-
-    overlap = len(cur & stored)
-    total = min(len(cur), len(stored))
-    ratio = overlap / total if total > 0 else 0
-    logger.debug(f"[AC] Goal match: cur={cur}, stored={stored}, ratio={ratio:.2f}")
-    return ratio >= 0.40
+    Only case, spacing and closing punctuation are ignored. Anything looser
+    replays one request's steps for another: word order and a single symbol
+    both change what was asked.
+    """
+    return " ".join(goal.lower().split()).rstrip(" .!?") or "unknown"
 
 
 def _get_repo():
@@ -85,9 +59,6 @@ def load_cached_steps(
     if entry.get("version", 0) != _STEPS_VERSION:
         logger.info(f"[AC] Stale version {entry.get('version')} (want {_STEPS_VERSION}), deleting")
         repo.delete(backend, app_key, slug)
-        return None
-    if not _goal_matches_cached(goal, entry["goal_text"]):
-        logger.info(f"[AC] Cache hit but goal mismatch: '{goal}' vs '{entry['goal_text']}'")
         return None
     try:
         steps = json.loads(entry["steps_json"])

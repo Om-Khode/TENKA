@@ -162,50 +162,11 @@ def test_repo_list_all():
 
 # ─── Step Cache Facade Tests ──────────────────────────────────────────
 
-def test_make_goal_slug_strips_stop_words():
-    from assistant.automation.step_cache import _make_goal_slug
-    slug = _make_goal_slug("play my liked songs on spotify")
-    assert "my" not in slug
-    assert "on" not in slug
-    assert "play" in slug
-    assert "liked" in slug
-    assert "songs" in slug
-    assert "spotify" in slug
-
-
 def test_make_goal_slug_deterministic():
     from assistant.automation.step_cache import _make_goal_slug
     a = _make_goal_slug("save the file in notepad")
     b = _make_goal_slug("save the file in notepad")
     assert a == b
-
-
-def test_make_goal_slug_order_independent():
-    from assistant.automation.step_cache import _make_goal_slug
-    a = _make_goal_slug("play songs on spotify")
-    b = _make_goal_slug("on spotify play songs")
-    assert a == b
-
-
-def test_goal_matches_cached_similar():
-    from assistant.automation.step_cache import _goal_matches_cached
-    assert _goal_matches_cached(
-        "play my liked songs on spotify",
-        "play liked songs on spotify",
-    ) is True
-
-
-def test_goal_matches_cached_different():
-    from assistant.automation.step_cache import _goal_matches_cached
-    assert _goal_matches_cached(
-        "play my liked songs on spotify",
-        "save document in notepad",
-    ) is False
-
-
-def test_goal_matches_cached_empty_stored():
-    from assistant.automation.step_cache import _goal_matches_cached
-    assert _goal_matches_cached("play music", "") is True
 
 
 # ─── Router Integration Tests (Native) ────────────────────────────────
@@ -401,11 +362,6 @@ def test_make_goal_slug_handles_empty():
     assert _make_goal_slug("   ") == "unknown"
 
 
-def test_make_goal_slug_handles_only_stop_words():
-    from assistant.automation.step_cache import _make_goal_slug
-    assert _make_goal_slug("do it for me") == "unknown"
-
-
 def test_make_goal_slug_handles_punctuation():
     from assistant.automation.step_cache import _make_goal_slug
     slug = _make_goal_slug("play 'Bohemian Rhapsody' on Spotify!")
@@ -419,22 +375,6 @@ def test_make_goal_slug_handles_special_chars():
     from assistant.automation.step_cache import _make_goal_slug
     slug = _make_goal_slug("open https://example.com/path?q=test")
     assert "open" in slug
-
-
-def test_goal_matches_cached_partial_overlap():
-    from assistant.automation.step_cache import _goal_matches_cached
-    assert _goal_matches_cached(
-        "type hello world in notepad",
-        "type hello in notepad",
-    ) is True
-
-
-def test_goal_matches_cached_completely_different():
-    from assistant.automation.step_cache import _goal_matches_cached
-    assert _goal_matches_cached(
-        "play music on spotify",
-        "save file in notepad",
-    ) is False
 
 
 def test_cache_different_apps_same_slug():

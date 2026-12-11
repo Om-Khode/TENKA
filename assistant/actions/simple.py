@@ -7,6 +7,7 @@ import webbrowser
 from datetime import datetime
 
 from .. import config
+from ..core.known_apps import browser_named_in
 from .registry import tool_registry
 from .responses import personality_say
 
@@ -142,6 +143,15 @@ def handle_open_browser(params: dict, llm_response: str) -> str:
 
     if not url.startswith("http://") and not url.startswith("https://"):
         url = "https://" + url
+
+    wanted = browser_named_in(llm_response)
+    if wanted:
+        from ..automation.router import open_in_browser
+        if open_in_browser(wanted, url):
+            return f"Opened it in {wanted.title()}."
+        webbrowser.open(url)
+        return (f"I couldn't open {wanted.title()}, so I used your default "
+                f"browser instead.")
 
     webbrowser.open(url)
     return personality_say("url_opened", url=url)

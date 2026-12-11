@@ -931,6 +931,20 @@ def _find_browser_executable(name: str) -> Optional[str]:
     return None
 
 
+def open_in_browser(name: str, url: str) -> bool:
+    """Open `url` in the named browser. False if it cannot be found or started."""
+    import subprocess
+    exe = _find_browser_executable(name)
+    if not exe:
+        return False
+    try:
+        subprocess.Popen([exe, url], close_fds=True)
+    except OSError as e:
+        logger.warning(f"[DA] Failed to launch {name} via {exe}: {e}")
+        return False
+    return True
+
+
 def _format_elements(elements: list[dict]) -> str:
     """Format interactive element descriptors into prompt-ready lines."""
     return "\n".join(
@@ -1606,6 +1620,23 @@ async def _resolve_target_window(target_app: str) -> Optional[str]:
     return None
 
 
+_OPEN_REQUEST_RE = re.compile(r'^(?:open|launch|start|run)\s+(.+?)[.!?\s]*$',
+                              re.IGNORECASE)
+# Anything that says there is more to do once the app is open.
+_MORE_TO_DO_RE = re.compile(r'[,;]|\b(?:and|then|click|type|press|enter|write|search)\b',
+                            re.IGNORECASE)
+
+
+def _app_to_open(goal: str) -> Optional[str]:
+    """The app a goal asks to open, when opening it is the whole goal."""
+    match = _OPEN_REQUEST_RE.match(goal.strip())
+    if not match or _MORE_TO_DO_RE.search(match.group(1)):
+        return None
+    name = re.sub(r'^(?:the|a|an|my)\s+', '', match.group(1), flags=re.IGNORECASE)
+    return re.sub(r'\s+(?:app|application|program)$', '', name,
+                  flags=re.IGNORECASE)
+
+
 async def _execute_native_task(goal: str, llm_func) -> str:
     from . import foreground
     from . import native as app_automation
@@ -1642,10 +1673,9 @@ async def _execute_native_task(goal: str, llm_func) -> str:
         return res
 
     # Simple shortcut — but focus existing window instead of launching a new instance
-    simple_match = re.match(r'^(open|launch|start|run)\s+(.+)$', goal, re.IGNORECASE)
-    if simple_match and "and" not in goal.lower() and "then" not in goal.lower():
-        app_name = simple_match.group(2)
-        running_window = _detect_running_app(goal)
+    app_name = _app_to_open(goal)
+    if app_name:
+        running_window = _detect_running_app(f"open {app_name}")
         if running_window:
             logger.info(f"[DA] App already running: '{running_window}', focusing instead of opening")
             res = await app_automation.focus_window(running_window)
