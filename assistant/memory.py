@@ -54,9 +54,10 @@ def get_recent(n: int = 10, session_id: str = "") -> list[dict]:
 
 def build_recent_context(
     limit: int = 25, header: str = "RECENT CONVERSATION HISTORY:",
-    session_id: str = "",
+    session_id: str = "", user_only: bool = False,
 ) -> str:
-    return _get_repo().build_recent_context(limit, header, session_id=session_id)
+    return _get_repo().build_recent_context(
+        limit, header, session_id=session_id, user_only=user_only)
 
 
 def search_conversations(query: str, limit: int = 5) -> list[dict]:

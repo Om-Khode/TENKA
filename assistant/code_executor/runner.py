@@ -14,6 +14,7 @@ import time
 import uuid
 from pathlib import Path
 
+from ..core import private_output
 from ..core.abort import UserAborted, abort
 from . import facts, script_channel, script_runtime, shared_folders, win_acl, win_sandbox
 from .run_kinds import KINDS, LOCAL, ONLINE
@@ -169,6 +170,9 @@ def run_script(code: str, kind: str, *, env_vars: dict[str, str] | None = None,
     if block:
         return block
     abort.raise_if_aborted()
+    if kind != ONLINE:
+        # Marked before it runs: a run that fails has still read.
+        private_output.mark_private()
 
     scratch = None
     keep = False

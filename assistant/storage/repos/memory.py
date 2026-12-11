@@ -448,9 +448,12 @@ class MemoryRepo:
 
     def build_recent_context(
         self, limit: int = 25, header: str = "RECENT CONVERSATION HISTORY:",
-        session_id: str = "",
+        session_id: str = "", user_only: bool = False,
     ) -> str:
         """Render recent turns as prompt text, **strictly redacted**.
+
+        `user_only` leaves out TENKA's own lines, for a prompt that must not see
+        what an earlier script read.
 
         This function exists only to build a string for a model, and three of
         its callers put the result into a code-generation prompt
@@ -479,7 +482,8 @@ class MemoryRepo:
             lines: list[str] = []
             for t in turns:
                 lines.append(f"User: {redact_secrets_strict(t['user_input'])}")
-                lines.append(f"Assistant: {redact_secrets_strict(t['response'])}")
+                if not user_only:
+                    lines.append(f"Assistant: {redact_secrets_strict(t['response'])}")
 
             # Fenced, because both callers put this into a *prompt* and neither
             # of them can fence it as well as one place can. C1/C2.

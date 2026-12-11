@@ -200,6 +200,7 @@ def _mark_origin_recovered(step, plan) -> None:
         # Later steps reference the origin by number, so it now carries what
         # the recovery produced rather than the failure message.
         origin.output = step.output
+        origin.private = origin.private or step.private
         logger.info(
             f"[PLANNER] Step {plan._recovery_origin} marked 'recovered' "
             f"— all recovery steps succeeded"

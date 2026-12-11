@@ -9,6 +9,7 @@ snapshotting for suspension detection.
 import logging
 import re
 
+from ...core import private_output
 from ...core.step_params import build_step_params
 
 logger = logging.getLogger("planner")
@@ -143,7 +144,8 @@ async def execute_step(
     from .planner import (
         _evaluate_condition, _split_references, _step_failed,
         _brief, _extract_note_params, TOOL_MANIFEST, EGRESS_REFUSED,
-        EGRESS_NEEDS_CONSENT, _drops_reference,
+        EGRESS_NEEDS_CONSENT, _drops_reference, _refers_to_private,
+        _can_send, _PRIVATE_REFUSAL,
     )
     from .pseudo_tools import (
         run_synthesize_step, run_vision_analyze_step,
@@ -156,6 +158,14 @@ async def execute_step(
         step.error = "condition not met"
         logger.info(f"[PLANNER] Step {step.step_id} SKIPPED: condition not met")
         return
+
+    # Private if it was written after something private was seen, or pulls in a
+    # private step's output -- through `synthesize` too. Its own run can also
+    # make it private (below).
+    step.private = step.private or any(
+        _refers_to_private(text, plan)
+        for text in (step.goal, *(getattr(step, "parameters", None) or {}).values())
+    )
 
     # ── Resolve $step_N references in the goal ─────────────────────
     # The fence (milestone 6a.5, spec §5.3). Prior-step output is untrusted --
@@ -192,6 +202,11 @@ async def execute_step(
                 and not resolved_goal.startswith(
                     (EGRESS_REFUSED, EGRESS_NEEDS_CONSENT))):
             resolved_goal = _resolved_value
+
+    # What a script read does not leave: no search, no address, no screen
+    # control. Replaces a consent question too.
+    if step.private and _can_send(step.tool):
+        resolved_goal = f"{EGRESS_REFUSED} {_PRIVATE_REFUSAL}"
 
     # An egress param (a URL to navigate to, a query shipped to a search
     # provider) would not reduce to one -- 6a.5 review H1. Fail the step here
@@ -329,16 +344,23 @@ async def execute_step(
                     goal_key=param_key,
                 )
 
+            if step.private and step.tool == "code_executor":
+                params["_private_context"] = True
+
             # Snapshot pending states BEFORE the step runs
             pending_before = _snapshot_pending_states()
 
-            result = await _actions_mod.execute(
-                intent=step.tool,
-                params=params,
-                llm_response=resolved_goal,
-                bridge=bridge,
-                _from_planner=True,
-            )
+            with private_output.watching() as watch:
+                try:
+                    result = await _actions_mod.execute(
+                        intent=step.tool,
+                        params=params,
+                        llm_response=resolved_goal,
+                        bridge=bridge,
+                        _from_planner=True,
+                    )
+                finally:
+                    step.private = step.private or watch.private
 
             # ── Auth sentinel check BEFORE pending state check ────────
             # Only match machine-readable sentinels and the specific setup

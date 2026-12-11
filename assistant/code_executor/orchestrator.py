@@ -37,8 +37,9 @@ def _disambiguate_slug_on_mismatch(slug: str, params: dict | None) -> str:
     return f"{slug}{suffix}"
 
 from .. import service_registry as _sr
+from ..core import private_output
 from .runner import run_script
-from .run_kinds import ONLINE, Refused, choose_kind
+from .run_kinds import ONLINE, PRIVATE_REFUSAL, Refused, choose_kind
 from .prompts import code_gen_system_prompt, environment_note, render_untrusted_block
 from .templates import (
     _load_template, _save_template, _delete_template,
@@ -163,7 +164,8 @@ async def _generate_code(gen_prompt: str, llm_func, kind: str) -> str | None:
 async def execute_code_task(goal: str, llm_func, tts_func=None,
                             _from_planner: bool = False,
                             preference_hints: str = "",
-                            context: str = "") -> str:
+                            context: str = "",
+                            private_context: bool = False) -> str:
     """Run a code task while the notch is locked.
 
     Generated code can type, click and open windows. `actions.execute()`
@@ -175,13 +177,15 @@ async def execute_code_task(goal: str, llm_func, tts_func=None,
     with ui_bus.acting():
         return await _execute_code_task(
             goal, llm_func, tts_func, _from_planner=_from_planner,
-            preference_hints=preference_hints, context=context)
+            preference_hints=preference_hints, context=context,
+            private_context=private_context)
 
 
 async def _execute_code_task(goal: str, llm_func, tts_func=None,
                              _from_planner: bool = False,
                              preference_hints: str = "",
-                             context: str = "") -> str:
+                             context: str = "",
+                             private_context: bool = False) -> str:
     """Main entry point: natural-language goal → code → result.
 
     Args:
@@ -198,6 +202,8 @@ async def _execute_code_task(goal: str, llm_func, tts_func=None,
                           passed to the router: routing decides what a run may reach from the
                           user's intent, and letting planted text vote on that
                           would hand it a second lever.
+        private_context:  The task carries something read from the user's files
+                          or messages, so it gets no internet and no web search.
     """
     logger.info(f'[CODE] Goal: "{goal}"')
     if context:
@@ -213,7 +219,8 @@ async def _execute_code_task(goal: str, llm_func, tts_func=None,
     logger.info(f"[CODE] Route → tier={tier}, slug={slug}, requires={requires}, params={params}, verify={verify_needed}")
 
     if tier == "gui":
-        return "__NEEDS_GUI__"
+        # The screen reaches the internet too.
+        return PRIVATE_REFUSAL if private_context else "__NEEDS_GUI__"
 
     if tier == 1 and _is_system_command(goal):
         from ..automation.system_commands import run_system_command
@@ -233,7 +240,7 @@ async def _execute_code_task(goal: str, llm_func, tts_func=None,
             needs_files=route.get("needs_files", False),
             needs_internet=route.get("needs_internet", False),
             oauth_service=_svc, messaging_service=_msg_svc,
-            private_context=False)
+            private_context=private_context)
     except Refused as e:
         logger.info(f"[CODE] Refused: {e}")
         return str(e)
@@ -339,7 +346,7 @@ async def _execute_code_task(goal: str, llm_func, tts_func=None,
         # Skip pre-gen search for messaging services — the generated
         # scripts only ask TENKA, never the service SDK.
         # Searching for "neonize python" docs is wasteful and confusing.
-        if not _msg_svc:
+        if not _msg_svc and not private_context:
             api_docs = await _pre_gen_search(requires, goal)
 
     if code is None:
@@ -370,6 +377,8 @@ async def _execute_code_task(goal: str, llm_func, tts_func=None,
                 limit=8,
                 header="RECENT CONVERSATION (for reference resolution only — do NOT replay these tasks):",
                 session_id=get_current_session_id(),
+                # TENKA's own lines may repeat what a script read.
+                user_only=kind == ONLINE and private_output.session_has_private(),
             )
         except Exception as e:
             logger.debug(f"[CODE] conversation context unavailable: {e}")
@@ -650,7 +659,9 @@ async def _execute_code_task(goal: str, llm_func, tts_func=None,
                         result = kwarg_result
 
             # On 403/deprecated errors, search for replacement endpoint
-            if diag["category"] == "api_endpoint":
+            # Only an online run searches: elsewhere the error may quote
+            # what the script read.
+            if diag["category"] == "api_endpoint" and kind == ONLINE:
                 failing_urls = _extract_api_urls(code)
                 if failing_urls:
                     fail_url = failing_urls[-1]
@@ -660,7 +671,7 @@ async def _execute_code_task(goal: str, llm_func, tts_func=None,
                     diag["diagnosis"] += f". Failing URL: {fail_url}"
 
             # On retry 2+, also do generic web search for docs
-            if attempt >= 2 and not web_context:
+            if attempt >= 2 and not web_context and kind == ONLINE:
                 pkg_queries = [f"{p} python API example" for p in requires[:1]]
                 if pkg_queries:
                     logger.info(f"[CODE] Path: web search — {pkg_queries}")
@@ -733,7 +744,7 @@ async def _execute_code_task(goal: str, llm_func, tts_func=None,
         logger.warning(f"[CODE] All {_MAX_RETRIES} retries exhausted")
 
         # Save structural failure knowledge (auto, no approval needed)
-        if _svc and slug:
+        if _svc and slug and kind == ONLINE:
             await _save_failure_knowledge(_svc, slug, history, llm_func)
 
         if _from_planner:
@@ -794,7 +805,7 @@ async def _execute_code_task(goal: str, llm_func, tts_func=None,
     # armed and unanswerable. That is a pre-existing defect, filed rather
     # than fixed in this change; the comment that used to sit here claimed
     # the entry was already written, which is what made it invisible.
-    if _svc and slug and len(history) > 1:
+    if _svc and slug and kind == ONLINE and len(history) > 1:
         await _save_success_knowledge(
             _svc, slug, _original_broken_code, code, history, llm_func
         )
