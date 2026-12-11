@@ -251,3 +251,93 @@ def test_a_summary_pytest_does_produce_is_still_parsed(monkeypatch, tmp_path):
     monkeypatch.setattr(baseline.subprocess, "run", lambda *a, **k: _Proc())
     r = baseline._run_one(tmp_path / "test_whatever.py")
     assert r["status"] == "GREEN" and r["passed"] == 4, r
+
+
+# ─── a second ledger, for a second machine ───────────────────────────────────
+
+def _tree(tmp_path, monkeypatch, files: dict[str, str]):
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    for name, body in files.items():
+        _write(tests, name, body)
+    monkeypatch.setattr(baseline, "_ROOT", tmp_path)
+    monkeypatch.setattr(baseline, "LEDGER", tests / "BASELINE.md")
+    return tests
+
+
+def _main(monkeypatch, *argv) -> int:
+    monkeypatch.setattr(sys, "argv", ["baseline.py", *argv])
+    return baseline.main()
+
+
+_PASSES = "def test_one(): assert True\n"
+_FAILS = "def test_one(): assert False\n"
+
+
+def test_another_ledger_can_be_written_without_touching_the_default(
+        tmp_path, monkeypatch):
+    """CI is a different machine with different failures."""
+    tests = _tree(tmp_path, monkeypatch, {"test_a.py": _PASSES})
+    other = tests / "CI_BASELINE.md"
+
+    assert _main(monkeypatch, "--all-i-know-what-this-does",
+                 "--ledger", str(other)) == 0
+
+    assert "`test_a.py` | GREEN" in other.read_text(encoding="utf-8")
+    assert not (tests / "BASELINE.md").exists()
+
+
+def test_regressions_are_judged_against_the_named_ledger(tmp_path, monkeypatch):
+    tests = _tree(tmp_path, monkeypatch, {"test_a.py": _FAILS})
+    other = tests / "CI_BASELINE.md"
+    other.write_text("| `test_a.py` | GREEN |\n", encoding="utf-8")
+
+    assert _main(monkeypatch, "--all-i-know-what-this-does",
+                 "--ledger", str(other)) == 1
+
+
+def test_a_known_failure_does_not_fail_the_run(tmp_path, monkeypatch):
+    tests = _tree(tmp_path, monkeypatch, {"test_a.py": _FAILS})
+    other = tests / "CI_BASELINE.md"
+    other.write_text("| `test_a.py` | RED |\n", encoding="utf-8")
+
+    assert _main(monkeypatch, "--all-i-know-what-this-does",
+                 "--ledger", str(other)) == 0
+
+
+@pytest.mark.parametrize("body", [
+    "import pytest\n@pytest.mark.skip\ndef test_one(): pass\n",
+    "import pytest\n@pytest.mark.live_automation\ndef test_one(): pass\n",
+])
+def test_a_new_file_that_only_skips_is_not_a_regression(tmp_path, monkeypatch, body):
+    tests = _tree(tmp_path, monkeypatch, {"test_new.py": body})
+    # live_automation files are filtered the way the real config filters them.
+    (tmp_path / "pytest.ini").write_text(
+        "[pytest]\naddopts = -m 'not live_automation'\n"
+        "markers = live_automation: real desktop\n", encoding="utf-8")
+    other = tests / "CI_BASELINE.md"
+    other.write_text("| `test_a.py` | GREEN |\n", encoding="utf-8")
+
+    assert _main(monkeypatch, "--all-i-know-what-this-does",
+                 "--ledger", str(other)) == 0
+
+
+def test_a_new_failing_file_is_a_regression(tmp_path, monkeypatch):
+    tests = _tree(tmp_path, monkeypatch, {"test_new.py": _FAILS})
+    other = tests / "CI_BASELINE.md"
+    other.write_text("| `test_a.py` | GREEN |\n", encoding="utf-8")
+
+    assert _main(monkeypatch, "--all-i-know-what-this-does",
+                 "--ledger", str(other)) == 1
+
+
+@pytest.mark.parametrize("partial", ["some output", b"some output", None])
+def test_a_hang_that_printed_something_is_still_reported(monkeypatch, tmp_path,
+                                                         partial):
+    """Windows hands back text from a killed process, POSIX hands back bytes."""
+    def _hang(*args, **kwargs):
+        raise baseline.subprocess.TimeoutExpired(
+            "pytest", 1, output=partial, stderr=partial)
+
+    monkeypatch.setattr(baseline.subprocess, "run", _hang)
+    assert baseline._run_one(tmp_path / "test_whatever.py")["status"] == "HUNG"

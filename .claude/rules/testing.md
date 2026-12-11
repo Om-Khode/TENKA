@@ -35,6 +35,15 @@ So the rule is not "audit, then run". It is: **run only files you have read, one
 and never while someone is using the machine.** `scripts/baseline.py` now refuses a
 whole-suite run unless given `--all-i-know-what-this-does`.
 
+## GitHub runs the whole suite
+
+`.github/workflows/tests.yml` runs every file on a throwaway Windows machine on each push,
+and fails only when a file does worse than `tests/CI_BASELINE.md` records. That is the one
+place a whole-suite run is safe. `live_automation` tests are skipped there too.
+
+After fixing a red file, or adding one that cannot pass there, replace `CI_BASELINE.md` with
+the `ci-baseline` artifact from that run.
+
 ## The baseline
 
 `tests/BASELINE.md` records the status of every test file, one pytest invocation each,

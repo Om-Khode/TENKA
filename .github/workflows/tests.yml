@@ -1,0 +1,53 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  imports:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - run: pip install import-linter
+      # lint-imports' exit code is unreliable; its summary line is the verdict.
+      - run: |
+          PYTHONPATH=. lint-imports | tee imports.txt || true
+          grep -E "Contracts: [0-9]+ kept, 0 broken" imports.txt
+
+  tests:
+    # The whole suite runs only here, on a throwaway machine: some tests take
+    # the mouse and keyboard. Never do this on a computer someone is using.
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11.9"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m spacy download en_core_web_sm
+      # One pytest process per file. Fails only when a file does worse than
+      # tests/CI_BASELINE.md says it did.
+      - run: python scripts/baseline.py --all-i-know-what-this-does --ledger tests/CI_BASELINE.md
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ci-baseline
+          path: tests/CI_BASELINE.md
