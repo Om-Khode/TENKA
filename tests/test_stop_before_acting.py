@@ -61,14 +61,41 @@ def test_turn_keeps_a_stop_while_a_task_is_still_running():
         abort.unregister_task("running")
 
 
-def test_turn_entry_point_starts_with_a_clean_flag():
-    tree = ast.parse((ROOT / "main.py").read_text(encoding="utf-8-sig"))
-    entry = next(n for n in ast.walk(tree)
-                 if isinstance(n, ast.AsyncFunctionDef)
-                 and n.name == "process_text_from_queue")
-    called = {n.func.attr for n in ast.walk(entry)
-              if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
-    assert "new_turn" in called
+def _run_a_turn(work):
+    """`run_turn` with the authority setters faked; only the flag matters."""
+    from assistant.brain.turn import run_turn
+    fake = MagicMock(name="assistant.actions")
+    with patch.dict(sys.modules, {"assistant.actions": fake}):
+        return run(run_turn(grants=frozenset(), principal=None,
+                            raise_context=None, work=work))
+
+
+def test_turn_starts_with_a_clean_flag():
+    press_esc()
+
+    async def work():
+        return abort.is_aborted()
+
+    assert _run_a_turn(work) is False
+
+
+def test_source_nothing_clears_a_stop_in_the_middle_of_a_turn():
+    """Clearing it just before acting drops an ESC pressed while she was still
+    thinking. Only `new_turn`, at the start of the turn, may clear it."""
+    registered, clears = 0, []
+    paths = [*(ROOT / "actions").rglob("*.py"), *(ROOT / "brain").rglob("*.py"),
+             ROOT / "main.py", ROOT / "procedure_executor.py"]
+    for path in paths:
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8-sig"))):
+            if not (isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and "abort" in getattr(node.func.value, "id", "")):
+                continue
+            registered += node.func.attr == "register_task"
+            if node.func.attr == "reset":
+                clears.append(f"{path.relative_to(ROOT)}:{node.lineno}")
+    assert registered, "walked nothing"
+    assert clears == []
 
 
 # ─── Nothing swallows the stop ──────────────────────────────────────────
