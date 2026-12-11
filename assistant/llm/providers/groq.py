@@ -14,7 +14,7 @@ import os
 import requests
 
 from ... import config
-from .base import ProviderResult, is_sensitive, safe_error
+from .base import ProviderResult, is_sensitive, iterate_off_loop, safe_error
 
 logger = logging.getLogger("llm")
 
@@ -196,7 +196,7 @@ class GroqProvider:
                 )
             )
             yielded = False
-            for chunk in stream:
+            async for chunk in iterate_off_loop(stream):
                 content = chunk.choices[0].delta.content if chunk.choices else None
                 if content:
                     yielded = True

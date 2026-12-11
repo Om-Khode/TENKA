@@ -367,7 +367,8 @@ async def _recover_overlay(
     logger.info(f"[recovery] overlay bbox lookup: source={source} target={bbox_target!r}")
 
     try:
-        coords = llm.locate_element_bbox(bbox_target, image_b64)
+        coords = await asyncio.to_thread(
+            llm.locate_element_bbox, bbox_target, image_b64)
     except Exception as e:
         logger.warning(f"[recovery] overlay: bbox locate crashed: {e}")
         return False, 1

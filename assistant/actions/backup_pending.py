@@ -18,6 +18,7 @@ No handler here ever puts the recovery phrase in its return value: that
 string is spoken, logged, saved to the conversations table, and replayed
 into later LLM prompts. See actions/backup.py::_show_phrase_privately.
 """
+import asyncio
 import logging
 import re
 
@@ -309,7 +310,7 @@ async def handle_pending_backup_restore_phrase(text: str, bridge=None) -> str | 
         provider_name = SettingsRepo(db).get("backup_provider", "google_drive")
 
     try:
-        orchestrator.run_restore(phrase, provider_name)
+        await asyncio.to_thread(orchestrator.run_restore, phrase, provider_name)
     except (BackupProviderError, RuntimeError, OSError) as e:
         # Never echo the exception: it can carry URLs, paths, and status
         # codes. Log it, speak a short generic line (CLAUDE.md's TTS rule).

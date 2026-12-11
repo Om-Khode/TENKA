@@ -14,6 +14,7 @@ Provider implementations live in llm/providers/. This module dispatches
 via the provider_registry singleton.
 """
 
+import asyncio
 import json
 import logging
 import time as _time_mod
@@ -228,9 +229,11 @@ async def get_llm_response(
             _depth += 1
             continue
 
-        result = provider.chat(prompt, system_prompt, max_tokens,
-                               model=preferred_model, temperature=temperature,
-                               messages=messages)
+        # Providers block on the network. Off the loop, or nothing else runs
+        # until the reply arrives.
+        result = await asyncio.to_thread(
+            provider.chat, prompt, system_prompt, max_tokens,
+            model=preferred_model, temperature=temperature, messages=messages)
 
         if result:
             llm_result = LLMResult(
@@ -269,9 +272,9 @@ async def get_llm_response(
         # Read at call time so a changed setting applies without a restart.
         model = prov_entry["model"] or config.OLLAMA_MODEL
 
-        result = provider.chat(prompt, system_prompt, max_tokens,
-                               model=model, temperature=temperature,
-                               messages=messages)
+        result = await asyncio.to_thread(
+            provider.chat, prompt, system_prompt, max_tokens,
+            model=model, temperature=temperature, messages=messages)
 
         if result:
             llm_result = LLMResult(
@@ -433,7 +436,8 @@ async def get_vision_response(
     # Primary: Gemini (unified multimodal)
     gemini = provider_registry.get("gemini")
     if gemini and hasattr(gemini, "vision"):
-        gemini_result = gemini.vision(
+        gemini_result = await asyncio.to_thread(
+            gemini.vision,
             image_base64, prompt, system_prompt=system_prompt, max_tokens=max_tokens
         )
         if gemini_result:
@@ -458,7 +462,8 @@ async def get_vision_response(
     groq = provider_registry.get("groq")
     if groq and hasattr(groq, "vision"):
         try:
-            groq_result = groq.vision(
+            groq_result = await asyncio.to_thread(
+                groq.vision,
                 image_base64, prompt, system_prompt=system_prompt, max_tokens=max_tokens
             )
             if groq_result:

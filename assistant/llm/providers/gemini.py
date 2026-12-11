@@ -10,7 +10,7 @@ import base64
 import logging
 
 from ... import config
-from .base import ProviderResult, is_sensitive, safe_error
+from .base import ProviderResult, is_sensitive, iterate_off_loop, safe_error
 
 logger = logging.getLogger("llm")
 
@@ -229,7 +229,7 @@ class GeminiProvider:
                 )
             )
             yielded = False
-            for chunk in response_iter:
+            async for chunk in iterate_off_loop(response_iter):
                 text = chunk.text or ""
                 if text:
                     yielded = True
