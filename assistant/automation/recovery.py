@@ -35,6 +35,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 
+from ..core.abort import abort
 from ..core.verdict import Outcome
 from typing import Any, Optional
 
@@ -376,6 +377,7 @@ async def _recover_overlay(
         return False, 1
 
     x, y = coords
+    abort.raise_if_aborted()  # the lookup above takes seconds
 
     if page is not None:
         try:
@@ -497,6 +499,7 @@ async def attempt_recovery(
     last_outcome = Outcome.FAILED
 
     for attempt_num in range(max_attempts):
+        abort.raise_if_aborted()
         diag = await _diagnose(goal, last_observation, step, page=page)
         cls = diag["class"]
         detail = diag["detail"]
@@ -833,6 +836,7 @@ async def checkpoint(
 
     Reuses _diagnose and the three strategy functions wholesale.
     """
+    abort.raise_if_aborted()
     diag = await _diagnose(goal, "", last_action, page=page)
     cls = diag["class"]
     detail = diag["detail"]

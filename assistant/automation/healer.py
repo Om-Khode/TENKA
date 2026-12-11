@@ -20,6 +20,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from ..core.abort import abort
 from .at_fingerprint import (
     FingerprintCandidate, find_best_match,
 )
@@ -189,6 +190,7 @@ class Healer:
         if coords.get("confidence", 0.0) < _VISION_CONFIDENCE_THRESHOLD:
             return HealResult(ok=False, tier=2, error="vision low confidence")
 
+        abort.raise_if_aborted()  # the vision call above takes seconds
         try:
             import pyautogui
             pyautogui.click(coords["x"], coords["y"])

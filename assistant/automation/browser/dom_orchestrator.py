@@ -36,6 +36,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from ...core.abort import abort, UserAborted
 from ...core.verdict import Outcome, speaks_as_done
 from . import dom as browser_dom, dom_executor as browser_dom_executor, dom_planner as browser_dom_planner
 from . import dom_mapper as browser_dom_mapper, dom_filler as browser_dom_filler
@@ -1683,6 +1684,8 @@ async def run_dom_form_fill(
                                 ),
                                 history=history,
                             )
+            except UserAborted:
+                raise
             except Exception as exc:
                 logger.warning(
                     f"[DOM_FORM_FILL] dependent field check failed: "
@@ -1701,6 +1704,7 @@ async def run_dom_form_fill(
                         submit_loc = current_tree.ref_to_locator[e.ref]
                         break
             if submit_loc:
+                abort.raise_if_aborted()
                 try:
                     await submit_loc.click(timeout=10_000)
                     submit_clicked = True

@@ -3137,6 +3137,8 @@ async def _run_computer_task_inner(
                             )
                             logger.warning(f"[AGENT] {note}")
                             action_history.append(note)
+                    except _UserAborted:
+                        raise
                     except Exception as e:
                         logger.warning(f"[AGENT] checkpoint crashed (continuing): {e}")
 

@@ -831,5 +831,7 @@ async def _execute_browser_step_via_app(step: dict, active_window: str | None = 
         else:
             return f"Unknown browser action '{action}'"
 
+    except UserAborted:
+        raise
     except Exception as e:
         return f"Error in browser {action}: {e}"
