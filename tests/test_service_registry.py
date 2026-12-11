@@ -146,7 +146,7 @@ class TestRouterPromptFragments:
 
     def test_router_hints_contains_generic_hints(self):
         from assistant.service_registry import ROUTER_HINTS
-        assert "pycaw" in ROUTER_HINTS
+        assert "no package" in ROUTER_HINTS
         assert "opencv-python" in ROUTER_HINTS
 
     def test_router_hints_is_formatted_as_rules(self):

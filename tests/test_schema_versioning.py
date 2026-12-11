@@ -206,126 +206,74 @@ class TestCredentialsVersioning:
 
 class TestTemplateVersioning:
 
+    @staticmethod
+    def _write(folder, name, body, goal=""):
+        header = "# version: 3\n# KIND: online\n"
+        if goal:
+            header += f"# GOAL: {goal}\n"
+        (folder / f"{name}.py").write_text(header + body, encoding="utf-8")
+
+    @staticmethod
+    def _load(folder, slug):
+        with patch("assistant.code_executor.templates._templates_dir", return_value=folder):
+            from assistant.code_executor.templates import _load_template
+            return _load_template(slug, "online")
+
     def test_save_writes_version_header(self, tmp_path):
         with patch("assistant.code_executor.templates._templates_dir", return_value=tmp_path):
             from assistant.code_executor.templates import _save_template
-            _save_template("test_slug", "print('hello')", goal="say hello")
+            _save_template("test_slug", "print('hello')", goal="say hello", kind="online")
 
         content = (tmp_path / "test_slug.py").read_text(encoding="utf-8")
-        assert content.startswith("# version: 1\n")
+        assert content.startswith("# version: 3\n# KIND: online\n")
         assert "# GOAL: say hello" in content
         assert "print('hello')" in content
 
     def test_save_without_goal(self, tmp_path):
         with patch("assistant.code_executor.templates._templates_dir", return_value=tmp_path):
             from assistant.code_executor.templates import _save_template
-            _save_template("no_goal", "x = 1")
+            _save_template("no_goal", "x = 1", kind="online")
 
         content = (tmp_path / "no_goal.py").read_text(encoding="utf-8")
-        assert content.startswith("# version: 1\n")
+        assert content.startswith("# version: 3\n")
         assert "GOAL" not in content
 
     def test_load_reads_versioned_template(self, tmp_path):
-        path = tmp_path / "versioned.py"
-        path.write_text("# version: 1\n# GOAL: test goal\nprint('hi')", encoding="utf-8")
-
-        with patch("assistant.code_executor.templates._templates_dir", return_value=tmp_path):
-            from assistant.code_executor.templates import _load_template
-            code, goal = _load_template("versioned")
-
-        assert code == "print('hi')"
-        assert goal == "test goal"
-
-    def test_load_reads_legacy_template(self, tmp_path):
-        """Legacy templates without version header should still load."""
-        path = tmp_path / "legacy.py"
-        path.write_text("# GOAL: old goal\nprint('legacy')", encoding="utf-8")
-
-        with patch("assistant.code_executor.templates._templates_dir", return_value=tmp_path):
-            from assistant.code_executor.templates import _load_template
-            code, goal = _load_template("legacy")
-
-        assert code == "print('legacy')"
-        assert goal == "old goal"
-
-    def test_load_reads_bare_legacy_template(self, tmp_path):
-        """Very old templates with no headers at all should still load."""
-        path = tmp_path / "bare.py"
-        path.write_text("x = 42", encoding="utf-8")
-
-        with patch("assistant.code_executor.templates._templates_dir", return_value=tmp_path):
-            from assistant.code_executor.templates import _load_template
-            code, goal = _load_template("bare")
-
-        assert code == "x = 42"
-        assert goal == ""
+        self._write(tmp_path, "versioned", "print('hi')", goal="test goal")
+        assert self._load(tmp_path, "versioned") == ("print('hi')", "test goal")
 
     def test_roundtrip_save_load(self, tmp_path):
         with patch("assistant.code_executor.templates._templates_dir", return_value=tmp_path):
-            from assistant.code_executor.templates import _save_template, _load_template
-            _save_template("rt", "result = 2 + 2", goal="add numbers")
-            code, goal = _load_template("rt")
-
-        assert code == "result = 2 + 2"
-        assert goal == "add numbers"
+            from assistant.code_executor.templates import _save_template
+            _save_template("rt", "result = 2 + 2", goal="add numbers", kind="online")
+        assert self._load(tmp_path, "rt") == ("result = 2 + 2", "add numbers")
 
     def test_legacy_fallback_finds_service_template(self, tmp_path):
         """music_play should find spotify_play_music.py via category→service fallback."""
-        (tmp_path / "spotify_play_music.py").write_text(
-            "# version: 1\n# GOAL: play music\nsp.start_playback()", encoding="utf-8"
-        )
-
-        with patch("assistant.code_executor.templates._templates_dir", return_value=tmp_path):
-            from assistant.code_executor.templates import _load_template
-            code, goal = _load_template("music_play")
-
-        assert code is not None
-        assert "start_playback" in code
-        assert goal == "play music"
+        self._write(tmp_path, "spotify_play_music", "sp.start_playback()", goal="play music")
+        assert self._load(tmp_path, "music_play") == ("sp.start_playback()", "play music")
 
     def test_legacy_fallback_exact_action_match(self, tmp_path):
         """music_pause should find spotify_pause.py (exact action match)."""
-        (tmp_path / "spotify_pause.py").write_text(
-            "# version: 1\n# GOAL: pause music\nsp.pause_playback()", encoding="utf-8"
-        )
-
-        with patch("assistant.code_executor.templates._templates_dir", return_value=tmp_path):
-            from assistant.code_executor.templates import _load_template
-            code, goal = _load_template("music_pause")
-
-        assert code is not None
-        assert "pause_playback" in code
+        self._write(tmp_path, "spotify_pause", "sp.pause_playback()", goal="pause music")
+        code, _ = self._load(tmp_path, "music_pause")
+        assert code == "sp.pause_playback()"
 
     def test_legacy_fallback_prefers_exact_over_glob(self, tmp_path):
         """When both spotify_skip.py and spotify_skip_track.py exist, exact wins."""
-        (tmp_path / "spotify_skip.py").write_text("exact", encoding="utf-8")
-        (tmp_path / "spotify_skip_track.py").write_text("glob", encoding="utf-8")
-
-        with patch("assistant.code_executor.templates._templates_dir", return_value=tmp_path):
-            from assistant.code_executor.templates import _load_template
-            code, _ = _load_template("music_skip")
-
-        assert code == "exact"
+        self._write(tmp_path, "spotify_skip", "exact")
+        self._write(tmp_path, "spotify_skip_track", "glob")
+        assert self._load(tmp_path, "music_skip")[0] == "exact"
 
     def test_legacy_fallback_no_match_returns_none(self, tmp_path):
         """No legacy template → returns (None, '')."""
-        with patch("assistant.code_executor.templates._templates_dir", return_value=tmp_path):
-            from assistant.code_executor.templates import _load_template
-            code, goal = _load_template("music_nonexistent")
-
-        assert code is None
-        assert goal == ""
+        assert self._load(tmp_path, "music_nonexistent") == (None, "")
 
     def test_direct_slug_preferred_over_legacy(self, tmp_path):
         """Direct music_play.py is used even when spotify_play.py also exists."""
-        (tmp_path / "music_play.py").write_text("direct", encoding="utf-8")
-        (tmp_path / "spotify_play.py").write_text("legacy", encoding="utf-8")
-
-        with patch("assistant.code_executor.templates._templates_dir", return_value=tmp_path):
-            from assistant.code_executor.templates import _load_template
-            code, _ = _load_template("music_play")
-
-        assert code == "direct"
+        self._write(tmp_path, "music_play", "direct")
+        self._write(tmp_path, "spotify_play", "legacy")
+        assert self._load(tmp_path, "music_play")[0] == "direct"
 
 
 # --- Source-level checks: every module has _SCHEMA_VERSION ---

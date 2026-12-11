@@ -41,6 +41,9 @@ _STOPPED = {
 }
 
 
+_cleaned_up = False
+
+
 # ─── Scratch folders ─────────────────────────────────────────────────────────
 
 def _scratch_root() -> Path:
@@ -60,6 +63,18 @@ def _remove_old_scratch() -> None:
                 shutil.rmtree(folder, ignore_errors=True)
         except OSError:
             continue
+
+
+def _clean_up_once() -> None:
+    """Remove what a previous session left behind if it was killed mid-run."""
+    global _cleaned_up
+    if _cleaned_up:
+        return
+    _cleaned_up = True
+    try:
+        win_sandbox.cleanup_leftovers()
+    except Exception as e:
+        logger.debug(f"[CODE] Could not clear old sandbox identities: {e}")
 
 
 def _new_scratch() -> Path:
@@ -158,6 +173,7 @@ def run_script(code: str, kind: str, *, env_vars: dict[str, str] | None = None,
     scratch = None
     keep = False
     try:
+        _clean_up_once()
         _remove_old_scratch()
         scratch = _new_scratch()
         script = scratch / _SCRIPT
@@ -165,6 +181,9 @@ def run_script(code: str, kind: str, *, env_vars: dict[str, str] | None = None,
         shutil.copyfile(_HELPER, scratch / _HELPER.name)
         env = {str(k): str(v) for k, v in (env_vars or {}).items()}
         env["SANDBOX_DIR"] = str(scratch)
+        if not config.CODE_EXECUTOR_POWER_MODE:
+            # Libraries ask for the home folder; the scratch folder is all there is.
+            env["USERPROFILE"] = str(scratch)
         capabilities: tuple[str, ...] = ()
         if kind == LOCAL:
             env["SHARED_FOLDERS"] = ";".join(str(f) for f in shared_folders.refresh())

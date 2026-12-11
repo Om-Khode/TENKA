@@ -5,10 +5,12 @@ What may be asked comes from the run's own kind and service, never from the
 request: the script on the other end is not trusted.
 """
 
+import ipaddress
 import json
 import logging
 import msvcrt
 import os
+import socket
 import threading
 import webbrowser
 from urllib.parse import urlsplit
@@ -31,6 +33,26 @@ _NOT_ALLOWED = "This script isn't allowed to ask for that."
 
 def _no(reason: str) -> dict:
     return {"ok": False, "error": reason}
+
+
+def _addresses(host: str) -> set[str]:
+    return {found[4][0] for found in socket.getaddrinfo(host, None)}
+
+
+def _is_public_host(host: str) -> bool:
+    """True only if every address `host` leads to is on the open internet.
+
+    The sandbox cannot reach this PC or the home network, so it must not get
+    the browser to do it instead.
+    """
+    if not host:
+        return False
+    try:
+        found = _addresses(host)
+        return bool(found) and all(
+            ipaddress.ip_address(address.split("%")[0]).is_global for address in found)
+    except (OSError, ValueError):
+        return False
 
 
 class Channel:
@@ -128,10 +150,13 @@ class Channel:
 
     def _open_url(self, request: dict) -> dict:
         url = request.get("url")
-        if not isinstance(url, str) or any(c <= " " for c in url):
+        # Browsers treat a backslash as a slash, so the host they see can differ.
+        if not isinstance(url, str) or "\\" in url or any(c <= " " for c in url):
             return _no("That isn't a web address.")
         parts = urlsplit(url)
         if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
             return _no("I only open http and https pages.")
+        if "@" in parts.netloc or not _is_public_host(parts.hostname or ""):
+            return _no("I only open pages on the public internet.")
         webbrowser.open(url)
         return {"ok": True}

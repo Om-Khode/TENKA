@@ -187,14 +187,21 @@ class TestKI7VerifierShortCircuit:
 
 # ─── KI-8: synthesis includes output values ─────────────────────────
 class TestKI8SynthesisValues:
-    def test_both_success_prompts_demand_values(self):
+    def test_every_success_prompt_demands_values(self):
+        import ast
+
         src = _read(_ORCH)
-        marker = "State the key output values"
-        count = src.count(marker)
-        assert count >= 2, (
-            f"both code_executor success-synthesis prompts must demand output values "
-            f"(found {count} occurrences of {marker!r})"
-        )
+        prompts = [
+            ast.get_source_segment(src, node)
+            for node in ast.walk(ast.parse(src))
+            if isinstance(node, ast.Call) and any(
+                k.arg == "task_type" and getattr(k.value, "value", None) == "synthesis"
+                for k in node.keywords)
+        ]
+        success = [p for p in prompts if "FAILED" not in p]
+        assert success, "walked nothing"
+        for prompt in success:
+            assert "State the key output values" in prompt, prompt
 
     def test_prompts_warn_user_cannot_see_output(self):
         src = _read(_ORCH)

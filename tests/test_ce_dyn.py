@@ -63,8 +63,8 @@ def _fresh_router_examples_cache():
     router_examples.invalidate()
 
 
-def test_save_template_writes_v2_header_with_params(_isolated_sandbox):
-    """_save_template writes # version: 2, # GOAL:, and # PARAMS: when params present."""
+def test_save_template_writes_v3_header_with_params(_isolated_sandbox):
+    """_save_template writes # version: 3, # KIND:, # GOAL:, and # PARAMS:."""
     from assistant.code_executor.templates import _save_template
 
     _save_template(
@@ -72,11 +72,12 @@ def test_save_template_writes_v2_header_with_params(_isolated_sandbox):
         "import os\nprint('hi')\n",
         goal="play blinding lights",
         params={"song_name": "Blinding Lights"},
+        kind="online",
     )
 
     path = _isolated_sandbox / "music_play_song.py"
     text = path.read_text(encoding="utf-8")
-    assert text.startswith("# version: 2\n")
+    assert text.startswith("# version: 3\n# KIND: online\n")
     assert "# GOAL: play blinding lights\n" in text
     assert '# PARAMS: {"song_name": "Blinding Lights"}\n' in text
 
@@ -90,6 +91,7 @@ def test_save_template_omits_params_header_when_empty(_isolated_sandbox):
         "import os\nprint('hi')\n",
         goal="what's the weather",
         params=None,
+        kind="online",
     )
 
     text = (_isolated_sandbox / "weather_current.py").read_text(encoding="utf-8")
@@ -105,6 +107,7 @@ def test_save_template_omits_params_header_when_empty_dict(_isolated_sandbox):
         "import os\nprint('hi')\n",
         goal="what's the weather",
         params={},
+        kind="online",
     )
 
     text = (_isolated_sandbox / "weather_current.py").read_text(encoding="utf-8")
@@ -112,7 +115,7 @@ def test_save_template_omits_params_header_when_empty_dict(_isolated_sandbox):
 
 
 def test_read_template_file_parses_v2_with_params(_isolated_sandbox):
-    """_read_template_file returns (code, goal, params) for a v2 template."""
+    """_read_template_file returns (code, goal, params) for a saved template."""
     from assistant.code_executor.templates import _read_template_file, _save_template
 
     _save_template(
@@ -120,6 +123,7 @@ def test_read_template_file_parses_v2_with_params(_isolated_sandbox):
         "import os\nprint('hi')\n",
         goal="play blinding lights",
         params={"song_name": "Blinding Lights"},
+        kind="online",
     )
 
     path = _isolated_sandbox / "music_play_song.py"
@@ -607,6 +611,7 @@ def test_save_template_invalidates_router_examples_cache(_isolated_sandbox, monk
         "import spotipy\nprint(1)\n",
         goal="play music",
         params=None,
+        kind="online",
     )
 
     rebuilt = router_examples.get_dynamic_examples()

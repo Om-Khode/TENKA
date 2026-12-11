@@ -101,7 +101,7 @@ def test_source_nothing_clears_a_stop_in_the_middle_of_a_turn():
 # ─── Nothing swallows the stop ──────────────────────────────────────────
 
 _CAN_RAISE_STOP = {"fill_form", "checkpoint", "attempt_recovery", "open_app",
-                   "_run_tier2"}
+                   "run_script", "_run_discovery", "_run"}
 
 
 def _called_name(call):
@@ -327,12 +327,14 @@ def test_stop_during_a_heal_means_no_retry():
 # ─── Running scripts and opening apps ───────────────────────────────────
 
 def test_stop_means_no_script_is_started():
-    from assistant.code_executor import sandbox
+    from assistant.code_executor import runner
     press_esc()
-    with patch.object(sandbox.subprocess, "Popen") as start, \
+    with patch.object(runner.subprocess, "Popen") as unwalled, \
+         patch.object(runner.win_sandbox, "run_contained") as contained, \
          pytest.raises(UserAborted):
-        sandbox._run_tier2("print(1)")
-    start.assert_not_called()
+        runner.run_script("print(1)", "online")
+    unwalled.assert_not_called()
+    contained.assert_not_called()
 
 
 @contextlib.contextmanager

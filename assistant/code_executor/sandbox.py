@@ -1,18 +1,13 @@
-"""sandbox.py — Tiered code execution sandboxes with AST-based security scanning."""
+"""sandbox.py — The text scan on generated code, and what its output may say.
+
+The scan is an early, plain refusal. It is not what keeps a script contained:
+that is `win_sandbox`, which `runner` puts around every run.
+"""
 
 import ast
 import functools
-import logging
-import os
 import re
-import subprocess
 import sys
-import tempfile
-import threading
-import types
-import uuid
-
-logger = logging.getLogger("code_executor")
 
 
 _BANNED_CALLS_TIER1: frozenset[tuple[str, str]] = frozenset({
@@ -315,142 +310,13 @@ def _regex_scan_fallback(code: str, tier: int) -> str | None:
     return None
 
 
-_TIER1_SAFE_BUILTINS = {
-    "print": print, "int": int, "float": float, "str": str, "bool": bool,
-    "list": list, "dict": dict, "tuple": tuple, "set": set,
-    "bytes": bytes, "bytearray": bytearray,
-    "range": range, "enumerate": enumerate, "zip": zip,
-    "map": map, "filter": filter, "sorted": sorted, "reversed": reversed,
-    "len": len, "sum": sum, "min": min, "max": max,
-    "isinstance": isinstance, "issubclass": issubclass, "type": type,
-    "abs": abs, "round": round, "pow": pow, "divmod": divmod,
-    "hex": hex, "oct": oct, "bin": bin, "ord": ord, "chr": chr,
-    "repr": repr, "format": format, "hash": hash,
-    "any": any, "all": all, "next": next, "iter": iter,
-    "dir": dir, "vars": vars, "getattr": getattr, "hasattr": hasattr,
-    "Exception": Exception, "ValueError": ValueError,
-    "TypeError": TypeError, "KeyError": KeyError,
-    "IndexError": IndexError, "AttributeError": AttributeError,
-    "RuntimeError": RuntimeError, "StopIteration": StopIteration,
-    "True": True, "False": False, "None": None,
-}
-
-_TIER1_ALLOWED_MODULES = frozenset({
-    "math", "statistics", "decimal", "fractions",
-    "datetime", "time", "calendar",
-    "string", "re", "textwrap",
-    "json", "csv",
-    "pathlib", "os.path",
-    "collections", "itertools", "functools",
-    "psutil", "platform", "sys",
-})
-
-
-# ─── Tier 1 module shims ─────────────────────────────────────────────────────
-# Modules re-export each other. Verified on this machine against every entry of
-# `_TIER1_ALLOWED_MODULES`:
-#
-#   os.path.os          -> os      (os.path is the real ntpath; ntpath.os is os)
-#   platform.os         -> os
-#   pathlib.os          -> os      (also pathlib.ntpath, pathlib.fnmatch)
-#   psutil.os           -> os      (also psutil.subprocess -> subprocess)
-#   statistics.random._os -> os
-#
-# So an allow-list of module *names* is not a boundary while the module objects
-# themselves are handed over. `_SafeModule` hands out a submodule only when that
-# submodule is itself allow-listed, and shims it in turn; private attributes are
-# refused outright, because a module's underscore-prefixed names are its
-# internals, never its API.
-
-_TIER1_OS_PATH_ATTRS: frozenset[str] = frozenset({
-    "join", "exists", "basename", "dirname", "splitext", "split",
-    "splitdrive", "abspath", "normpath", "normcase", "realpath",
-    "isabs", "isdir", "isfile", "getsize", "getmtime", "commonprefix",
-    "sep", "altsep", "extsep", "pathsep", "curdir", "pardir",
-})
-
-# Public module attributes that hand out live interpreter machinery. Data, not
-# code: a new one is a new row here.
-_TIER1_BLOCKED_MODULE_ATTRS: frozenset[str] = frozenset({
-    "modules", "meta_path", "path_hooks", "path_importer_cache",
-    "environ", "environb", "settrace", "setprofile", "gettrace", "getprofile",
-    "audit", "addaudithook", "excepthook", "unraisablehook", "breakpointhook",
-})
-
-
-class _SafeModule:
-    """Attribute proxy over an allow-listed module, used only at Tier 1."""
-
-    __slots__ = ("_module", "_label")
-
-    def __init__(self, module, label: str):
-        object.__setattr__(self, "_module", module)
-        object.__setattr__(self, "_label", label)
-
-    def __getattr__(self, attr: str):
-        label = object.__getattribute__(self, "_label")
-        if attr.startswith("_"):
-            raise AttributeError(
-                f"BLOCKED: '{label}.{attr}' is module-private and not available in Tier 1")
-        if attr in _TIER1_BLOCKED_MODULE_ATTRS:
-            raise AttributeError(
-                f"BLOCKED: '{label}.{attr}' exposes interpreter internals")
-        if attr in _BANNED_CALL_ATTRS:
-            # Runtime half of the call-name ban. `psutil.Popen` is a public
-            # class attribute, not a submodule, so the submodule rule below
-            # never sees it — and Tier 1 really did spawn cmd.exe through it.
-            raise AttributeError(
-                f"BLOCKED: '{label}.{attr}' spawns or controls processes")
-        value = getattr(object.__getattribute__(self, "_module"), attr)
-        if isinstance(value, types.ModuleType):
-            name = getattr(value, "__name__", attr)
-            top = name.split(".")[0]
-            if top not in _TIER1_ALLOWED_MODULES and name not in _TIER1_ALLOWED_MODULES:
-                raise AttributeError(
-                    f"BLOCKED: '{label}.{attr}' re-exports module "
-                    f"'{name}', which is not allowed in Tier 1")
-            return _SafeModule(value, name)
-        return value
-
-    def __setattr__(self, attr, value):
-        raise AttributeError("BLOCKED: Tier 1 modules are read-only")
-
-    def __delattr__(self, attr):
-        raise AttributeError("BLOCKED: Tier 1 modules are read-only")
-
-    def __dir__(self):
-        return [a for a in dir(object.__getattribute__(self, "_module"))
-                if not a.startswith("_") and a not in _TIER1_BLOCKED_MODULE_ATTRS]
-
-    def __repr__(self):
-        return f"<module '{object.__getattribute__(self, '_label')}' (tier1)>"
-
-
-def _build_safe_os_path() -> types.ModuleType:
-    """A path module holding only pure path functions, never the real ntpath.
-
-    Copying the functions off the real module rather than exposing the module
-    object is the whole fix: `ntpath.os is os`, so handing over `ntpath` handed
-    over `os.environ` and `os.system` one attribute away.
-    """
-    import os.path as _real_path
-    shim = types.ModuleType("path")
-    for attr in _TIER1_OS_PATH_ATTRS:
-        if hasattr(_real_path, attr):
-            setattr(shim, attr, getattr(_real_path, attr))
-    return shim
-
-
 # Returned when a run produced nothing and the only thing it asked for was a
-# withheld variable. Deliberately in `_ast_scan`'s `BLOCKED:` shape, because the
-# orchestrator already understands that prefix and will not retry it.
+# variable it was not given. Deliberately in `_ast_scan`'s `BLOCKED:` shape,
+# because the orchestrator already understands that prefix and will not retry it.
 #
-# The wording is identical whether the variable is set or not, and it has to
-# stay that way: a message that distinguished the two cases would be an oracle
-# for probing which credentials this machine holds. That property is structural,
-# not careful phrasing — `_withhold` is called on the *key name* matching a
-# sensitive pattern, before the real environment is consulted at all, so there
-# is nothing in the code path that could tell the two apart.
+# The wording is identical whether the variable exists on this machine or not,
+# and it has to stay that way: telling the two apart would let a script probe
+# which credentials are held. Only the name is looked at.
 _ENV_WITHHELD_MESSAGE = (
     "BLOCKED: secret-looking environment variables are hidden from the sandbox, set or not."
 )
@@ -458,9 +324,7 @@ _ENV_WITHHELD_MESSAGE = (
 
 _SENSITIVE_ENV_PATTERNS = ('TOKEN', 'SECRET', 'KEY', 'PASSWORD', 'CREDENTIAL')
 
-# Where a script asks for a named environment variable. Used by Tier 2, which
-# has no proxy to record withholding — it is a subprocess, and B3 scrubbed the
-# variable out of its environment before it ever started.
+# Where a script asks for a named environment variable.
 _ENV_LOOKUP_RE = re.compile(
     r"""(?:environ\s*\.\s*get\s*\(|environ\s*\[|getenv\s*\()\s*['"]([A-Za-z_]\w*)['"]""")
 
@@ -473,60 +337,6 @@ def _withheld_env_names(code: str, provided) -> list[str]:
     """Sensitive-looking variables the script asked for and did not receive."""
     return [n for n in dict.fromkeys(_ENV_LOOKUP_RE.findall(code))
             if _is_sensitive_env_name(n) and n not in provided]
-
-
-class _ReadOnlyEnvProxy:
-    """Read-only proxy for os.environ that hides sensitive keys."""
-    _SENSITIVE_PATTERNS = _SENSITIVE_ENV_PATTERNS
-
-    def __init__(self, real_environ):
-        self._env = real_environ
-        # Names this run asked for and did not get. Names only — never values,
-        # and never whether the name actually exists.
-        self.withheld: list[str] = []
-
-    def _is_sensitive(self, key: str) -> bool:
-        return _is_sensitive_env_name(key)
-
-    def _withhold(self, key) -> None:
-        if key not in self.withheld:
-            self.withheld.append(key)
-
-    def get(self, key, default=None):
-        if self._is_sensitive(key):
-            self._withhold(key)
-            return default
-        return self._env.get(key, default)
-
-    def __getitem__(self, key):
-        if self._is_sensitive(key):
-            self._withhold(key)
-            raise KeyError(key)
-        return self._env[key]
-
-    def __contains__(self, key):
-        if self._is_sensitive(key):
-            self._withhold(key)
-            return False
-        return key in self._env
-
-    def __iter__(self):
-        return (k for k in self._env if not self._is_sensitive(k))
-
-    def keys(self):
-        return [k for k in self._env if not self._is_sensitive(k)]
-
-    def values(self):
-        return [self._env[k] for k in self._env if not self._is_sensitive(k)]
-
-    def items(self):
-        return [(k, self._env[k]) for k in self._env if not self._is_sensitive(k)]
-
-    def __len__(self):
-        return sum(1 for k in self._env if not self._is_sensitive(k))
-
-    def __repr__(self):
-        return "<ReadOnlyEnvProxy>"
 
 
 #: The shape of TENKA's own control signals (`__NAME__`). Only host code may
@@ -543,92 +353,6 @@ def _script_output_is_data(run):
             return f"Script output: {out.strip()}"
         return out
     return wrapper
-
-
-@_script_output_is_data
-def _run_tier1(code: str, timeout: int = 15) -> str:
-    """Run code in a restricted in-process sandbox."""
-    import io
-
-    block = _ast_scan(code, tier=1)
-    if block:
-        return block
-
-    _real_import = __import__
-    # Built once for the whole run, so the withheld-name record survives past
-    # the `import os` that created it.
-    env_proxy = _ReadOnlyEnvProxy(os.environ)
-
-    def _safe_import(name, *args, **kwargs):
-        top = name.split(".")[0]
-        if top == "os":
-            # `import os.path` used to match the "os.path" allow-list entry and
-            # fall through to the real importer, which returns the *top-level*
-            # os module and binds it to the name `os`. That handed over the
-            # whole real module — a shorter escape than os.path.os.
-            import os as _os
-            safe_os = types.ModuleType("os")
-            safe_os.path = _build_safe_os_path()
-            safe_os.sep = _os.sep
-            safe_os.getcwd = _os.getcwd
-            safe_os.listdir = _os.listdir
-            safe_os.environ = env_proxy
-            fromlist = args[2] if len(args) >= 3 else kwargs.get("fromlist")
-            if name != "os" and fromlist:
-                # `from os.path import join` expects the submodule itself.
-                return safe_os.path
-            return safe_os
-        if top not in _TIER1_ALLOWED_MODULES and name not in _TIER1_ALLOWED_MODULES:
-            raise ImportError(f"Module '{name}' not allowed. Allowed: {sorted(_TIER1_ALLOWED_MODULES)}")
-        module = _real_import(name, *args, **kwargs)
-        if isinstance(module, types.ModuleType):
-            return _SafeModule(module, getattr(module, "__name__", name))
-        return module
-
-    def _safe_getattr(obj, name, *default):
-        # The AST guard sees `x.__globals__`; it cannot see
-        # getattr(x, "__" + "globals__"). This closes the runtime half.
-        if isinstance(name, str) and name.startswith("__"):
-            raise AttributeError(f"BLOCKED: attribute '{name}' not allowed in Tier 1")
-        return getattr(obj, name, *default)
-
-    captured = io.StringIO()
-    safe_builtins = {**_TIER1_SAFE_BUILTINS,
-                     "__import__": _safe_import,
-                     "getattr": _safe_getattr}
-    safe_globals = {"__builtins__": safe_builtins, "__name__": "__main__"}
-    holder: dict[str, str | None] = {"result": None, "error": None}
-
-    def _exec():
-        import sys as _s
-        old = _s.stdout
-        _s.stdout = captured
-        try:
-            exec(compile(code, "<sandbox>", "exec"), safe_globals)
-            holder["result"] = captured.getvalue().strip()
-        except ImportError as e:
-            holder["error"] = f"BLOCKED: {e}"
-        except Exception as e:
-            holder["error"] = f"ERROR: {type(e).__name__}: {e}"
-        finally:
-            _s.stdout = old
-
-    t = threading.Thread(target=_exec, daemon=True)
-    t.start()
-    t.join(timeout=timeout)
-    if t.is_alive():
-        return "TIMEOUT"
-    if not holder["result"] and env_proxy.withheld:
-        # A run that produced nothing after asking for a hidden variable was
-        # reported as an empty result or a KeyError — both of which read as
-        # "the script is broken" rather than "the sandbox refused". The
-        # orchestrator retried on that, the model guessed a different key name,
-        # and the user was handed code to try it again themselves. The control
-        # worked; only the way it reported itself did not.
-        return _ENV_WITHHELD_MESSAGE
-    if holder["error"]:
-        return holder["error"]
-    return holder["result"] or "(no output)"
 
 
 # ─── Tier 2 environment allow-list ───────────────────────────────────────────
@@ -649,137 +373,3 @@ _TIER2_ENV_PASSTHROUGH: frozenset[str] = frozenset({
 })
 
 
-@_script_output_is_data
-def _run_tier2(code: str, env_vars: dict | None = None, timeout: int = 30) -> str:
-    """Run code in a subprocess sandbox with network access.
-
-    Spawned via Popen and polled at 100ms intervals; if the global abort
-    flag is raised mid-execution, the subprocess is terminated cleanly and
-    we return ``ABORTED`` so callers can short-circuit.
-    """
-    from .. import config
-    from ..core.abort import abort, UserAborted
-
-    block = _ast_scan(code, tier=2)
-    if block:
-        return block
-
-    tmp_id = uuid.uuid4().hex[:12]
-    tmp = os.path.join(tempfile.gettempdir(), f"mate_tier2_{tmp_id}.py")
-    proc = None
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(code)
-        # Never `os.environ.copy()`: that handed generated code every provider
-        # key and OAuth token in the process, one `requests.post` from leaving
-        # the machine. Only the variables the interpreter genuinely needs cross
-        # the boundary, plus the credentials the orchestrator injected *for this
-        # goal* — which is the mechanism, not the leak.
-        env = {k: v for k, v in os.environ.items()
-               if k.upper() in _TIER2_ENV_PASSTHROUGH}
-        env["SANDBOX_DIR"] = str(config.SANDBOX_DIR)
-        if env_vars:
-            for k, v in env_vars.items():
-                env[str(k)] = str(v)
-        logger.info(f"[CODE] Tier2 running ({len(code)} chars, {timeout}s)...")
-
-        # The poll loop below would kill it, but only after it had started.
-        abort.raise_if_aborted()
-        proc = subprocess.Popen(
-            [sys.executable, tmp],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, encoding='utf-8', errors='replace', env=env,
-        )
-
-        poll_interval = 0.1
-        elapsed = 0.0
-        while True:
-            try:
-                stdout, stderr = proc.communicate(timeout=poll_interval)
-                break  # process exited
-            except subprocess.TimeoutExpired:
-                pass
-            elapsed += poll_interval
-            if abort.is_aborted():
-                logger.info("[CODE] Tier2 aborted by user — terminating subprocess")
-                proc.terminate()
-                try:
-                    proc.wait(timeout=1.0)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                raise UserAborted(abort.reason or "esc_hold")
-            if elapsed >= timeout:
-                proc.kill()
-                return "TIMEOUT"
-
-        stdout, stderr = (stdout or "").strip(), (stderr or "").strip()
-        for line in stdout.splitlines():
-            if line.strip().startswith("NEEDS_OAUTH|"):
-                return line.strip()
-            if line.strip().startswith("NEEDS_DEVICE_AUTH|"):
-                return line.strip()
-        if proc.returncode == 0 and "Traceback (most recent call last)" in stderr:
-            # Exit 0 with a traceback on stderr is a crash the interpreter did
-            # not turn into a failing exit code -- a worker thread dying is the
-            # usual case (an uncaught exception in a `threading.Thread` is
-            # printed and the main thread carries on). Returning stdout here
-            # reported the script's own half-finished output as the answer: a
-            # speed test whose four download threads all crashed printed
-            # "0.0", which was spoken as a result and saved as a template.
-            # Reporting it as an error lets the retry loop see the real
-            # exception and repair the script, and keeps it out of the cache.
-            return f"ERROR: {stderr}"
-        if proc.returncode == 0:
-            # Success — return stdout, or a success indicator if empty.
-            # Action commands (pause, play, mute, etc.) often produce no output.
-            # Previously "(no output)" caused _needs_retry to retry after success.
-            if not stdout and _withheld_env_names(code, env):
-                # B3 scrubbed the variable out of this subprocess's environment,
-                # so the script read nothing and exited 0. Reporting that as
-                # success is worse than Tier 1's old empty string: `_needs_retry`
-                # is False for it, so a refused read became a confident empty
-                # answer. Tier 1 escalates its BLOCKED here, so both tiers have
-                # to say the same thing or the escalation just relocates the lie.
-                return _ENV_WITHHELD_MESSAGE
-            return stdout if stdout else "(completed successfully)"
-        elif stderr:
-            return f"ERROR: {stderr}"
-        return stdout or "(no output)"
-    except UserAborted:
-        raise  # propagate to handler-level catch
-    except Exception as e:
-        return f"Error: {e}"
-    finally:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-
-
-@_script_output_is_data
-def run_code(code: str, timeout: int = 15, tier: int = 1) -> str:
-    """Public entry point to run code at a given tier."""
-    from .. import config as _c
-    if tier == 3 and not _c.CODE_EXECUTOR_POWER_MODE:
-        tier = 1
-    if tier == 1:
-        return _run_tier1(code, timeout=timeout)
-    if tier == 2:
-        return _run_tier2(code, timeout=timeout)
-    block = _ast_scan(code, tier=2)
-    if block:
-        return block
-    try:
-        r = subprocess.run(
-            [sys.executable, "-c", code], capture_output=True, text=True,
-            encoding='utf-8', errors='replace', timeout=timeout,
-        )
-        if r.returncode == 0:
-            return r.stdout.strip() if r.stdout.strip() else "(completed successfully)"
-        elif r.stderr.strip():
-            return f"ERROR: {r.stderr.strip()}"
-        return r.stdout.strip() or "(no output)"
-    except subprocess.TimeoutExpired:
-        return "TIMEOUT"
-    except Exception as e:
-        return f"Error: {e}"

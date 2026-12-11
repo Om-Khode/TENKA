@@ -4,6 +4,7 @@ Real sandboxed scripts. The speakers, the browser and the messaging service are
 all faked: no test here changes the volume, opens a page or reads a message.
 """
 
+import ipaddress
 import json
 import threading
 import time
@@ -53,6 +54,29 @@ def calls(monkeypatch):
     monkeypatch.setattr(script_channel.webbrowser, "open",
                         lambda url: done.append(("open", url)) or True)
     return done
+
+
+PUBLIC = "93.184.216.34"
+NAMES = {
+    "example.com": {PUBLIC},
+    "localhost": {"127.0.0.1", "::1"},
+    "router.lan": {"192.168.1.1"},
+    "half-private.example": {PUBLIC, "127.0.0.1"},
+}
+
+
+@pytest.fixture(autouse=True)
+def name_lookup(monkeypatch):
+    def addresses(host):
+        if host in NAMES:
+            return NAMES[host]
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            raise OSError("unknown name") from None
+        return {host}
+
+    monkeypatch.setattr(script_channel, "_addresses", addresses)
 
 
 def ask(body: str, kind: str, service: str | None = "whatsapp"):
@@ -138,6 +162,18 @@ def test_volume_requests_are_checked(calls, request_):
     "javascript:alert(1)", "http:calc.exe", "", " https://example.com", "https://exa mple.com",
 ])
 def test_open_url_refuses_other_schemes(calls, url):
+    assert ask(f"out = tenka_host.open_url({url!r})", ONLINE)["ok"] is False
+    assert calls == []
+
+
+@pytest.mark.parametrize("url", [
+    "http://localhost:8080/", "http://127.0.0.1/", "http://[::1]/", "http://0.0.0.0/",
+    "http://[::ffff:127.0.0.1]/", "http://192.168.1.1/reboot", "http://10.0.0.1/",
+    "http://169.254.169.254/", "http://router.lan/", "http://half-private.example/",
+    "http://no-such-name.invalid/", "https://someone@example.com/",
+    "https://127.0.0.1\\@example.com/", "http://:80/",
+])
+def test_open_url_refuses_this_pc_and_the_home_network(calls, url):
     assert ask(f"out = tenka_host.open_url({url!r})", ONLINE)["ok"] is False
     assert calls == []
 
