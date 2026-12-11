@@ -971,6 +971,11 @@ async def close_app(name: str) -> str:
     except Exception as e:
         return f"Error: {e}"
 
+# How the actions in this module begin a line saying nothing happened.
+_FAILED_STEP_STARTS = ("error", "failed", "not found:", "could not",
+                       "unknown action", "native automation not available")
+
+
 async def run_app_steps(steps: List[Dict]) -> str:
     """
     Execute a sequence of native app actions.
@@ -1084,11 +1089,19 @@ async def run_app_steps(steps: List[Dict]) -> str:
             else:
                 results.append(f"Unknown action: {action}")
 
-            # A step that could not take focus ends the plan: the next one may
-            # type, and it would type into whatever is in front.
-            if action in ("open", "focus") and res == foreground.FOCUS_ERROR:
+            # A failed step ends the plan: the next one was planned on it
+            # having worked, and may type or press Enter into whatever is in
+            # front.
+            last = results[-1]
+            if last.lower().startswith(_FAILED_STEP_STARTS):
+                if i == 0 and last.startswith("Error") and last != foreground.FOCUS_ERROR:
+                    # Nothing has happened yet, so the caller may try another way.
+                    return "\n".join(results)
+                reason = (foreground.FOCUS_FAILED_WORDS
+                          if last == foreground.FOCUS_ERROR
+                          else last.splitlines()[0][:200])
                 return (f"VERIFY_FAILED|step={i+1}|tier=post_verify|"
-                        f"obs={foreground.FOCUS_FAILED_WORDS}\n" + "\n".join(results))
+                        f"obs={reason}\n" + "\n".join(results))
 
             # Track active_window context for downstream pre-checks.
             if action in ("open", "focus") and params.get("name"):
