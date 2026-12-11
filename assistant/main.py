@@ -1582,6 +1582,10 @@ async def process_text_from_queue(source: str, transcription: str, bridge: Unity
     decides for a queued item.
     """
     from .brain.turn import run_turn as _run_turn
+    from .core.abort import abort as _abort_ctl
+
+    # ESC pressed to hush the last reply must not stop this request.
+    _abort_ctl.new_turn()
 
     global _last_voice_turn_ts
     if source == "stt":

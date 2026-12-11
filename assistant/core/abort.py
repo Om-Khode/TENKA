@@ -41,6 +41,21 @@ class AbortController:
         with self._lock:
             return self._reason
 
+    def raise_if_aborted(self) -> None:
+        """The stop check to run right before anything that acts on the
+        desktop, a page or a service. Call it outside `except Exception`."""
+        with self._lock:
+            if not self._aborted:
+                return
+            reason = self._reason
+        raise UserAborted(reason)
+
+    def new_turn(self) -> None:
+        """Forget a stop left over from an earlier turn. Kept while a task is
+        still running, because that task has yet to read it."""
+        if not self.has_tasks():
+            self.reset()
+
     def request_abort(self, reason: str = "user") -> None:
         # Subscribers (e.g. stop_streaming + the STOPPED status) fire on EVERY call,
         # even when already aborted. The flag itself is idempotent (first reason
