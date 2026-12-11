@@ -229,6 +229,7 @@ def _make_step_cache_stub(*, cached_steps=None):
     mod.load_cached_steps = MagicMock(return_value=cached_steps)
     mod.save_cached_steps = MagicMock()
     mod.delete_cached_steps = MagicMock()
+    mod.ran_clean = MagicMock(return_value=True)
     return mod
 
 
