@@ -120,10 +120,11 @@ _CODE_GEN_SYSTEM_PROMPT_TIER2 = """\
 
 <auth>
 Credentials are listed under "Credentials injected" in the prompt. READ EXACTLY THOSE NAMES.
-Do not invent env var names or use a package's default convention (e.g. SPOTIPY_CLIENT_ID is WRONG — use the name listed in the prompt).
+Do not invent env var names or use a package's default convention — use the name listed in the prompt.
 Pass tokens via auth= parameter. NEVER hardcode credentials.
 NEVER use OAuth flow classes (""" + ", ".join(_sr.ALL_BANNED_AUTH_CLASSES) + """, etc.).
-Only print NEEDS_OAUTH sentinel if the ACCESS_TOKEN var is None — not if CLIENT_ID or CLIENT_SECRET is missing.
+Only print NEEDS_OAUTH sentinel if the ACCESS_TOKEN var is None.
+The access token is the only credential there is: no client ID, client secret or refresh token. Never ask for one.
 NEEDS_OAUTH format: NEEDS_OAUTH|<service>|<auth_url>|<token_url>|<scopes>|<redirect_uri>
 For Google APIs: use google.oauth2.credentials.Credentials(token=ACCESS_TOKEN_VAR).
 </auth>

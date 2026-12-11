@@ -265,7 +265,7 @@ async def _execute_code_task(goal: str, llm_func, tts_func=None,
             logger.info(f"[CODE] OAuth injected for '{_svc}'")
 
     # Package env var aliases — handle packages with their own naming conventions.
-    # LLMs write SPOTIPY_CLIENT_ID even when told to use SPOTIFY_CLIENT_ID.
+    # LLMs write SPOTIPY_ACCESS_TOKEN even when told to use SPOTIFY_ACCESS_TOKEN.
     # Injecting aliases means both names resolve to the same value at runtime.
     for _pkg in requires:
         for _alias_key, _alias_src in _sr.PACKAGE_ENV_ALIASES.get(_pkg, {}).items():
@@ -313,8 +313,7 @@ async def _execute_code_task(goal: str, llm_func, tts_func=None,
     if oauth_names:
         _access_key = next((k for k in oauth_names if "ACCESS_TOKEN" in k), None)
         _cred_lines = "\n".join(f"  {k} = os.environ.get('{k}')" for k in oauth_names)
-        _check = (f"If {_access_key} is None, print NEEDS_OAUTH sentinel and exit. "
-                  f"Do NOT check CLIENT_ID or CLIENT_SECRET — only ACCESS_TOKEN absence means re-auth needed."
+        _check = (f"If {_access_key} is None, print NEEDS_OAUTH sentinel and exit."
                   if _access_key else "")
         cred_hint = f"Credentials injected — READ EXACTLY THESE NAMES:\n{_cred_lines}\n{_check}"
     elif kind == ONLINE:
