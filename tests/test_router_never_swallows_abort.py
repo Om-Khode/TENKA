@@ -145,20 +145,16 @@ class TestTheDomPathStillPropagates(unittest.TestCase):
     """
 
     def test_an_abort_from_the_orchestrator_is_not_a_fallback(self):
-        from assistant.automation.browser import cdp as bcdp
         from assistant.automation.browser import dom_orchestrator as bdo
+        from assistant.automation.browser import handle as browser_handle
         from unittest.mock import MagicMock
 
         handle = MagicMock()
-        handle.kind = "cdp"
-        handle.attachment = MagicMock()
-        page = MagicMock()
-        page.url = "https://example.invalid/form"
+        handle.kind = "drover"
+        handle.page.url = "https://example.invalid/form"
 
-        with patch.object(bcdp, "get_or_attach_browser",
+        with patch.object(browser_handle, "get_browser_handle",
                           new=AsyncMock(return_value=handle)), \
-             patch.object(router, "_pick_active_page",
-                          new=AsyncMock(return_value=page)), \
              patch.object(bdo, "run_dom_task",
                           new=AsyncMock(side_effect=UserAborted("esc_hold"))):
             with self.assertRaises(UserAborted):

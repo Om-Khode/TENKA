@@ -288,46 +288,56 @@ def test_history_loader_omits_accepted_offer_rows(monkeypatch):
     assert got == ["what time is it", "thanks"], got
 
 
-# ─── Every pass says why it did nothing, at INFO (debug.log shows INFO) ──────
+# ─── Every pass says why it did nothing ──────────────────────────────────────
+# A skipped pass repeats all day, so its reason is DEBUG. What the model
+# decided is INFO.
+
+def _text(caplog, *levels):
+    return " ".join(r.getMessage() for r in caplog.records
+                    if r.levelname in levels and r.name == "proactive")
+
 
 def _info_text(caplog):
-    return " ".join(r.getMessage() for r in caplog.records
-                    if r.levelname == "INFO" and r.name == "proactive")
+    return _text(caplog, "INFO")
 
 
-def test_a_closed_gate_is_explained_at_info(rig, monkeypatch, caplog):
+def _debug_text(caplog):
+    return _text(caplog, "DEBUG")
+
+
+def test_a_closed_gate_is_explained_at_debug(rig, monkeypatch, caplog):
     monkeypatch.setattr(proactive, "gather_signals",
                         lambda: QuietSignals(False, False, True, False, 60.0, False))
-    with caplog.at_level("INFO", logger="proactive"):
+    with caplog.at_level("DEBUG", logger="proactive"):
         proactive._run_analysis()
-    assert "recording" in _info_text(caplog)
+    assert "recording" in _debug_text(caplog)
 
 
-def test_a_spent_budget_is_explained_at_info(rig, monkeypatch, caplog):
+def test_a_spent_budget_is_explained_at_debug(rig, monkeypatch, caplog):
     monkeypatch.setattr(config, "PROACTIVE_DAILY_OFFERS", 0)
-    with caplog.at_level("INFO", logger="proactive"):
+    with caplog.at_level("DEBUG", logger="proactive"):
         proactive._run_analysis()
-    assert "budget" in _info_text(caplog)
+    assert "budget" in _debug_text(caplog)
 
 
-def test_disabled_is_explained_at_info(rig, monkeypatch, caplog):
+def test_disabled_is_explained_at_debug(rig, monkeypatch, caplog):
     monkeypatch.setattr(config, "PROACTIVE_ENABLED", False)
-    with caplog.at_level("INFO", logger="proactive"):
+    with caplog.at_level("DEBUG", logger="proactive"):
         proactive._run_analysis()
-    assert "disabled" in _info_text(caplog)
+    assert "disabled" in _debug_text(caplog)
 
 
-def test_no_snapshot_and_thin_history_are_explained_at_info(rig, monkeypatch, caplog):
+def test_no_snapshot_and_thin_history_are_explained_at_debug(rig, monkeypatch, caplog):
     monkeypatch.setattr(proactive.world, "snapshot", lambda: None)
-    with caplog.at_level("INFO", logger="proactive"):
+    with caplog.at_level("DEBUG", logger="proactive"):
         proactive._run_analysis()
-    assert "snapshot" in _info_text(caplog)
+    assert "snapshot" in _debug_text(caplog)
     caplog.clear()
     monkeypatch.setattr(proactive.world, "snapshot", _world)
     monkeypatch.setattr(proactive, "_load_recent_turns", lambda m: _turns(2))
-    with caplog.at_level("INFO", logger="proactive"):
+    with caplog.at_level("DEBUG", logger="proactive"):
         proactive._run_analysis()
-    assert "history" in _info_text(caplog)
+    assert "history" in _debug_text(caplog)
 
 
 def test_model_outcomes_are_explained_at_info(rig, caplog):
@@ -347,9 +357,10 @@ def test_model_outcomes_are_explained_at_info(rig, caplog):
 
 def test_explanations_never_contain_conversation_or_screen_text(rig, caplog):
     rig.reply["value"] = json.dumps({"type": "weather", "nudge": "SECRETNUDGE", "action": "SECRETACT"})
-    with caplog.at_level("INFO", logger="proactive"):
+    with caplog.at_level("DEBUG", logger="proactive"):
         proactive._run_analysis()
-    text = _info_text(caplog)
+    text = _text(caplog, "DEBUG", "INFO")
+    assert text, "logged nothing -- there is nothing to check"
     assert "SECRETNUDGE" not in text and "SECRETACT" not in text and "a report" not in text
 
 
@@ -384,9 +395,9 @@ def test_handled_turns_do_not_count_as_history(rig, monkeypatch, caplog):
     monkeypatch.setattr(proactive, "_load_recent_turns", lambda m: [
         _row("set_reminder", "a", 0), _row("set_reminder", "b", 1),
         _row("set_reminder", "c", 2), _row("small_talk", "only one", 3)])
-    with caplog.at_level("INFO", logger="proactive"):
+    with caplog.at_level("DEBUG", logger="proactive"):
         proactive._run_analysis()
-    assert rig.calls == [] and "history" in _info_text(caplog)
+    assert rig.calls == [] and "history" in _debug_text(caplog)
 
 
 def test_the_prompt_asks_for_a_short_reason_and_an_achievable_action(rig):

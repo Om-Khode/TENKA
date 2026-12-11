@@ -209,11 +209,16 @@ async def test_renaming_a_path_that_traverses_back_to_root_is_refused(root_name)
 
 
 @pytest.mark.asyncio
-async def test_listing_a_bare_root_is_still_allowed():
+async def test_listing_a_bare_root_is_still_allowed(tmp_path, monkeypatch):
     """listing() is the one caller that legitimately means the root itself --
     it's how the client shows the top level of "desktop" at all."""
+    # A stand-in folder: not every machine has a desktop, and the real one is
+    # none of this test's business.
+    from assistant import file_manager
+    (tmp_path / "note.txt").write_text("x")
+    monkeypatch.setattr(file_manager, "get_user_folder", lambda name: tmp_path)
     entries = await LiveFileRuntime().listing("desktop")
-    assert isinstance(entries, list)
+    assert [e.name for e in entries] == ["note.txt"]
 
 
 # ─── Review fix 2: read() is bounded for every content kind ───────────────

@@ -150,6 +150,9 @@ async def test_full_backup_lifecycle_is_reachable(env):
     cfg.SANDBOX_DIR = restore_target
     try:
         restored = await _dispatch(phrase)
+        # Only staged so far: the files are swapped in at the next start.
+        assert not (restore_target / "memory" / "tenka.db").exists()
+        assert orchestrator.apply_pending_restore()
     finally:
         cfg.SANDBOX_DIR = config_sandbox
 

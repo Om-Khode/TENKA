@@ -135,9 +135,20 @@ def test_the_fence_is_applied_once_and_at_the_source():
     src = _SCREEN.read_text(encoding="utf-8")
     assert "render_untrusted_block" in src, (
         "the producer does not fence; the callers must be doing it")
+    # Callers fence other things of their own, so only a call that takes the
+    # screen description counts.
     for path in (_AGENT, _VERIFIER):
-        assert "render_untrusted_block" not in path.read_text(encoding="utf-8"), (
-            f"{path.name} fences it again -- the block would be double-wrapped")
+        rewrapped = [
+            call.lineno
+            for call in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(call, ast.Call)
+            and getattr(call.func, "id", None) == "render_untrusted_block"
+            and any(isinstance(n, ast.Name) and n.id == "screen_desc"
+                    for n in ast.walk(call))
+        ]
+        assert not rewrapped, (
+            f"{path.name} fences it again at {rewrapped} -- "
+            f"the block would be double-wrapped")
 
 
 def test_every_caller_of_the_description_is_one_of_the_two_audited():

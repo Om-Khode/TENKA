@@ -58,7 +58,7 @@ def recovered(monkeypatch):
             # verdict used to reach the caller wearing ok=True.
             return vision if vision is not None else code_result
 
-        async def _fake_diagnose(goal, verify_observation, step):
+        async def _fake_diagnose(goal, verify_observation, step, page=None):
             # `_diagnose` returns the dict the loop destructures, not a tuple.
             #
             # `overlay_appeared`, not `no_change`: the latter is in

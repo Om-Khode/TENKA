@@ -90,6 +90,22 @@ class _FakeTracker:
     def save(self):
         pass
 
+    # -- the recorders the turn calls; counted, not stored --
+    def note_context(self, *a, **k):
+        pass
+
+    def note_replan(self, *a, **k):
+        pass
+
+    def note_recovery(self, *a, **k):
+        pass
+
+    def note_verification(self, *a, **k):
+        pass
+
+    def record_llm_result(self, *a, **k):
+        pass
+
 
 _CANARY_REPLY = "Sure, all handled!"
 

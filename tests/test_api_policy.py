@@ -5,11 +5,19 @@ from assistant.io.api.policy import POLICIES, ListenerPolicy, effective, policy_
 from assistant.io.api.vault import Capability
 
 
-def test_the_three_policies_exist_and_only_local_is_admin():
-    assert set(POLICIES) == {"local", "tailnet", "funnel"}
+def test_the_policies_exist_and_only_local_is_admin():
+    assert set(POLICIES) == {"local", "tailnet", "funnel", "extension"}
     assert POLICIES["local"].admin is True
-    for name in ("tailnet", "funnel"):
+    for name in ("tailnet", "funnel", "extension"):
         assert POLICIES[name].admin is False, name
+
+
+def test_the_extension_listener_grants_nothing():
+    """The browser extension is driven by TENKA and asks nothing of her."""
+    policy = POLICIES["extension"]
+    assert policy.ceiling == frozenset()
+    assert policy.raisable == frozenset()
+    assert policy.allow_bearer is False
 
 
 def test_bearer_is_local_only():
@@ -30,17 +38,12 @@ def test_observe_and_recall_are_distinct_capabilities():
     assert not hasattr(Capability, "CHAT")      # the ambiguous name is gone
 
 
-def test_every_policy_is_pairable_today():
-    """Milestone 6b's `quick` transport was the one policy `pairable=False`
-    ever described -- Cloudflare terminated TLS and would have read a minted
-    device credential in the clear. It was removed outright rather than kept
-    around as a live example, so this is the property's whole remaining
-    footprint in production data: every transport left standing may mint a
-    credential. `test_a_policy_without_pairable_fails_loudly` below is what
-    still proves the field cannot be silently defaulted to this same answer.
-    """
-    for name, policy in POLICIES.items():
-        assert policy.pairable is True, name
+def test_only_the_extension_listener_cannot_pair():
+    """The extension's credential is minted at the keyboard, so no pairing
+    route answers on its port. Every transport a person connects over may mint
+    one."""
+    unpairable = {name for name, policy in POLICIES.items() if not policy.pairable}
+    assert unpairable == {"extension"}
 
 
 def test_a_policy_without_pairable_fails_loudly():

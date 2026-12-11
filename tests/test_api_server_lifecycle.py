@@ -4,6 +4,14 @@ import pathlib
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _no_embeddings(monkeypatch):
+    """A saved turn is embedded, which loads a real model -- and tries to
+    download it on a machine that has none."""
+    from assistant.storage.repos.memory import MemoryRepo
+    monkeypatch.setattr(MemoryRepo, "_embed", lambda self, texts: None)
+
+
 def test_the_flag_defaults_to_off():
     from assistant.core import runtime_config
     import assistant.config  # noqa: F401  — registers the settings
@@ -887,7 +895,13 @@ def test_process_text_from_queue_is_wired_to_clear_busy_for_a_studio_turn():
     clear a flag it never set).
     """
     source = pathlib.Path("assistant/main.py").read_text(encoding="utf-8")
-    fn_start = source.index("async def process_text_from_queue(")
+    # The turn's body, and so its `finally`, is `_turn_pipeline`;
+    # `process_text_from_queue` installs the turn's authority and calls it.
+    entry = source.index("async def process_text_from_queue(")
+    fn_start = source.index("async def _turn_pipeline(")
+    assert "_turn_pipeline(" in source[entry:fn_start], (
+        "process_text_from_queue no longer runs the pipeline this checks"
+    )
     finally_idx = source.index("\n    finally:", fn_start)
     # Bounded by the end of the function, not by a character count: the block
     # is the last one in it, and the next top-level `async def` is
