@@ -145,7 +145,7 @@ async def _generate_code(gen_prompt: str, llm_func, kind: str) -> str | None:
 
         # Check 2: Code looks truncated even if syntax is valid
         # (e.g. code ends mid-expression inside a string, or is suspiciously short)
-        if _looks_truncated(code):
+        if _looks_truncated(code, min_lines=6 if kind == ONLINE else 1):
             logger.warning(f"[CODE] Gen attempt {gen_attempt}/{_MAX_GEN_ATTEMPTS} looks truncated")
             if gen_attempt < _MAX_GEN_ATTEMPTS:
                 gen_prompt = gen_prompt + "\nIMPORTANT: Keep code VERY short, under 30 lines."

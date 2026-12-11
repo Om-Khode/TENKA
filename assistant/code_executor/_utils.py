@@ -382,7 +382,7 @@ async def _search_and_fetch(queries: list[str], direct_urls: list[str] | None = 
     return "API DOCUMENTATION:\n" + "\n\n".join(collected) + "\nUse the docs above when writing code.\n"
 
 
-def _looks_truncated(code: str) -> bool:
+def _looks_truncated(code: str, min_lines: int = 6) -> bool:
     """
     Heuristic check for truncated code that still passes syntax check.
     Returns True if the code looks incomplete.
@@ -391,9 +391,9 @@ def _looks_truncated(code: str) -> bool:
     if not lines:
         return True
 
-    # Too short — a working Tier 2 script needs at least ~8 lines
-    # (imports + token check + client init + api call + print)
-    if len(lines) < 6:
+    # Too short. The default suits a script that signs in somewhere (imports,
+    # token check, client, call, print); one that only computes can be tiny.
+    if len(lines) < min_lines:
         logger.debug(f"[CODE] Truncation check: only {len(lines)} meaningful lines")
         return True
 

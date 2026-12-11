@@ -418,7 +418,7 @@ def _stub_run(monkeypatch, orchestrator, sandbox_result):
     monkeypatch.setattr(orchestrator, "_route_goal", _fake_route_tier1)
     monkeypatch.setattr(orchestrator, "run_script", run_script)
     monkeypatch.setattr(discovery, "run_script", run_script)
-    monkeypatch.setattr(orchestrator, "_looks_truncated", lambda code: False)
+    monkeypatch.setattr(orchestrator, "_looks_truncated", lambda *_, **__: False)
     monkeypatch.setattr(memory, "build_recent_context", lambda **_: "")
 
 
