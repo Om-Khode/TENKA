@@ -86,6 +86,7 @@
       "blocked_actions": [],
       "env_aliases": {},
       "developer_url": null,
+      "script_actions": ["read_messages", "list_chats", "get_contacts"],
       "router_hint": "WhatsApp messages -> neonize. Uses messaging bridge HTTP API."
     }
   },

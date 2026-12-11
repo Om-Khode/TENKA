@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 
 from ..core.abort import UserAborted, abort
-from . import facts, script_runtime, shared_folders, win_acl, win_sandbox
+from . import facts, script_channel, script_runtime, shared_folders, win_acl, win_sandbox
 from .run_kinds import KINDS, LOCAL, ONLINE
 from .sandbox import (
     _ENV_WITHHELD_MESSAGE,
@@ -29,8 +29,9 @@ logger = logging.getLogger("code_executor")
 
 _SCRIPT = "script.py"
 _FACTS = "facts.json"
+_HELPER = Path(__file__).with_name("tenka_host.py")
 # What TENKA itself puts in a scratch folder; anything else the script made.
-_OURS = frozenset({_SCRIPT, _FACTS})
+_OURS = frozenset({_SCRIPT, _FACTS, _HELPER.name})
 _KEEP_SECONDS = 7 * 24 * 3600
 
 _NO_WALL = "BLOCKED: I couldn't set up the sandbox, so I didn't run it."
@@ -77,17 +78,20 @@ def _made_something(scratch: Path) -> bool:
 
 # ─── Running ─────────────────────────────────────────────────────────────────
 
-def _run_unwalled(script: Path, scratch: Path, env_vars: dict[str, str],
-                  timeout: float) -> win_sandbox.RunResult:
+def _run_unwalled(script: Path, scratch: Path, env_vars: dict[str, str], timeout: float,
+                  handles: tuple[int, ...]) -> win_sandbox.RunResult:
     """Power mode: the user's explicit choice to run without the wall.
 
     Even then the script starts from an allow-list, never TENKA's environment.
     """
     env = {k: v for k, v in os.environ.items() if k.upper() in _TIER2_ENV_PASSTHROUGH}
     env.update(env_vars)
+    for handle in handles:
+        os.set_handle_inheritable(handle, True)
     abort.raise_if_aborted()
     proc = subprocess.Popen(
         [sys.executable, "-X", "utf8", str(script)], cwd=scratch, env=env,
+        startupinfo=subprocess.STARTUPINFO(lpAttributeList={"handle_list": list(handles)}),
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, encoding="utf-8", errors="replace",
     )
@@ -158,6 +162,7 @@ def run_script(code: str, kind: str, *, env_vars: dict[str, str] | None = None,
         scratch = _new_scratch()
         script = scratch / _SCRIPT
         script.write_text(code, encoding="utf-8")
+        shutil.copyfile(_HELPER, scratch / _HELPER.name)
         env = {str(k): str(v) for k, v in (env_vars or {}).items()}
         env["SANDBOX_DIR"] = str(scratch)
         capabilities: tuple[str, ...] = ()
@@ -167,13 +172,16 @@ def run_script(code: str, kind: str, *, env_vars: dict[str, str] | None = None,
             capabilities = (win_acl.CAP_FILES,)
 
         logger.info(f"[CODE] Running a {kind} script ({len(code)} chars, {timeout}s)")
-        if config.CODE_EXECUTOR_POWER_MODE:
-            run = _run_unwalled(script, scratch, env, timeout)
-        else:
-            run = win_sandbox.run_contained(
-                script, scratch=scratch, env=env, capabilities=capabilities,
-                internet=kind == ONLINE,
-                limits=win_sandbox.Limits(timeout_s=timeout))
+        with script_channel.Channel(kind, service) as channel:
+            env.update(channel.env)
+            if config.CODE_EXECUTOR_POWER_MODE:
+                run = _run_unwalled(script, scratch, env, timeout, channel.child_handles)
+            else:
+                run = win_sandbox.run_contained(
+                    script, scratch=scratch, env=env, capabilities=capabilities,
+                    internet=kind == ONLINE,
+                    limits=win_sandbox.Limits(timeout_s=timeout),
+                    inherit_handles=channel.child_handles)
 
         result, succeeded = _describe(run, code, env)
         if succeeded and _made_something(scratch):
