@@ -10,6 +10,8 @@ paths:
   - "assistant/scheduler.py"
   - "assistant/automation/event_bus.py"
   - "assistant/procedure_executor.py"
+  - "assistant/code_executor/**"
+  - "assistant/core/private_output.py"
   - "tests/test_6a5_*.py"
   - "tests/test_6b_*.py"
   - "tests/test_api_*.py"
@@ -80,6 +82,24 @@ instead of beside it as something a caller could ask.
   persisted as fact).
 - **`DANGEROUS_PATTERNS` stays deleted.** Do not reintroduce a word deny-list. If a new
   class of harm needs blocking, the boundary is a capability enforced at dispatch.
+
+## Generated code runs behind a wall
+
+- **One way to run a script:** `code_executor/runner.run_script`. A test fails if anything
+  else starts one.
+- **Folders or internet, never both.** A messaging run gets neither. The kind is chosen once
+  per task (`run_kinds.choose_kind`) and every retry keeps it.
+- **No wall, no run.** If any part of the sandbox cannot be set up, nothing executes. Never
+  add a fallback. `CODE_EXECUTOR_POWER_MODE` is the user's own off switch, not a fallback.
+- **A script is untrusted.** What it prints is data. What it may ask of TENKA is a fixed
+  list decided by its kind (`script_channel.py`), never by the request.
+- **No long-lived secret reaches a script** — a short-lived access token only.
+- **What a files or messages run read is private** (`core/private_output.py`): no web search,
+  no link, no screen control, no online script, including through a summary or a recovery
+  step. A new tool that can put its goal on the internet needs an egress sink or
+  `can_send` in `TOOL_MANIFEST`.
+- **Only an approved, pinned package list** (`script_packages.json`) goes into the script
+  runtime.
 
 ## Turn entry points — there are four
 

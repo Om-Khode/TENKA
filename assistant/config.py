@@ -603,7 +603,7 @@ SPEAKER_VOICEPRINT_PATH = SANDBOX_DIR / "memory" / "voiceprint.npz"
 
 # ─── Code Executor ───────────────────────────────────────────────────────────
 
-# True = Tier 3 (unrestricted Python). False = Tier 1 sandbox only.
+# True runs generated scripts without the sandbox. False is the normal case.
 CODE_EXECUTOR_POWER_MODE = os.getenv("CODE_EXECUTOR_POWER_MODE", "false").lower() == "true"
 
 # Folders generated scripts may read (never write), separated by ";".

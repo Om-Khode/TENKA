@@ -93,6 +93,12 @@ Never equate *no exception* with *success*.
   invents a new status vocabulary is the thing to reject; a loop that needs a different
   escalation is fine. `recovery.py` and `browser/dom_orchestrator.py` have adopted it.
 
+## Generated scripts
+
+Sandboxed, one runner, three kinds of run. The rules are in `security.md`. Anything a
+script needs from the machine is either a fact TENKA writes into its folder (`facts.py`) or
+a fixed request over its private channel (`script_channel.py`) — never a wider sandbox.
+
 ## Live automation tests
 
 `pytest tests/` excludes them by default via `addopts = "-m 'not live_automation'"`. They

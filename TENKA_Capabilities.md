@@ -79,13 +79,25 @@ These are the three-tier automation system plus the supporting tools. Tier escal
 | Intent | What it does |
 | --- | --- |
 | `planner` | Multi-step goals — "book movie tickets for Saturday" — decomposed into a step graph and executed. Composes the other tools below. |
-| `code_executor` | Sandboxed Python execution for anything solvable via an API: music control, weather, system info, math, messaging, calendar. |
+| `code_executor` | Writes and runs Python for anything solvable with code: music control, weather, system info, math, messaging, calendar, work on your files. Runs in a Windows sandbox (see below). |
 | `browser_action` (via planner) | Playwright-driven website automation — fill forms, click buttons, scrape pages. Used internally by the planner. |
 | `app_action` (via planner) | Terminator-driven native Windows app automation — click buttons, type text, read UI elements via Accessibility Tree. Faster than `computer_task` when an app exposes good UIA. |
 | `computer_task` | Vision-loop fallback for desktop UI when no cheaper tier applies. A few LLM-vision calls per task. |
 | `read_screen` | "What's on my screen?" — captures the screen and describes it. |
 | `find_and_click` | "Click the submit button" — finds and clicks a named UI element. |
 | `file_task` | Find, read, list, or open files. Write/move/delete require confirmation. |
+
+### What a generated script can reach
+
+Each script gets either your shared folders or the internet, never both.
+
+| Asked for | The script can | It cannot |
+| --- | --- | --- |
+| Something about your files or computer | read the shared folders (Downloads unless you change `CODE_SHARED_FOLDERS`), read battery, memory and disk facts, set the volume | use the internet, or change your files |
+| Something online | use the internet and the one signed-in service the task needs, open a web link | see any of your files |
+| Reading your messages | ask TENKA for them | use the internet or see your files |
+
+Files a script creates stay in its own working folder, and TENKA tells you where. What it read from your files or messages is not searched on the web, opened as a link, or handed to an online script. It is sent to the language model that writes your answer.
 
 ---
 
