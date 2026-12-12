@@ -37,8 +37,10 @@ number only. This file never keeps a second copy of them.
 - **Measure speed and cost, then set targets.** Baseline over 9 days: about 1.9 LLM calls per
   turn (1,483 over 764 turns), 78 vision calls, speech-to-text about 2 s per sentence, first
   spoken word about 3 s. No target exists yet.
-- **Demo video for the README.** Record after the first and third "Now" items, so it can show
-  *learn once, then instant and free*. See the notes at the bottom.
+- **Demo video for the README.** Ordinary tasks, no learning needed: open YouTube and play cat
+  videos, open Notepad and save a file, stop with ESC, remember a person, a reminder. First a
+  rehearsal pass: each scene must work 4 times out of 5, and failures become issues. Then record.
+  See the notes at the bottom.
 - **Review the task-boundary log (about 2026-12-14).** A silent week-long run records when
   media ended and when the user returned. Read it and decide, per kind, whether she may speak.
 - **Open issues, in a suggested order.** Wrong or false claims first: KI-60, KI-59. Then
@@ -102,11 +104,16 @@ pieces are the two ideas above.
 
 ## Notes on the demo video
 
-- **Do it, but not first.** A video recorded now would show a cold start, and the headline
-  feature (learning an app) has no live evidence yet. Record once speed is acceptable and the
-  learn-once moment actually works.
-- **Four moments, 60–90 seconds:** a spoken command that works; the notch; an app shown twice
-  and then done instantly; and one honest "I couldn't do that" moment.
+- **Scenes, most impressive first:** spoken "open YouTube and play cat videos"; "open Notepad,
+  type hello, save it"; ESC stops an action mid-way, or a destructive request is questioned
+  first; remember a person and recall them later; a reminder that speaks unprompted; one
+  in-character line. Pick four or five for 60–90 seconds.
+- **Rehearse first.** Keep only scenes that work 4 times in 5. Use Firefox for browser scenes,
+  the only browser the extension has driven so far. Avoid form submission until KI-63, KI-66
+  and KI-67 are fixed.
 - **Hosting:** keep the repository light. Link a hosted video or upload through GitHub's editor;
   do not commit large video files.
-- **Privacy:** record on a clean profile. No chat history, contacts, notes or keys on screen.
+- **Privacy:** record on a clean profile with made-up facts. No chat history, contacts, notes or
+  keys on screen.
+- **Later, a second video:** the "learn an app once, then instant and free" demo, after the
+  first "Now" item is solved.
