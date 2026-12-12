@@ -1623,6 +1623,29 @@ async def _resolve_target_window(target_app: str) -> Optional[str]:
     return None
 
 
+def _single_quoted_literal(text: str) -> str | None:
+    """The text inside quotes when `text` is exactly one quoted string.
+
+    `'hello'` is one literal. `'hello', and save the file as 'hello3'` begins
+    and ends with a quote too, but it is two literals and an instruction between
+    them; taking first quote to last typed the whole sentence into the document
+    and dropped the save. A quote closes the string only where a word ends
+    (`'don't'` keeps its apostrophe); anything after the closing quote means
+    this is not a pure literal, and the planner should read the goal.
+    """
+    if len(text) < 2 or text[0] not in "\"'":
+        return None
+    quote = text[0]
+    for i in range(1, len(text)):
+        if text[i] != quote:
+            continue
+        if i + 1 == len(text):
+            return text[1:i]
+        if not text[i + 1].isalnum():
+            return None
+    return None
+
+
 _OPEN_REQUEST_RE = re.compile(r'^(?:open|launch|start|run)\s+(.+?)[.!?\s]*$',
                               re.IGNORECASE)
 # Anything that says there is more to do once the app is open.
@@ -1777,16 +1800,12 @@ async def _execute_native_task(goal: str, llm_func) -> str:
     _LONG_TEXT_THRESHOLD = 80
     if running_window and _pure_type_match:
         text_to_type = _pure_type_match.group(1).strip()
-        is_quoted = (
-            len(text_to_type) >= 2
-            and text_to_type[0] == text_to_type[-1]
-            and text_to_type[0] in "\"'"
-        )
+        is_quoted = _single_quoted_literal(text_to_type) is not None
         is_long_blob = len(text_to_type) > _LONG_TEXT_THRESHOLD or "\n" in text_to_type
 
         if is_quoted or is_long_blob:
             if is_quoted:
-                text_to_type = text_to_type[1:-1]
+                text_to_type = _single_quoted_literal(text_to_type)
             logger.info(
                 f"[DA] Type-shortcut: bypassing LLM, typing {len(text_to_type)} chars "
                 f"into '{running_window}' (reason={'quoted' if is_quoted else 'long_blob'})"

@@ -352,6 +352,15 @@ async def _pre_app_type(params, active_window) -> VerifyResult:
             return VerifyResult.skip("no active window — pre-check inconclusive")
         if window.lower() in (active.title or "").lower():
             return VerifyResult.ok_(tier="pre_check")
+        # A title is not an identity. The app's own dialog ("Save as" over
+        # "*hello - Notepad") has another title and the same process, and a
+        # plan pinned to the main window's title was refused for typing into
+        # the dialog it had just opened. Same app in front is not drift.
+        aa = _get_app_automation()
+        if aa is not None and hasattr(aa, "focus_matches"):
+            same_app, _ = aa.focus_matches(window)
+            if same_app:
+                return VerifyResult.ok_(tier="pre_check")
         return VerifyResult.fail(
             f"focus drift: active window is {active.title!r}, expected {window!r}",
             tier="pre_check",

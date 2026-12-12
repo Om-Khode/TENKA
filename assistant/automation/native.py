@@ -540,7 +540,7 @@ def _follow_renamed_window(window: str | None) -> str | None:
     `Untitled - Notepad` makes it `*hello - Notepad`. A plan written before that
     keeps the old title, so every later step looked for a window that no longer
     existed and was refused. When the named window is gone and the app in front
-    is the same one (`_focus_matches` -- title, then process), the foreground
+    is the same one (`focus_matches` -- title, then process), the foreground
     title is the same window under its new name. Anything else is left as given.
     """
     if not window:
@@ -554,14 +554,14 @@ def _follow_renamed_window(window: str | None) -> str | None:
     except Exception as e:
         logger.debug(f"[APP] could not list windows to follow '{window}': {e}")
         return window
-    ok, active = _focus_matches(window)
+    ok, active = focus_matches(window)
     if ok and active:
         logger.info(f"[APP] Window '{window}' is gone; following it to '{active}'")
         return active
     return window
 
 
-def _focus_matches(expected_window: str) -> tuple[bool, str]:
+def focus_matches(expected_window: str) -> tuple[bool, str]:
     """Is `expected_window` the foreground window right now?
 
     Returns `(matches, active_title)`. Cheap on purpose -- a title substring
@@ -642,7 +642,7 @@ async def type_text(text: str, selector: str = None, window: str = None) -> str:
     # Untargeted typing goes to the foreground. If a window was named, it is a
     # claim about where these keystrokes belong, and it gets checked.
     if window and not selector:
-        ok, active = _focus_matches(window)
+        ok, active = focus_matches(window)
         if not ok:
             logger.warning(
                 f"[APP] Focus moved before typing: expected '{window}', "
@@ -652,7 +652,7 @@ async def type_text(text: str, selector: str = None, window: str = None) -> str:
                 await asyncio.sleep(0.15)
             except Exception as e:
                 logger.debug(f"[APP] re-focus raised: {e}")
-            ok, active = _focus_matches(window)
+            ok, active = focus_matches(window)
         if not ok:
             msg = (f"ABORTED_WRONG_FOCUS: expected window containing "
                    f"'{window}' but '{active or 'unknown'}' is focused — "

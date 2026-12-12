@@ -178,7 +178,7 @@ class TestReadbackThatIsTheWindowTitle(unittest.TestCase):
 class TestFollowingARenamedWindow(unittest.TestCase):
     def _follow(self, window, titles, focus):
         with patch.object(screen_mod, "get_open_windows", return_value=titles), \
-             patch.object(native, "_focus_matches", return_value=focus) as fm:
+             patch.object(native, "focus_matches", return_value=focus) as fm:
             return native._follow_renamed_window(window), fm
 
     def test_a_vanished_title_follows_the_same_app_in_front(self):
@@ -225,7 +225,7 @@ class TestPlanSurvivesTheRename(unittest.TestCase):
         with patch.object(native, "_backend", "terminator"), \
              patch.object(native, "is_available", return_value=True), \
              patch.object(native, "click_element", new=click), \
-             patch.object(native, "_focus_matches",
+             patch.object(native, "focus_matches",
                           return_value=(True, "*hello - Notepad")), \
              patch.object(screen_mod, "get_open_windows",
                           return_value=["*hello - Notepad"]), \
@@ -297,6 +297,95 @@ class TestAFailureIsLookedAtTwice(unittest.TestCase):
         self.assertEqual(out.tier, "ambiguous")
         self.assertEqual(once.await_count, 1)
         settle.assert_not_awaited()
+
+
+# ─── 5. The app's own dialog is not drift ─────────────────────────────────────
+
+class TestTheAppsOwnDialogIsNotFocusDrift(unittest.TestCase):
+    """`Save as` has another title than `*hello - Notepad` and the same process."""
+
+    PARAMS = {"selector": "name:Save", "window": "*hello - Notepad"}
+
+    def _pre(self, *, active_title, same_app):
+        aa = MagicMock()
+        aa.focus_matches = MagicMock(return_value=(same_app, active_title))
+        with patch.object(verification, "_get_app_automation", return_value=aa), \
+             patch("pygetwindow.getActiveWindow",
+                   return_value=MagicMock(title=active_title)):
+            return _run(verification._pre_app_click(dict(self.PARAMS), None))
+
+    def test_a_dialog_of_the_same_app_in_front_passes(self):
+        res = self._pre(active_title="Save as", same_app=True)
+        self.assertNotEqual(res.outcome, Outcome.FAILED, res.observation)
+
+    def test_another_app_in_front_is_still_drift(self):
+        res = self._pre(active_title="Mozilla Firefox", same_app=False)
+        self.assertEqual(res.outcome, Outcome.FAILED)
+        self.assertIn("focus drift", res.observation)
+
+    def test_without_the_app_layer_a_title_mismatch_is_still_drift(self):
+        with patch.object(verification, "_get_app_automation", return_value=None), \
+             patch("pygetwindow.getActiveWindow",
+                   return_value=MagicMock(title="Save as")):
+            res = _run(verification._pre_app_click(dict(self.PARAMS), None))
+        self.assertEqual(res.outcome, Outcome.FAILED)
+
+
+# ─── 6. Two quoted words are not one quoted string ────────────────────────────
+
+class TestOnlyAWholeQuotedStringIsTypedVerbatim(unittest.TestCase):
+    """Live, 2026-12-13: "type 'hello', and save the file as 'hello3'" began and
+    ended with a quote, so everything between the first and the last was typed
+    into the document -- and the reply said it had been saved."""
+
+    def test_one_quoted_string_is_taken_whole(self):
+        from assistant.automation.router import _single_quoted_literal as lit
+        self.assertEqual(lit("'hello'"), "hello")
+        self.assertEqual(lit('"hello world"'), "hello world")
+        self.assertEqual(lit("'don't'"), "don't")
+
+    def test_two_quoted_strings_with_words_between_are_not_one(self):
+        from assistant.automation.router import _single_quoted_literal as lit
+        self.assertIsNone(lit("'hello', and save the file as 'hello3'"))
+        self.assertIsNone(lit('"a" and "b"'))
+
+    def test_what_is_not_a_quoted_string_is_not_taken(self):
+        from assistant.automation.router import _single_quoted_literal as lit
+        for text in ("hello", "'hello", "hello'", "'", "", "'hello' there"):
+            self.assertIsNone(lit(text), text)
+
+
+class TestTheTypeShortcutCallSite(unittest.TestCase):
+    """The helper is only worth anything if the shortcut asks it."""
+
+    def _run_goal(self, goal):
+        import assistant.automation.router as router
+        from assistant.automation import step_cache
+
+        ran = AsyncMock(return_value="Typed text into focus")
+        llm = AsyncMock(return_value="[]")
+        with patch.object(router, "_extract_target_app",
+                          return_value=("notepad", goal)), \
+             patch.object(router, "_resolve_target_window",
+                          new=AsyncMock(return_value="Untitled - Notepad")), \
+             patch.object(router, "_detect_new_tab_key", return_value=None), \
+             patch.object(native, "list_elements", new=AsyncMock(return_value="")), \
+             patch.object(native, "run_app_steps", new=ran), \
+             patch.object(step_cache, "load_cached_steps", return_value=None):
+            _run(router._execute_native_task(f"open Notepad and {goal}", llm))
+        typed = [st["params"]["text"] for call in ran.await_args_list
+                 for st in call.args[0] if st.get("action") == "type"]
+        return typed, llm
+
+    def test_a_goal_with_two_quoted_parts_goes_to_the_planner(self):
+        typed, llm = self._run_goal("type 'hello', and save the file as 'hello3'")
+        self.assertEqual(typed, [], f"typed into the document: {typed}")
+        llm.assert_awaited()
+
+    def test_a_single_quoted_string_is_still_typed_without_the_model(self):
+        typed, llm = self._run_goal("type 'hello world'")
+        self.assertEqual(typed, ["hello world"])
+        llm.assert_not_awaited()
 
 
 if __name__ == "__main__":
