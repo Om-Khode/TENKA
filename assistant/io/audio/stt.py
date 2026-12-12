@@ -1,11 +1,13 @@
 """
 stt.py — Speech-to-Text module for the TENKA Voice Assistant.
 
-Supports two backends (configurable in config.py):
+Supports three backends (configurable in config.py):
   1. "whisper_cpp"    — Calls your existing whisper.cpp HTTP server.
                         Reuses the ggml-base.bin model you already have.
   2. "faster_whisper" — Uses the faster-whisper Python library (CTranslate2).
                         Downloads its own model on first run.
+  3. "parakeet"       — NVIDIA Parakeet through onnx-asr. Much faster on the
+                        processor; falls back to faster-whisper if it cannot run.
 
 Both backends:
   - Record audio from the microphone using sounddevice
@@ -29,6 +31,12 @@ logger = logging.getLogger("stt")
 
 # Lazy-loaded faster-whisper model (only if that backend is selected)
 _fw_model = None
+# Lazy-loaded Parakeet model (only if that backend is selected)
+_parakeet_model = None
+
+# Shorter than this is a click or a breath, not a word. The model turns a
+# 50 ms blip into "Mm"; faster-whisper's own silence filter drops it.
+_PARAKEET_MIN_SECONDS = 0.2
 
 
 def _get_faster_whisper_model():
@@ -44,6 +52,17 @@ def _get_faster_whisper_model():
         )
         logger.info("faster-whisper model loaded")
     return _fw_model
+
+
+def _get_parakeet_model():
+    """Load the Parakeet model (lazy, first call only)."""
+    global _parakeet_model
+    if _parakeet_model is None:
+        logger.info(f"Loading Parakeet model '{config.PARAKEET_MODEL}' ...")
+        import onnx_asr
+        _parakeet_model = onnx_asr.load_model(config.PARAKEET_MODEL, quantization="int8")
+        logger.info("Parakeet model loaded")
+    return _parakeet_model
 
 
 def _publish_mic(on: bool) -> None:
@@ -169,6 +188,8 @@ def transcribe(audio: np.ndarray) -> str:
         return _transcribe_whisper_cpp(audio)
     elif backend == "faster_whisper":
         return _transcribe_faster_whisper(audio)
+    elif backend == "parakeet":
+        return _transcribe_parakeet(audio)
     else:
         logger.error(f"Unknown STT backend: {backend}")
         return ""
@@ -228,6 +249,25 @@ def _transcribe_faster_whisper(audio: np.ndarray) -> str:
 
     text = " ".join(seg.text for seg in segments).strip()
     logger.info(f"faster-whisper result: \"{sensitive_input.loggable(text)}\"")
+    return text
+
+
+def _transcribe_parakeet(audio: np.ndarray) -> str:
+    """Transcribe with Parakeet. Anything that stops it working hands the
+    recording to faster-whisper, so a missing package never leaves her deaf."""
+    if len(audio) < config.RECORD_SAMPLE_RATE * _PARAKEET_MIN_SECONDS:
+        return ""
+    logger.info("Transcribing via Parakeet...")
+    try:
+        model = _get_parakeet_model()
+        text = model.recognize(
+            np.asarray(audio, dtype=np.float32).reshape(-1),
+            sample_rate=config.RECORD_SAMPLE_RATE,
+        ).strip()
+    except Exception as e:
+        logger.warning(f"Parakeet failed ({type(e).__name__}) — using faster-whisper")
+        return _transcribe_faster_whisper(audio)
+    logger.info(f"Parakeet result: \"{sensitive_input.loggable(text)}\"")
     return text
 
 

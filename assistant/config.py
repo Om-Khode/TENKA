@@ -122,7 +122,7 @@ UNITY_ENABLED: bool = _runtime_setting(
 
 # ─── Speech-to-Text (STT) ────────────────────────────────────────────────────
 
-# Which STT backend to use: "faster_whisper" or "whisper_cpp"
+# Which STT backend to use: "faster_whisper", "parakeet" or "whisper_cpp"
 #   - "faster_whisper" : Uses the faster-whisper Python library (CTranslate2).
 #                        Downloads its own model on first run (~150 MB for "base.en").
 #   - "whisper_cpp"    : Calls your existing whisper.cpp HTTP server.
@@ -148,6 +148,11 @@ INTENT_CONTEXT_MAX_WORDS = 8
 INTENT_CONTEXT_MAX_AGE_SECS = 600
 
 STT_BACKEND = os.getenv("STT_BACKEND", "faster_whisper")
+
+# Parakeet (STT_BACKEND == "parakeet"): NVIDIA's speech model through onnx-asr.
+# About seven times faster than faster-whisper on the processor. It spells
+# unfamiliar names by sound, so it is a choice, not the default.
+PARAKEET_MODEL = os.getenv("PARAKEET_MODEL", "nemo-parakeet-tdt-0.6b-v2")
 
 # faster-whisper settings (only used if STT_BACKEND == "faster_whisper")
 FASTER_WHISPER_MODEL = os.getenv("FASTER_WHISPER_MODEL", "small.en")

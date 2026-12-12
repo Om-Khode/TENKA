@@ -4,6 +4,7 @@
 
 # STT (Speech-to-Text) — choose one or both:
 faster-whisper       # CTranslate2-based Whisper (downloads own model)
+onnx-asr[cpu,hub]    # Parakeet speech recognition, used when STT_BACKEND=parakeet
 # Note: whisper_cpp backend uses HTTP calls, no extra pip package needed
 
 # TTS (Text-to-Speech)  

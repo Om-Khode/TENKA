@@ -100,7 +100,8 @@ Set to `false` only if you're profiling — the log is overwritten per run, does
 
 | Var | Layer | Default | Purpose |
 |---|---|---|---|
-| `STT_BACKEND` | env | `faster_whisper` | Which engine to use. Options: `faster_whisper` (CTranslate2, in-process, downloads model on first run) or `whisper_cpp` (HTTP call to a separate whisper.cpp server). |
+| `STT_BACKEND` | env | `faster_whisper` | Which engine to use. Options: `faster_whisper` (CTranslate2, in-process, downloads model on first run), `parakeet` (NVIDIA Parakeet via onnx-asr, about seven times faster on the processor, downloads about 650 MB on first run, falls back to `faster_whisper` if it cannot run) or `whisper_cpp` (HTTP call to a separate whisper.cpp server). |
+| `PARAKEET_MODEL` | env | `nemo-parakeet-tdt-0.6b-v2` | Model for the `parakeet` backend. |
 | `FASTER_WHISPER_MODEL` | env | `small.en` | Model size for the `faster_whisper` backend. Larger = slower but more accurate. Try `base.en` if `small.en` is too slow on CPU, `medium.en` if you want more accuracy. |
 | `WHISPER_CPP_URL` | env | `http://127.0.0.1:8080` | HTTP endpoint for the `whisper_cpp` backend, if you're using it. |
 
