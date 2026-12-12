@@ -203,7 +203,9 @@ TOOL_MANIFEST = {
                        "type text, read UI elements in any running app (Calculator, "
                        "Notepad, Settings, File Explorer, etc). Uses accessibility "
                        "selectors — faster and more reliable than computer_task "
-                       "for tasks targeting specific app UI elements.",
+                       "for tasks targeting specific app UI elements. Saving, "
+                       "exporting or closing the document an app has open is "
+                       "also an app_action step.",
         "param_key": "goal",
         "context_key": None,
         "inline_refs": False,
@@ -228,7 +230,9 @@ TOOL_MANIFEST = {
         "interactive": False,
     },
     "file_task": {
-        "description": "File operations — find, read, list, open files. "
+        "description": "File operations on files that exist on disk — find, read, "
+                       "list, open, create a file with given content. It cannot "
+                       "see or save what an application has open. "
                        "NOTE: write/rename/move/delete require user confirmation "
                        "and cannot be auto-confirmed in a plan.",
         "param_key": "goal",

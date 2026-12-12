@@ -464,16 +464,21 @@ class TestVisionStub(unittest.IsolatedAsyncioTestCase):
     def setUp(self): _reset_config()
 
     async def test_vision_returns_result(self):
-        # Stub screen/llm so no real API calls occur.
-        screen_mod = types.ModuleType("assistant.io.screen")
-        screen_mod.capture_screenshot_base64 = MagicMock(return_value=None)
-        sys.modules["assistant.io.screen"] = screen_mod
+        # No screenshot, so nothing reaches a model. Patched as an *attribute*
+        # of the real module: `from ..io import screen` resolves the attribute
+        # before sys.modules once anything else has imported the module, and a
+        # sys.modules stub then silently stops intercepting -- this test took a
+        # real screenshot and a real model call whenever an earlier test had.
+        import assistant.io.screen as screen_mod
 
         amb = VerifyResult.ambiguous("click")
-        out = await ver.vision_verify(
-            {"type": "browser", "action": "click", "params": {}},
-            amb, page=_make_page(),
-        )
+        with patch.object(screen_mod, "capture_screenshot_base64",
+                          return_value=None) as capture:
+            out = await ver.vision_verify(
+                {"type": "browser", "action": "click", "params": {}},
+                amb, page=_make_page(),
+            )
+        capture.assert_called_once()
         # screenshot=None → fail-open, returns code_result unchanged.
         self.assertEqual(out, amb)
 

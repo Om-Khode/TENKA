@@ -47,7 +47,9 @@ re-ground second).
 
 `automation/verification.py` — three tiers, escalating only when the cheaper one is
 inconclusive: tier 0 pre-check (code, ~30ms), tier 1 post-verify (code, ~30ms), tier 2
-vision (~600ms, only on ambiguity).
+vision (~600ms, only on ambiguity). A FAILED vision verdict is looked at once more after
+`VERIFY_VISION_SETTLE_SECS` (default 1.5): the screenshot is taken the instant a step returns,
+before a dialog it opened has drawn.
 
 **`VerifyResult.ambiguous()` and `.skip()` both return `ok=True`.** A caller that reads
 `.ok` without checking `tier == "ambiguous"` treats "code cannot decide" as success.
