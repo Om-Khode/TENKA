@@ -30,6 +30,7 @@ decision.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -604,9 +605,40 @@ Rules:
 """
 
 
+async def _settle(seconds: float) -> None:
+    await asyncio.sleep(seconds)
+
+
 async def vision_verify(step: dict, code_result: VerifyResult, *,
                         page=None, active_window: Optional[str] = None) -> VerifyResult:
-    """Tier 2: escalate to Gemini Flash vision when code tier is ambiguous.
+    """Tier 2: vision verdict, with one re-check of a failure after a pause.
+
+    The screenshot is taken the instant the step returns, and a click that
+    opens a dialog has not drawn it yet: "the Save As dialog has not appeared"
+    was a true description of that screenshot and ended a plan whose click had
+    worked. A failure is therefore looked at once more after a short settle;
+    a success costs nothing extra, and a failure that is real is still one.
+    """
+    first = await _vision_verify_once(step, code_result, page=page,
+                                      active_window=active_window)
+    if first.tier != "vision" or first.outcome is not Outcome.FAILED:
+        return first
+    delay = float(getattr(config, "VERIFY_VISION_SETTLE_SECS", 1.5))
+    if delay <= 0:
+        return first
+    logger.info(f"[verify-vision] failed ({first.observation!r}); "
+                f"looking again after {delay}s")
+    await _settle(delay)
+    second = await _vision_verify_once(step, code_result, page=page,
+                                       active_window=active_window)
+    # A second look that could not happen (no screenshot, model down) says
+    # nothing; the first look stands.
+    return second if second.tier == "vision" else first
+
+
+async def _vision_verify_once(step: dict, code_result: VerifyResult, *,
+                              page=None, active_window: Optional[str] = None) -> VerifyResult:
+    """One screenshot, one verdict. Escalated to when the code tier is ambiguous.
 
     Captures the primary monitor, asks Flash to judge whether the step's
     expected effect is visible, and returns a VerifyResult.

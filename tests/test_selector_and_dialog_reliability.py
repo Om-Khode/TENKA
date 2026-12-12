@@ -240,5 +240,64 @@ class TestPlanSurvivesTheRename(unittest.TestCase):
                          "the click was aimed at a window that no longer exists")
 
 
+# ─── 4. A dialog that had not drawn itself yet ────────────────────────────────
+
+class TestAFailureIsLookedAtTwice(unittest.TestCase):
+    """The screenshot is taken the instant a click returns; the dialog it opens
+    appears a moment later."""
+
+    STEP = {"type": "app", "action": "click", "params": {"selector": "name:Save as"}}
+
+    @staticmethod
+    def _seen(outcome, text, tier="vision"):
+        return verification.VerifyResult(
+            outcome=outcome, observation=text, confidence=0.9, tier=tier)
+
+    def _verify(self, *looks):
+        once = AsyncMock(side_effect=list(looks))
+        settle = AsyncMock()
+        with patch.object(verification, "_vision_verify_once", new=once), \
+             patch.object(verification, "_settle", new=settle):
+            out = _run(verification.vision_verify(
+                self.STEP, verification.VerifyResult.ambiguous("click")))
+        return out, once, settle
+
+    def test_a_dialog_that_appears_on_the_second_look_is_a_success(self):
+        out, once, settle = self._verify(
+            self._seen(Outcome.FAILED, "the dialog has not appeared"),
+            self._seen(Outcome.SUCCEEDED, "the Save as dialog is open"))
+        self.assertEqual(out.outcome, Outcome.SUCCEEDED)
+        self.assertEqual(once.await_count, 2)
+        settle.assert_awaited_once()
+
+    def test_a_failure_that_is_real_is_still_a_failure(self):
+        out, once, _ = self._verify(
+            self._seen(Outcome.FAILED, "nothing happened"),
+            self._seen(Outcome.FAILED, "still nothing"))
+        self.assertEqual(out.outcome, Outcome.FAILED)
+        self.assertEqual(out.observation, "still nothing")
+        self.assertEqual(once.await_count, 2)
+
+    def test_a_success_is_not_looked_at_again(self):
+        out, once, settle = self._verify(
+            self._seen(Outcome.SUCCEEDED, "dialog open"))
+        self.assertEqual(out.outcome, Outcome.SUCCEEDED)
+        self.assertEqual(once.await_count, 1)
+        settle.assert_not_awaited()
+
+    def test_a_second_look_that_could_not_happen_leaves_the_first_standing(self):
+        out, _, _ = self._verify(
+            self._seen(Outcome.FAILED, "no dialog"),
+            verification.VerifyResult.ambiguous("click"))
+        self.assertEqual(out.outcome, Outcome.FAILED)
+        self.assertEqual(out.observation, "no dialog")
+
+    def test_a_look_that_never_reached_the_model_is_not_retried(self):
+        out, once, settle = self._verify(verification.VerifyResult.ambiguous("click"))
+        self.assertEqual(out.tier, "ambiguous")
+        self.assertEqual(once.await_count, 1)
+        settle.assert_not_awaited()
+
+
 if __name__ == "__main__":
     unittest.main()
