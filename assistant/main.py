@@ -35,6 +35,7 @@ import time as _time
 from . import config
 from .io.unity_bridge import UnityBridge, NullBridge
 from .io.audio.stt import recorder, transcribe, record_until_silence, calibrate_noise_floor
+from .io.audio.stt import preload as preload_stt
 from .intent import detect_intent
 from .policy import evaluate as evaluate_policy
 from .actions import execute as execute_action
@@ -4109,6 +4110,9 @@ async def async_main():
 
     # Initialize TTS eagerly (avoids first-use delay)
     tts.init_tts()
+
+    # Load speech recognition now, so the first sentence does not wait for it
+    preload_stt()
 
     # Calibrate silence-detection threshold from ambient noise
     calibrate_noise_floor()
