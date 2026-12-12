@@ -1,0 +1,326 @@
+"""test_reply_matches_result.py — a reply is written from what was done (KI-60).
+
+Live, 2026-12-13, the same sentence three ways:
+
+    typed "hello', and save the file as 'hello3" into a document, saved nothing
+        -> "I've saved it as hello3 for you."
+    saved it after a failed attempt and a recovery
+        -> "...the file wasn't saved as requested."
+    saved it
+        -> "I had to restart Notepad because the last file was still open."
+
+Three composers each prompted "the user asked X; the result was Y; summarise",
+and a model handed a request and a result that covers part of it completes the
+request. They now share `automation/outcome.py`: the model is shown the list of
+what happened, said to be complete, and what could not be confirmed is
+disclosed by code.
+
+What these tests can pin is what the model is *shown* and what code *adds*. They
+cannot pin what a model does with it; that is a live-test question.
+
+No model is called and nothing touches the desktop: the language model, the
+action dispatcher and the window-in-front read are all replaced.
+
+Run: py -3.11 -m pytest tests/test_reply_matches_result.py -q
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+from assistant.automation import outcome
+
+
+def _run(coro):
+    return asyncio.run(coro)
+
+
+# What `native.run_app_steps` wrote for a run that did save the file.
+SAVED_RUN = "\n".join([
+    "Focused window: hello6.txt - Notepad",
+    "Pressed key: ctrl+n",
+    "Waited 1s",
+    "Typed text into focus",
+    "Pressed key: ctrl+s",
+    "Waited 1s",
+    "Typed text into focus",
+    "Pressed key: enter",
+    "Waited 1s",
+])
+# What it wrote for the run that typed a sentence and saved nothing.
+TYPED_ONLY_RUN = "Focused window: Untitled - Notepad\nTyped text into focus"
+GOAL = "open Notepad, type hello, save it as hello3"
+
+
+# ─── Reading a result ─────────────────────────────────────────────────────────
+
+class TestReadingAResult(unittest.TestCase):
+    def test_bookkeeping_is_not_an_outcome(self):
+        done, _ = outcome.read_result(SAVED_RUN)
+        joined = " ".join(done).lower()
+        self.assertNotIn("waited", joined)
+        self.assertNotIn("focused window", joined)
+
+    def test_each_action_is_kept_in_order_and_in_plain_words(self):
+        done, _ = outcome.read_result(SAVED_RUN)
+        self.assertEqual(done, [
+            "pressed ctrl+n",
+            "typed text into the window in front",
+            "pressed ctrl+s",
+            "typed text into the window in front",
+            "pressed enter",
+        ])
+
+    def test_what_a_run_did_not_do_is_not_in_the_list(self):
+        done, _ = outcome.read_result(TYPED_ONLY_RUN)
+        self.assertEqual(done, ["typed text into the window in front"])
+        self.assertFalse(any("sav" in d.lower() for d in done))
+
+    def test_a_doubt_is_separated_from_what_was_done(self):
+        result = ("Clicked name:Save\n"
+                  "unconfirmed: step 3 click — click effect not code-verifiable")
+        done, doubts = outcome.read_result(result)
+        self.assertEqual(done, ["clicked Save"])
+        self.assertEqual(doubts, ["click effect not code-verifiable"])
+
+    def test_a_line_it_does_not_know_is_kept_as_written(self):
+        done, _ = outcome.read_result("Opened application: Untitled - Notepad\nsomething new")
+        self.assertEqual(done, ["opened Untitled - Notepad", "something new"])
+
+    def test_read_text_is_kept_whole(self):
+        done, _ = outcome.read_result("Extracted: Display is 56")
+        self.assertEqual(done, ["read this from the screen: Display is 56"])
+
+
+# ─── What the model is shown ──────────────────────────────────────────────────
+
+class TestWhatTheModelIsShown(unittest.TestCase):
+    def _list_section(self, prompt):
+        head = prompt.split("What happened, in order (this list is complete):", 1)[1]
+        return head.split("\n\n", 1)[0]
+
+    def test_the_list_is_said_to_be_complete(self):
+        prompt = outcome.build_prompt(GOAL, ["typed text"], [])
+        self.assertIn("this list is complete", prompt)
+
+    def test_a_part_of_the_request_the_list_lacks_cannot_be_read_off_it(self):
+        done, doubts = outcome.read_result(TYPED_ONLY_RUN)
+        prompt = outcome.build_prompt(GOAL, done, doubts)
+        self.assertIn("save it as hello3", prompt)             # the request, as asked
+        self.assertNotIn("sav", self._list_section(prompt).lower())  # not in the evidence
+
+    def test_the_model_is_told_to_stay_inside_the_facts_and_not_to_deny(self):
+        # Both halves came from the real model: it invented what the list did
+        # not say, and when told to report what was NOT done it denied what had
+        # been done ("I didn't open Notepad" -- it was already open).
+        prompt = outcome.build_prompt(GOAL, ["typed text"], [])
+        self.assertIn("Use only these facts", prompt)
+        self.assertIn("do not say what you did not do", prompt)
+
+    def test_the_window_left_in_front_is_offered_as_evidence(self):
+        prompt = outcome.build_prompt(GOAL, ["pressed enter"], [],
+                                      window_now="hello3.txt - Notepad")
+        self.assertIn("hello3.txt - Notepad", self._list_section(prompt))
+
+    def test_doubts_travel_beside_the_list_not_inside_it(self):
+        prompt = outcome.build_prompt(GOAL, ["clicked Save"], ["effect unknown"])
+        self.assertIn("Not confirmed:\n- effect unknown", prompt)
+        self.assertNotIn("effect unknown", self._list_section(prompt).split("Not confirmed")[0])
+
+
+# ─── An effect the facts do not show is not claimed ───────────────────────────
+
+class TestAnUnbackedClaimIsReplaced(unittest.TestCase):
+    TYPED = "typed text into the window in front"
+
+    def test_saved_with_no_save_in_the_facts_is_not_claimed(self):
+        out = outcome.drop_unbacked_claims(
+            "I typed hello and saved it as hello3.", self.TYPED)
+        self.assertNotIn("saved it", out)
+        self.assertIn("couldn't confirm that it was saved", out)
+
+    def test_saved_after_a_save_key_is_kept(self):
+        said = "I typed hello and saved it as hello8."
+        self.assertEqual(outcome.drop_unbacked_claims(
+            said, "pressed ctrl+s\ntyped text into the window in front"), said)
+
+    def test_saved_after_a_save_click_is_kept(self):
+        said = "I saved it."
+        self.assertEqual(outcome.drop_unbacked_claims(said, "clicked Save As"), said)
+
+    def test_a_denial_is_not_a_claim(self):
+        # Contains the gated word itself, or the test could not tell the gate
+        # honouring a negation from the gate never looking at the sentence.
+        said = "I typed hello, but it wasn't saved as hello3."
+        self.assertEqual(outcome.drop_unbacked_claims(said, self.TYPED), said)
+
+    def test_the_rest_of_the_reply_survives(self):
+        out = outcome.drop_unbacked_claims(
+            "I typed hello. I saved it as hello3. The window says Untitled.", self.TYPED)
+        self.assertIn("I typed hello.", out)
+        self.assertIn("The window says Untitled.", out)
+
+    def test_every_gated_effect_word_is_checked(self):
+        # A walk over nothing passes forever.
+        self.assertTrue(outcome.EFFECT_EVIDENCE)
+        for verb in outcome.EFFECT_EVIDENCE:
+            out = outcome.drop_unbacked_claims(f"I {verb} it.", self.TYPED)
+            self.assertIn(f"couldn't confirm that it was {verb}", out, verb)
+
+    def test_the_gate_runs_on_what_the_model_says(self):
+        ask = AsyncMock(return_value="I typed hello and saved it as hello3.")
+        with patch.object(outcome, "_window_now", return_value=None):
+            out = _run(outcome.say_outcome(GOAL, TYPED_ONLY_RUN, ask=ask))
+        self.assertNotIn("saved it", out)
+        self.assertIn("couldn't confirm", out)
+
+    def test_a_multi_step_summary_is_gated_too(self):
+        from assistant.actions.planner.planner import Plan, PlanStep, _synthesize_result
+        plan = Plan(original_goal=GOAL, steps=[
+            PlanStep(1, "app_action", "open and type", status="success",
+                     output=TYPED_ONLY_RUN)])
+
+        async def llm(prompt, **kw):
+            return "I typed hello and saved it as hello3."
+
+        out = _run(_synthesize_result(plan, llm))
+        self.assertNotIn("saved it", out)
+
+
+# ─── What code adds, whatever the model says ──────────────────────────────────
+
+class TestADoubtReachesTheUser(unittest.TestCase):
+    def test_a_reply_that_ignores_the_doubt_gets_it_added(self):
+        out = outcome.ensure_doubt_disclosed("All saved.", ["click effect not verifiable"])
+        self.assertIn("couldn't confirm", out)
+        self.assertIn("click effect not verifiable", out)
+
+    def test_a_reply_that_already_says_so_is_left_alone(self):
+        said = "I clicked Save but I can't confirm it went through."
+        self.assertEqual(outcome.ensure_doubt_disclosed(said, ["x"]), said)
+
+    def test_no_doubt_means_no_change(self):
+        self.assertEqual(outcome.ensure_doubt_disclosed("Done.", []), "Done.")
+
+
+class TestSayingTheOutcome(unittest.TestCase):
+    def _say(self, result, *, reply="I typed it.", raises=None):
+        ask = AsyncMock(side_effect=raises) if raises else AsyncMock(return_value=reply)
+        with patch.object(outcome, "_window_now", return_value=None):
+            out = _run(outcome.say_outcome(GOAL, result, ask=ask))
+        return out, ask
+
+    def test_nothing_to_report_is_not_invented(self):
+        out, ask = self._say("Focused window: X\nWaited 1s")
+        self.assertIsNone(out)
+        ask.assert_not_awaited()
+
+    def test_a_missing_model_still_gets_the_facts(self):
+        out, _ = self._say(TYPED_ONLY_RUN, reply="__LLM_UNAVAILABLE__")
+        self.assertIn("typed text", out)
+        self.assertNotIn("saved", out.lower())
+
+    def test_a_failing_model_still_gets_the_facts(self):
+        out, _ = self._say(TYPED_ONLY_RUN, raises=RuntimeError("quota"))
+        self.assertIn("typed text", out)
+
+    def test_an_unconfirmed_step_is_disclosed_even_when_the_model_forgets(self):
+        result = ("Clicked name:Save\n"
+                  "unconfirmed: step 2 click — effect not code-verifiable")
+        out, _ = self._say(result, reply="Saved it.")
+        self.assertIn("couldn't confirm", out)
+
+    def test_an_abort_is_not_swallowed(self):
+        from assistant.core.abort import UserAborted
+        with self.assertRaises(UserAborted):
+            self._say(TYPED_ONLY_RUN, raises=UserAborted("esc"))
+
+
+# ─── The three composers use it ───────────────────────────────────────────────
+
+class _Prompts:
+    """Capture what `ask_for_synthesis` is asked, whoever asks it."""
+
+    def __init__(self, reply="ok"):
+        self.seen: list[str] = []
+        self._reply = reply
+
+    async def __call__(self, prompt, **kw):
+        self.seen.append(prompt)
+        return self._reply
+
+
+class TestEveryComposerReportsFromTheList(unittest.TestCase):
+    def test_a_single_step_plan_reports_from_the_list(self):
+        from assistant.brain import plan_runner
+        import assistant.llm.contracts as contracts
+        import assistant.actions as actions
+
+        ask = _Prompts()
+        with patch.object(actions, "execute", new=AsyncMock(return_value=TYPED_ONLY_RUN)), \
+             patch.object(contracts, "ask_for_synthesis", new=ask), \
+             patch.object(outcome, "_window_now", return_value=None):
+            _run(plan_runner._bypass("app_action", "type the text", GOAL, {}, "", None))
+        self.assertEqual(len(ask.seen), 1)
+        self.assertIn("this list is complete", ask.seen[0])
+        self.assertNotIn("Result:", ask.seen[0])
+
+    def test_a_tool_that_returns_an_answer_is_still_summarised_the_old_way(self):
+        from assistant.brain import plan_runner
+        import assistant.llm.contracts as contracts
+        import assistant.actions as actions
+
+        ask = _Prompts()
+        with patch.object(actions, "execute", new=AsyncMock(return_value="It is 21 degrees.")), \
+             patch.object(contracts, "ask_for_synthesis", new=ask):
+            _run(plan_runner._bypass("web_search", "weather", "weather", {}, "", None))
+        self.assertIn("Result:", ask.seen[0])
+        self.assertNotIn("this list is complete", ask.seen[0])
+
+    def test_the_direct_app_action_reports_from_the_list(self):
+        from assistant.actions import da_handlers
+        from assistant.automation import router
+        import assistant.llm.contracts as contracts
+
+        ask = _Prompts()
+        with patch.object(router, "_execute_native_task",
+                          new=AsyncMock(return_value=TYPED_ONLY_RUN)), \
+             patch.object(contracts, "ask_for_synthesis", new=ask), \
+             patch.object(outcome, "_window_now", return_value=None):
+            out = _run(da_handlers.handle_app_action({"goal": GOAL}, "", None))
+        self.assertEqual(out, "ok")
+        self.assertIn("this list is complete", ask.seen[0])
+        self.assertNotIn("App result:", ask.seen[0])
+
+    def test_a_multi_step_summary_carries_the_rules_and_the_list(self):
+        from assistant.actions.planner.planner import Plan, PlanStep, _synthesize_result
+
+        plan = Plan(original_goal=GOAL, steps=[
+            PlanStep(1, "app_action", "open and type", status="success",
+                     output=TYPED_ONLY_RUN),
+            PlanStep(2, "app_action", "save", status="success",
+                     output="Clicked name:Save\n"
+                            "unconfirmed: step 2 click — effect not code-verifiable"),
+        ])
+        seen = []
+
+        async def llm(prompt, **kw):
+            seen.append(prompt)
+            return "ok"
+
+        _run(_synthesize_result(plan, llm))
+        prompt = seen[0]
+        self.assertIn(outcome.EVIDENCE_RULES, prompt)
+        self.assertIn("typed text into the window in front", prompt)
+        self.assertIn("Not confirmed:", prompt)
+        self.assertNotIn("Focused window", prompt)
+
+
+if __name__ == "__main__":
+    unittest.main()

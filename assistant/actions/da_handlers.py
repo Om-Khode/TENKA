@@ -691,17 +691,11 @@ async def handle_app_action(params: dict, llm_response: str, bridge=None,
                 except Exception:
                     result = f"That didn't work — {_vf['observation']}"
             else:
-                try:
-                    synth = await ask_for_synthesis(
-                        f'User asked: "{goal}"\n'
-                        f'App result:\n{result}\n\n'
-                        f'Concise spoken response (1-2 sentences). Report the outcome.',
-                        max_tokens=200,
-                    )
-                    if synth and synth != "__LLM_UNAVAILABLE__":
-                        result = synth
-                except Exception:
-                    pass
+                # From what the steps did, not from the request (KI-60).
+                from ..automation import outcome as _outcome
+                said = await _outcome.say_outcome(goal, result)
+                if said:
+                    result = said
 
         return result
     except UserAborted:

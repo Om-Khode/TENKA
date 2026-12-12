@@ -488,6 +488,14 @@ async def _bypass(tool: str, step_goal: str, goal: str, params: dict,
     if parsed:
         return _ver.format_failure_for_user(parsed)
 
+    # A tool whose result lists what it did is reported from that list, not from
+    # the request it was given: the request names things the list may not (KI-60).
+    from ..automation import outcome as _outcome
+    if tool in _outcome.EFFECT_TOOLS:
+        said = await _outcome.say_outcome(goal, result or "")
+        if said:
+            return said
+
     from ..llm.contracts import ask_for_synthesis
     try:
         synth = await ask_for_synthesis(

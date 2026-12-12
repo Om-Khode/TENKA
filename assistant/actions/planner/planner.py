@@ -1792,9 +1792,20 @@ async def _synthesize_result(plan: Plan, llm_func) -> str:
     # and returned as the turn's answer. Successful output goes in a fence;
     # error and skip reasons are TENKA's own strings and stay outside it.
     from ...code_executor.prompts import render_untrusted_block
+    from ...automation import outcome as _outcome
     parts = []
     for step in plan.steps:
-        if step.status == "success" and step.output:
+        if (step.status == "success" and step.output and not step.answered
+                and step.tool in _outcome.EFFECT_TOOLS):
+            # What the step did, in the words the runner wrote, minus the
+            # bookkeeping -- and what it could not confirm, said as such (KI-60).
+            done, doubts = _outcome.read_result(step.output)
+            body = "\n".join(f"- {d}" for d in done) or "- nothing that changed anything"
+            if doubts:
+                body += "\nNot confirmed:\n" + "\n".join(f"- {d}" for d in doubts)
+            parts.append(f"[{step.tool}] did:\n" + render_untrusted_block(
+                body, label=f"step_{step.step_id}_output"))
+        elif step.status == "success" and step.output:
             if step.answered:
                 # The step never finished -- it stopped to ask the user
                 # something, and this is the exchange. Labelling it "produced"
@@ -1878,7 +1889,8 @@ async def _synthesize_result(plan: Plan, llm_func) -> str:
         f'Give a concise natural spoken summary (2-4 sentences). '
         f'Focus on what was accomplished or what went wrong. '
         f'Do NOT list step numbers or tool names — speak naturally. '
-        f'If steps failed, explain briefly what happened.'
+        f'If steps failed, explain briefly what happened. '
+        f'{_outcome.EVIDENCE_RULES}'
     )
 
     result = await llm_func(
@@ -1892,6 +1904,11 @@ async def _synthesize_result(plan: Plan, llm_func) -> str:
             if step.status == "success":
                 return step.output
         return "Sorry, I couldn't complete that task."
+
+    if any(s.tool in _outcome.EFFECT_TOOLS and s.status == "success" for s in plan.steps):
+        # An effect claimed in the summary must appear in something that ran.
+        result = _outcome.drop_unbacked_claims(
+            result, "\n".join(s.output for s in plan.steps if s.status == "success"))
 
     return result
 
