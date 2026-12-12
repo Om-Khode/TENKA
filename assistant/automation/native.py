@@ -10,6 +10,7 @@ Desktop Automation Layer.
 import asyncio
 import logging
 import re
+import time
 from typing import Optional, Dict, List
 
 from .. import config
@@ -173,6 +174,7 @@ async def open_app(name: str) -> str:
             logger.info(f"[APP] App already open, focused: {existing[0].title}")
             return f"Focused window: {existing[0].title}"
 
+        launched = time.monotonic()
         if _backend == "terminator":
             desktop = ensure_desktop()
             try:
@@ -181,6 +183,7 @@ async def open_app(name: str) -> str:
                 logger.debug(f"[APP] open_application('{name}') raised: {oa_err}")
         else:
             await _to_thread(_sync_open_app, name)
+        logger.info(f"[APP] launch call returned after {time.monotonic() - launched:.1f}s")
         await asyncio.sleep(2.0)  # Wait for app to appear
         abort.raise_if_aborted()
 

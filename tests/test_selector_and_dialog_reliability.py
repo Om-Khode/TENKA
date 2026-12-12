@@ -388,5 +388,32 @@ class TestTheTypeShortcutCallSite(unittest.TestCase):
         llm.assert_not_awaited()
 
 
+# ─── 7. Saving what an app has open is the app's job, not a file's ────────────
+
+class TestThePlannerKnowsWhichToolSavesAnOpenDocument(unittest.TestCase):
+    """Live, 2026-12-13: the planner sent "save the current document as X" to
+    `file_task`, which created an empty file of that name in TENKA's own folder
+    after a confirmation, and the reply read as if the document had been saved.
+    The model chooses from the descriptions it is shown; these are them."""
+
+    def setUp(self):
+        from assistant.actions.planner import planner
+        self.manifest = planner.TOOL_MANIFEST
+        self.rendered = planner._render_tool_descriptions()
+
+    def test_the_file_tool_says_it_cannot_see_what_an_app_has_open(self):
+        self.assertIn("cannot see or save what an application has open",
+                      self.manifest["file_task"]["description"])
+
+    def test_the_app_tool_claims_saving_the_open_document(self):
+        self.assertIn("Saving, exporting or closing the document an app has open",
+                      self.manifest["app_action"]["description"])
+
+    def test_both_reach_the_prompt_the_model_reads(self):
+        self.assertIn("cannot see or save what an application has open", self.rendered)
+        self.assertIn("Saving, exporting or closing the document an app has open",
+                      self.rendered)
+
+
 if __name__ == "__main__":
     unittest.main()
