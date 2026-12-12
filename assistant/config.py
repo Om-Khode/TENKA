@@ -155,9 +155,15 @@ STT_BACKEND = os.getenv("STT_BACKEND", "faster_whisper")
 PARAKEET_MODEL = os.getenv("PARAKEET_MODEL", "nemo-parakeet-tdt-0.6b-v2")
 
 # faster-whisper settings (only used if STT_BACKEND == "faster_whisper")
-FASTER_WHISPER_MODEL = os.getenv("FASTER_WHISPER_MODEL", "small.en")
-FASTER_WHISPER_DEVICE = "cpu"  # "cpu" or "cuda"
-FASTER_WHISPER_COMPUTE_TYPE = "int8"  # "int8", "float16", "float32"
+# FASTER_WHISPER_DEVICE: "auto" (the graphics card when there is one), "cuda"
+# or "cpu". The card runs FASTER_WHISPER_MODEL; the processor is too slow for a
+# large model, so it runs FASTER_WHISPER_CPU_MODEL. A card that is missing or
+# full never silences her: she falls back to the processor.
+FASTER_WHISPER_MODEL = os.getenv("FASTER_WHISPER_MODEL", "large-v3-turbo")
+FASTER_WHISPER_CPU_MODEL = os.getenv(
+    "FASTER_WHISPER_CPU_MODEL", os.getenv("FASTER_WHISPER_MODEL", "small.en"))
+FASTER_WHISPER_DEVICE = os.getenv("FASTER_WHISPER_DEVICE", "auto")
+FASTER_WHISPER_COMPUTE_TYPE = "int8"  # on the processor: "int8", "float32"
 
 # whisper.cpp server settings (only used if STT_BACKEND == "whisper_cpp")
 WHISPER_CPP_URL = os.getenv("WHISPER_CPP_URL", "http://127.0.0.1:8080")

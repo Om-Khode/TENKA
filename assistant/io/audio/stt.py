@@ -16,6 +16,7 @@ Both backends:
 """
 
 import io
+import os
 import time as _time
 import wave
 import logging
@@ -25,7 +26,7 @@ import numpy as np
 import sounddevice as sd
 
 from ... import config
-from ...core import sensitive_input
+from ...core import known_apps, sensitive_input
 
 logger = logging.getLogger("stt")
 
@@ -37,20 +38,67 @@ _parakeet_model = None
 # Shorter than this is a click or a breath, not a word. The model turns a
 # 50 ms blip into "Mm"; faster-whisper's own silence filter drops it.
 _PARAKEET_MIN_SECONDS = 0.2
+_fw_on_cuda = False
+
+
+def _cuda_device_count() -> int:
+    try:
+        import ctranslate2
+        return ctranslate2.get_cuda_device_count()
+    except Exception:
+        return 0
+
+
+def pick_whisper_setup(model: str, cpu_model: str, device: str,
+                       cuda_available: bool) -> tuple[str, str, str]:
+    """(model, device, compute type). Asking for a card that is not there gives
+    the processor: a slow ear beats none."""
+    if (device or "").strip().lower() == "cpu" or not cuda_available:
+        return cpu_model, "cpu", config.FASTER_WHISPER_COMPUTE_TYPE
+    # int8_float16 is the fast mode on a GTX 1650: plain float16 was 4x slower.
+    return model, "cuda", "int8_float16"
+
+
+def _build_whisper(name: str, device: str, compute_type: str):
+    from faster_whisper import WhisperModel
+    if device == "cuda":
+        # Importing torch puts the CUDA libraries Whisper's engine needs on the
+        # DLL search path.
+        import torch  # noqa: F401
+    try:
+        return WhisperModel(name, device=device, compute_type=compute_type)
+    except OSError:
+        # Windows without symlink rights fails the cache download (error 1314).
+        # A plain folder needs none.
+        if os.path.isdir(name):
+            raise
+        from faster_whisper.utils import download_model
+        folder = config.PROJECT_ROOT / "models" / "whisper" / name
+        folder.mkdir(parents=True, exist_ok=True)
+        logger.info(f"Downloading Whisper model '{name}' to {folder} ...")
+        path = download_model(name, output_dir=str(folder))
+        return WhisperModel(path, device=device, compute_type=compute_type)
 
 
 def _get_faster_whisper_model():
     """Load the faster-whisper model (lazy, first call only)."""
-    global _fw_model
+    global _fw_model, _fw_on_cuda
     if _fw_model is None:
-        logger.info(f"Loading faster-whisper model '{config.FASTER_WHISPER_MODEL}' ...")
-        from faster_whisper import WhisperModel
-        _fw_model = WhisperModel(
-            config.FASTER_WHISPER_MODEL,
-            device=config.FASTER_WHISPER_DEVICE,
-            compute_type=config.FASTER_WHISPER_COMPUTE_TYPE,
-        )
-        logger.info("faster-whisper model loaded")
+        name, device, compute = pick_whisper_setup(
+            config.FASTER_WHISPER_MODEL, config.FASTER_WHISPER_CPU_MODEL,
+            config.FASTER_WHISPER_DEVICE, _cuda_device_count() > 0)
+        logger.info(f"Loading faster-whisper model '{name}' on {device} ...")
+        try:
+            _fw_model = _build_whisper(name, device, compute)
+        except Exception as e:
+            if device != "cuda":
+                raise
+            logger.warning("Whisper could not start on the graphics card (%s); "
+                           "using the processor", type(e).__name__)
+            name, device = config.FASTER_WHISPER_CPU_MODEL, "cpu"
+            _fw_model = _build_whisper(name, device, config.FASTER_WHISPER_COMPUTE_TYPE)
+        _fw_on_cuda = device == "cuda"
+        logger.info(f"faster-whisper model loaded ({name}, {device})")
     return _fw_model
 
 
@@ -63,6 +111,15 @@ def _get_parakeet_model():
         _parakeet_model = onnx_asr.load_model(config.PARAKEET_MODEL, quantization="int8")
         logger.info("Parakeet model loaded")
     return _parakeet_model
+def preload() -> None:
+    """Load the model at startup, so the first sentence does not wait for it.
+    Never raises: a model that will not load is reported on first use."""
+    if config.STT_BACKEND != "faster_whisper":
+        return
+    try:
+        _get_faster_whisper_model()
+    except Exception as e:
+        logger.warning("Could not preload speech recognition (%s)", type(e).__name__)
 
 
 def _publish_mic(on: bool) -> None:
@@ -233,21 +290,51 @@ def _transcribe_whisper_cpp(audio: np.ndarray) -> str:
         return ""
 
 
-def _transcribe_faster_whisper(audio: np.ndarray) -> str:
-    """Transcribe using the faster-whisper library (local, CTranslate2)."""
-    logger.info("Transcribing via faster-whisper...")
+def _vocabulary_prompt() -> str:
+    """Names she should expect to hear, from the same table that opens apps.
+    It cut errors on short commands from 16.7% to 13.3% in a read-aloud test."""
+    names = sorted(set(known_apps.KNOWN_APPS) | set(known_apps.DESKTOP_APP_NAMES))
+    return ("Voice commands for a computer assistant. Apps: "
+            + ", ".join(n.title() for n in names) + ".")
 
-    model = _get_faster_whisper_model()
 
-    # faster-whisper accepts a numpy float32 array directly
+def _is_cuda_failure(error: Exception) -> bool:
+    message = str(error).lower()
+    return any(word in message for word in ("out of memory", "cuda", "cublas", "cudnn"))
+
+
+def _run_whisper(model, audio: np.ndarray) -> str:
+    # faster-whisper accepts a numpy float32 array directly. The segments are
+    # produced lazily, so a card that runs out of room fails inside this join.
     segments, info = model.transcribe(
         audio,
         beam_size=5,
         language="en",
         vad_filter=True,
+        initial_prompt=_vocabulary_prompt(),
     )
+    return " ".join(seg.text for seg in segments).strip()
 
-    text = " ".join(seg.text for seg in segments).strip()
+
+def _transcribe_faster_whisper(audio: np.ndarray) -> str:
+    """Transcribe using the faster-whisper library (local, CTranslate2)."""
+    global _fw_model, _fw_on_cuda
+    logger.info("Transcribing via faster-whisper...")
+
+    model = _get_faster_whisper_model()
+    try:
+        text = _run_whisper(model, audio)
+    except RuntimeError as e:
+        # Another program took the card's memory after the model loaded. Move
+        # to the processor, once, and hear the sentence again.
+        if not _fw_on_cuda or not _is_cuda_failure(e):
+            raise
+        logger.warning("The graphics card failed while listening (%s); "
+                       "moving speech recognition to the processor", type(e).__name__)
+        _fw_model = _build_whisper(config.FASTER_WHISPER_CPU_MODEL, "cpu",
+                                   config.FASTER_WHISPER_COMPUTE_TYPE)
+        _fw_on_cuda = False
+        text = _run_whisper(_fw_model, audio)
     logger.info(f"faster-whisper result: \"{sensitive_input.loggable(text)}\"")
     return text
 
