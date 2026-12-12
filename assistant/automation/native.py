@@ -9,6 +9,7 @@ Desktop Automation Layer.
 
 import asyncio
 import logging
+import re
 from typing import Optional, Dict, List
 
 from .. import config
@@ -300,6 +301,15 @@ async def click_element(selector: str, window: str = None) -> str:
                 result = await _locator_within_window(desktop, selector, window)
                 if result:
                     return result
+                # The locator matches a substring, so a label that carries
+                # decoration the target lacks ("Save as" for "Save As...") can
+                # only be found by the shorter spelling.
+                plain = _undecorated_selector(selector)
+                if plain:
+                    logger.info(f"[APP] Retrying {selector} as {plain}")
+                    result = await _locator_within_window(desktop, plain, window)
+                    if result:
+                        return result
                 logger.warning(f"[APP] Element {selector} not found in window '{window}'")
                 return f"Not found: {selector} in window '{window}'"
 
@@ -371,6 +381,34 @@ async def _locator_within_window(desktop, selector: str, window: str) -> str | N
         return None
 
 
+_MNEMONIC_RE = re.compile(r"&(?=\S)")
+
+
+def _label_key(label: str) -> str:
+    """A UI label with its decoration taken off, for comparing two spellings.
+
+    Case, a mnemonic marker (`&Save`), a trailing ellipsis (`Save as...`, in
+    either spelling) and runs of spaces say nothing about *which* control a
+    label names. The words do, so none of them are touched.
+    """
+    key = (label or "").replace("\u2026", "...")
+    key = _MNEMONIC_RE.sub("", key)
+    key = re.sub(r"\s+", " ", key).strip().casefold()
+    return key.removesuffix("...").rstrip()
+
+
+def _undecorated_selector(selector: str) -> str | None:
+    """`name:Save As...` -> `name:Save As`; None when there is nothing to take off."""
+    key, sep, value = selector.partition(":")
+    if not sep or key.strip().lower() != "name":
+        return None
+    plain = value.strip().replace("\u2026", "...")
+    if not plain.endswith("..."):
+        return None
+    plain = plain[:-3].rstrip()
+    return f"name:{plain}" if plain else None
+
+
 def _parse_selector_parts(selector: str) -> tuple[str, str | None]:
     """Extract target name and optional role from a selector like 'name:Play' or 'role:Button'."""
     parts = selector.split(":", 1)
@@ -430,7 +468,7 @@ def _find_element_bounds_in_tree(desktop, window: str, target_name: str, target_
             "toolbar", "menubar", "tabcontrol", "titlebar", "statusbar",
         }
 
-        def search(node, depth=0, max_depth=20, exact=True, in_chrome=False):
+        def search(node, depth=0, max_depth=20, mode="exact", in_chrome=False):
             try:
                 attrs = node.attributes
                 name = (attrs.name or "").strip()
@@ -443,8 +481,10 @@ def _find_element_bounds_in_tree(desktop, window: str, target_name: str, target_
                 if name and target_name:
                     name_l = name.lower()
                     target_l = target_name.lower()
-                    if exact:
+                    if mode == "exact":
                         matched = (name_l == target_l)
+                    elif mode == "decoration":
+                        matched = (_label_key(name) == _label_key(target_name))
                     else:
                         matched = (
                             target_l in name_l
@@ -461,14 +501,19 @@ def _find_element_bounds_in_tree(desktop, window: str, target_name: str, target_
                                 return result
                 if depth < max_depth and node.children:
                     for child in node.children:
-                        result = search(child, depth + 1, max_depth, exact, current_chrome)
+                        result = search(child, depth + 1, max_depth, mode, current_chrome)
                         if result:
                             return result
             except Exception:
                 pass
             return None
 
-        return search(tree, exact=True) or search(tree, exact=False)
+        # Exact spelling first, then the same words minus decoration, then a
+        # substring. A planner guessing a menu label gets the case and the
+        # ellipsis wrong far more often than the words.
+        return (search(tree, mode="exact")
+                or search(tree, mode="decoration")
+                or search(tree, mode="substring"))
     except Exception as e:
         logger.debug(f"[APP] Tree search failed: {e}")
         return None
@@ -487,6 +532,34 @@ def _sync_type_text(text: str, selector: str = None, window: str = None) -> str:
         except Exception as e:
             return f"Failed to type text: {e}"
     raise RuntimeError("No backend available")
+
+def _follow_renamed_window(window: str | None) -> str | None:
+    """The title to use now for a window a plan named earlier.
+
+    An app renames its window as a result of what it is told: typing into
+    `Untitled - Notepad` makes it `*hello - Notepad`. A plan written before that
+    keeps the old title, so every later step looked for a window that no longer
+    existed and was refused. When the named window is gone and the app in front
+    is the same one (`_focus_matches` -- title, then process), the foreground
+    title is the same window under its new name. Anything else is left as given.
+    """
+    if not window:
+        return window
+    from ..io import screen
+
+    try:
+        wanted = window.lower()
+        if any(wanted in t.lower() for t in screen.get_open_windows()):
+            return window
+    except Exception as e:
+        logger.debug(f"[APP] could not list windows to follow '{window}': {e}")
+        return window
+    ok, active = _focus_matches(window)
+    if ok and active:
+        logger.info(f"[APP] Window '{window}' is gone; following it to '{active}'")
+        return active
+    return window
+
 
 def _focus_matches(expected_window: str) -> tuple[bool, str]:
     """Is `expected_window` the foreground window right now?
@@ -1012,6 +1085,10 @@ async def run_app_steps(steps: List[Dict]) -> str:
                 raise UserAborted("esc_hold")
             action = step.get("action")
             params = step.get("params", {})
+            if params.get("window"):
+                followed = _follow_renamed_window(params["window"])
+                if followed != params["window"]:
+                    params = {**params, "window": followed}
             verify_step = {"type": "app", "action": action, "params": params}
             logger.info(f"[APP] Step {i+1}: {action} - {params}")
 

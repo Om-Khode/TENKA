@@ -426,9 +426,31 @@ async def _post_app_type(params, active_window) -> VerifyResult:
             return VerifyResult.fail(f"could not read {selector!r}: {actual}")
         if _text_matches(expected, actual):
             return VerifyResult.ok_()
+        if _is_a_window_title(actual):
+            # `get_text` ends in a read of the window's title for apps that keep
+            # their state there. For a text field that is not a reading of the
+            # field -- a dialog's file-name box came back as the dialog's own
+            # title and a plan whose typing had probably worked was ended on it.
+            # No evidence either way: hand it to the vision tier.
+            return VerifyResult.ambiguous(
+                f"readback was the window title {actual!r}, not the field's value")
         return VerifyResult.fail(f"element reads {actual!r}, typed {expected!r}")
     except Exception as e:
         return VerifyResult.skip(f"post-verify exception: {e}")
+
+
+def _is_a_window_title(text: str) -> bool:
+    """Is `text` exactly the title of a window that is open right now?"""
+    wanted = (text or "").strip().casefold()
+    if not wanted:
+        return False
+    try:
+        import pygetwindow as gw  # same source the open/close checkers read
+        return any((w.title or "").strip().casefold() == wanted
+                   for w in gw.getAllWindows())
+    except Exception as e:
+        logger.debug(f"could not list windows to check a readback: {e}")
+        return False
 
 
 async def _post_app_click(params, active_window) -> VerifyResult:

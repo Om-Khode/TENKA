@@ -1,0 +1,244 @@
+"""test_selector_and_dialog_reliability.py — three ways a plain desktop task failed.
+
+Observed live, 2026-12-12, on "open Notepad, type hello, save it as hello":
+
+1. **The planner guessed a menu label and the lookup was too literal.** It asked
+   for `Save As...`; the menu item is called `Save as`. Exact match failed,
+   substring match cannot succeed when the *target* is the longer string, and the
+   turn spent ten seconds and a recovery round on a name differing only in
+   decoration.
+2. **A text-field readback returned the window's title.** `native.get_text` ends
+   in a deliberate "read the window title" fallback (a calculator's display lives
+   there). Typing into a dialog's file-name box read back `Save as` -- the
+   dialog's title -- and the verifier called that a confident failure, which
+   ended a plan whose typing had probably worked.
+3. **A window renamed itself and its own plan went stale.** Typing into
+   `Untitled - Notepad` turns its title into `*hello - Notepad`; the next step,
+   planned before any of that, still named the old title and was refused as
+   "focus drift".
+
+Nothing here can touch the desktop. The UI tree is a fake, `pyautogui` is never
+reached, the window list and the foreground check are patched as attributes on
+the modules that read them.
+
+Run: py -3.11 -m pytest tests/test_selector_and_dialog_reliability.py -q
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+import assistant.automation.native as native
+import assistant.automation.verification as verification
+import assistant.io.screen as screen_mod
+from assistant.core.verdict import Outcome
+
+
+def _run(coro):
+    return asyncio.run(coro)
+
+
+# ─── A fake UI tree ───────────────────────────────────────────────────────────
+
+class _Attrs:
+    def __init__(self, name, role, bounds):
+        self.name, self.role, self.bounds = name, role, bounds
+
+
+class _Node:
+    def __init__(self, name, role, children=(), x=0):
+        self.attributes = _Attrs(
+            name, role, {"x": float(x), "y": 10.0, "width": 40.0, "height": 20.0})
+        self.children = list(children)
+
+
+class _Desktop:
+    def __init__(self, tree, window_title="*hello - Notepad"):
+        self._tree, self._title = tree, window_title
+
+    def applications(self):
+        app = MagicMock()
+        app.name.return_value = self._title
+        app.process_id.return_value = 4242
+        return [app]
+
+    def get_window_tree(self, pid):
+        return self._tree
+
+
+def _menu(*labels):
+    items = [_Node(label, "MenuItem", x=100 * i) for i, label in enumerate(labels)]
+    return _Node("*hello - Notepad", "Window", [_Node(None, "Menu", items)])
+
+
+def _find(tree, target, role=None):
+    return native._find_element_bounds_in_tree(
+        _Desktop(tree), "*hello - Notepad", target, role)
+
+
+# ─── 1. A label that differs only in decoration ───────────────────────────────
+
+class TestLabelsDifferingOnlyInDecoration(unittest.TestCase):
+    def test_a_trailing_ellipsis_does_not_hide_the_item(self):
+        tree = _menu("New tab", "Save", "Save as", "Save all")
+        found = _find(tree, "Save As...")
+        self.assertIsNotNone(found, "the 'Save as' item was not found")
+        self.assertEqual(found["x"], 200.0, "matched the wrong item")
+
+    def test_a_unicode_ellipsis_counts_the_same(self):
+        tree = _menu("Open…", "Recent")
+        self.assertEqual(_find(tree, "Open...")["x"], 0.0)
+
+    def test_a_mnemonic_marker_is_ignored(self):
+        tree = _menu("Save", "Save as")
+        self.assertEqual(_find(tree, "Save &As")["x"], 100.0)
+
+    def test_an_exact_label_still_beats_a_decorated_one(self):
+        tree = _menu("Save as", "Save As...")
+        self.assertEqual(_find(tree, "Save As...")["x"], 100.0)
+
+    def test_a_shorter_label_is_not_taken_for_a_longer_target(self):
+        # The ellipsis may be dropped; real words may not. 'Save' is not 'Save as'.
+        tree = _menu("Save", "Save all")
+        self.assertIsNone(_find(tree, "Save As..."))
+
+    def test_the_role_still_has_to_match(self):
+        tree = _menu("Save as")
+        self.assertIsNone(_find(tree, "Save As...", role="Button"))
+
+
+class TestClickRetriesTheUndecoratedName(unittest.TestCase):
+    """The tree only holds the app's first window, so a pop-up menu is found by
+    Terminator's own locator -- which matches a substring, and so cannot match a
+    target that is longer than the label."""
+
+    def _click(self, selector, locator):
+        with patch.object(native, "_backend", "terminator"), \
+             patch.object(native, "is_available", return_value=True), \
+             patch.object(native, "ensure_desktop", return_value=MagicMock()), \
+             patch.object(native, "_find_element_bounds_in_tree", return_value=None), \
+             patch.object(native, "_locator_within_window", new=locator):
+            return _run(native.click_element(selector, "*hello - Notepad"))
+
+    def test_it_looks_again_without_the_ellipsis(self):
+        seen = []
+
+        async def locator(desktop, selector, window):
+            seen.append(selector)
+            return "Clicked name:Save As" if selector == "name:Save As" else None
+
+        out = self._click("name:Save As...", locator)
+        self.assertTrue(out.startswith("Clicked"), out)
+        self.assertEqual(seen, ["name:Save As...", "name:Save As"])
+
+    def test_a_plain_name_is_looked_up_once(self):
+        locator = AsyncMock(return_value=None)
+        out = self._click("name:Nothing here", locator)
+        self.assertTrue(out.startswith("Not found"), out)
+        self.assertEqual(locator.await_count, 1)
+
+
+# ─── 2. A readback that is only the window's title ────────────────────────────
+
+class TestReadbackThatIsTheWindowTitle(unittest.TestCase):
+    PARAMS = {"selector": "name:File name:", "text": "hello", "window": "Save as"}
+
+    def _verify(self, readback, titles=("Save as", "*hello - Notepad")):
+        aa = MagicMock()
+        aa.get_text = AsyncMock(return_value=readback)
+        windows = [MagicMock(title=t) for t in titles]
+        with patch.object(verification, "_get_app_automation", return_value=aa), \
+             patch("pygetwindow.getAllWindows", return_value=windows):
+            return _run(verification._post_app_type(dict(self.PARAMS), None))
+
+    def test_the_title_is_not_evidence_either_way(self):
+        res = self._verify("Save as")
+        self.assertNotEqual(res.outcome, Outcome.FAILED,
+                            "a window title was read as the field's content")
+        self.assertEqual(res.tier, "ambiguous",
+                         "it must be handed to the vision tier, not skipped")
+
+    def test_a_different_value_is_still_a_failure(self):
+        res = self._verify("something else entirely")
+        self.assertEqual(res.outcome, Outcome.FAILED)
+
+    def test_the_typed_text_is_still_a_success(self):
+        res = self._verify("hello.txt")
+        self.assertEqual(res.outcome, Outcome.SUCCEEDED)
+
+
+# ─── 3. A window that renamed itself under its own plan ───────────────────────
+
+class TestFollowingARenamedWindow(unittest.TestCase):
+    def _follow(self, window, titles, focus):
+        with patch.object(screen_mod, "get_open_windows", return_value=titles), \
+             patch.object(native, "_focus_matches", return_value=focus) as fm:
+            return native._follow_renamed_window(window), fm
+
+    def test_a_vanished_title_follows_the_same_app_in_front(self):
+        got, _ = self._follow("Untitled - Notepad",
+                              ["*hello - Notepad", "Program Manager"],
+                              (True, "*hello - Notepad"))
+        self.assertEqual(got, "*hello - Notepad")
+
+    def test_a_title_that_still_exists_is_left_alone(self):
+        got, fm = self._follow("*hello - Notepad", ["*hello - Notepad"],
+                               (True, "*hello - Notepad"))
+        self.assertEqual(got, "*hello - Notepad")
+        fm.assert_not_called()
+
+    def test_another_app_in_front_is_not_adopted(self):
+        got, _ = self._follow("Untitled - Notepad", ["Mozilla Firefox"],
+                              (False, "Mozilla Firefox"))
+        self.assertEqual(got, "Untitled - Notepad")
+
+    def test_no_window_named_means_nothing_to_follow(self):
+        got, fm = self._follow(None, ["Mozilla Firefox"], (False, ""))
+        self.assertIsNone(got)
+        fm.assert_not_called()
+
+
+class TestPlanSurvivesTheRename(unittest.TestCase):
+    def test_the_step_after_the_rename_is_aimed_at_the_new_title(self):
+        seen = {}
+
+        async def click(selector, window=None):
+            seen["click"] = window
+            return f"Clicked {selector}"
+
+        async def pre(step, **kw):
+            seen["pre"] = step["params"].get("window")
+            return verification.VerifyResult.skip("test")
+
+        async def post(step, **kw):
+            return verification.VerifyResult.skip("test")
+
+        steps = [{"action": "click",
+                  "params": {"selector": "name:File",
+                             "window": "Untitled - Notepad"}}]
+        with patch.object(native, "_backend", "terminator"), \
+             patch.object(native, "is_available", return_value=True), \
+             patch.object(native, "click_element", new=click), \
+             patch.object(native, "_focus_matches",
+                          return_value=(True, "*hello - Notepad")), \
+             patch.object(screen_mod, "get_open_windows",
+                          return_value=["*hello - Notepad"]), \
+             patch.object(verification, "pre_check", new=pre), \
+             patch.object(verification, "post_verify", new=post):
+            out = _run(native.run_app_steps(steps))
+
+        self.assertNotIn("VERIFY_FAILED", out)
+        self.assertEqual(seen["pre"], "*hello - Notepad",
+                         "the pre-check judged the stale title")
+        self.assertEqual(seen["click"], "*hello - Notepad",
+                         "the click was aimed at a window that no longer exists")
+
+
+if __name__ == "__main__":
+    unittest.main()
