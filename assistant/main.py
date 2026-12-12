@@ -129,15 +129,6 @@ warnings.filterwarnings("ignore", message=".*UNEXPECTED.*")
 
 logger = logging.getLogger("main")
 
-# ─── Wellbeing Safeguard ────────────────────────────────────────────────────
-_WELLBEING_CHECKINS = [
-    "By the way — talked to anyone human today? Just checking.",
-    "Hey — when's the last time you talked to a real person? No judgement, just checking.",
-    "Random thought — have you talked to anyone human today?",
-    "Quick check-in: you've been here a while. Anyone human in the mix today?",
-]
-_WELLBEING_INTERVAL = 50
-
 # ─── Whisper.cpp Server Auto-Start ────────────────────────────────────────────
 
 _whisper_process = None
@@ -2979,24 +2970,6 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
             personality.increment_conversation_count()
         except Exception as e:
             logger.debug(f"[PERSONALITY] Counter increment failed (non-critical): {e}")
-
-        try:
-            from .personalities import get_active_loader
-            if get_active_loader().get_feature_flags().get("wellbeing_checkin"):
-                _wb_count = personality.get_metadata("wellbeing_checkin_counter")
-                _wb_counter = int(_wb_count) if _wb_count else 0
-                _wb_counter += 1
-                if _wb_counter >= _WELLBEING_INTERVAL:
-                    import random
-                    _wb_checkin = random.choice(_WELLBEING_CHECKINS)
-                    if not _use_streaming:
-                        response_text = response_text.rstrip() + " " + _wb_checkin
-                    personality.set_metadata("wellbeing_checkin_counter", "0")
-                    logger.info(f"[WELLBEING] Check-in appended (counter reset)")
-                else:
-                    personality.set_metadata("wellbeing_checkin_counter", str(_wb_counter))
-        except Exception as e:
-            logger.debug(f"[WELLBEING] Counter failed (non-critical): {e}")
 
         # Step 5b: Extract and store any personal facts from this turn
         # Only on conversational intents — no point extracting from tool commands

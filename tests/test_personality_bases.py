@@ -420,15 +420,26 @@ class TestPersonalitySettingSwitching(unittest.TestCase):
         self.assertEqual(meta["default"], "warm_honest")
 
 
-class TestWellbeingSafeguard(unittest.TestCase):
-    """Test wellbeing check-in constants."""
+class TestNoScriptedCheckIn(unittest.TestCase):
+    """She never appends a canned "have you talked to anyone human" line.
 
-    def test_wellbeing_checkin_text(self):
-        """Wellbeing check-in variants exist and are under 120 chars."""
-        from assistant.main import _WELLBEING_CHECKINS
-        self.assertTrue(len(_WELLBEING_CHECKINS) >= 3)
-        for text in _WELLBEING_CHECKINS:
-            self.assertLess(len(text), 120)
+    It read as forced. Care belongs in the personality prompt, not in a timer.
+    """
+
+    def test_no_personality_can_ask_for_one(self):
+        from assistant.personalities import PersonalityLoader
+        for name in ("warm_honest", "tsundere", "minimal"):
+            flags = PersonalityLoader(name).get_feature_flags()
+            self.assertNotIn("wellbeing_checkin", flags, name)
+
+    def test_the_canned_lines_are_gone_from_the_turn_pipeline(self):
+        import pathlib
+        import assistant.main as main_mod
+        source = pathlib.Path(main_mod.__file__).read_text(encoding="utf-8")
+        self.assertIn("personality.increment_conversation_count", source,
+                      "looked at the wrong file")
+        for needle in ("_WELLBEING", "anyone human", "real person"):
+            self.assertNotIn(needle, source)
 
 
 class TestEmotionModeGating(unittest.TestCase):
@@ -731,21 +742,18 @@ class TestFeatureFlags(unittest.TestCase):
         loader = PersonalityLoader("warm_honest")
         flags = loader.get_feature_flags()
         self.assertTrue(flags["sycophancy_filter"])
-        self.assertTrue(flags["wellbeing_checkin"])
 
     def test_tsundere_no_sycophancy_filter(self):
         from assistant.personalities import PersonalityLoader
         loader = PersonalityLoader("tsundere")
         flags = loader.get_feature_flags()
         self.assertFalse(flags["sycophancy_filter"])
-        self.assertFalse(flags["wellbeing_checkin"])
 
     def test_minimal_no_sycophancy_filter(self):
         from assistant.personalities import PersonalityLoader
         loader = PersonalityLoader("minimal")
         flags = loader.get_feature_flags()
         self.assertFalse(flags["sycophancy_filter"])
-        self.assertFalse(flags["wellbeing_checkin"])
 
 
 class TestResponseAutoKwargs(unittest.TestCase):
