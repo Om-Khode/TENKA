@@ -239,15 +239,19 @@ CEREBRAS_MODEL=gpt-oss-120b
 
 Already handled by a monkey-patch in `assistant/io/audio/speaker_verify.py` (replaces `os.symlink` with `shutil.copy2` during model loading). If you see this anyway, your SpeechBrain version may be ahead of what we patch. Check the speaker_verify module for the patch site.
 
-### `faster-whisper` is slow on CPU
+### Speech recognition is slow or inaccurate
 
-Drop to a smaller model in `.env`:
+With a graphics card, TENKA runs Whisper `large-v3-turbo` on it (about 2 seconds a sentence, the most accurate option here). Without one it uses `small.en` on the processor, which is slower and makes more mistakes.
+
+Settings in `.env` (all optional, listed in `CONFIGURATION.md`):
 
 ```
-FASTER_WHISPER_MODEL=base.en
+FASTER_WHISPER_DEVICE=auto        # auto, cuda or cpu
+FASTER_WHISPER_CPU_MODEL=base.en  # lighter model for the processor; tiny.en is for desperate situations
+STT_BACKEND=parakeet              # much faster on the processor, less accurate on short commands
 ```
 
-`small.en` is the default and is reasonably accurate; `base.en` is roughly twice as fast at the cost of more transcription errors. `tiny.en` is for desperate situations.
+The card needs the GPU build of PyTorch; if it is missing or full, TENKA falls back to the processor by itself.
 
 ### Voiceprint enrollment refuses to recognize me
 
