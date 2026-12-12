@@ -1052,6 +1052,12 @@ async def run_app_steps(steps: List[Dict]) -> str:
                     logger.warning(f"[APP] get_text timed out after 15s for: {params.get('selector')}")
                     res = ""
                 results.append(f"Extracted: {res}")
+                # Nothing read means nothing was checked. Not a failure --
+                # what came before may have worked -- but it must be said.
+                if not res or str(res).lower().startswith(_FAILED_STEP_STARTS):
+                    results.append(
+                        f"unconfirmed: step {i+1} get_text — could not read the result"
+                    )
             elif action == "wait":
                 selector_val = params.get("selector")
                 seconds_val = params.get("seconds") or params.get("timeout")
