@@ -845,9 +845,11 @@ Full entry: [TENKA_Known_Issues_Archive.md](./TENKA_Known_Issues_Archive.md) (se
 
 **Symptom:** "open notepad" opened Notepad and nothing else. The reply said text had been typed into it. In another run of the same command, the reply stated that nothing had been saved yet, which nothing had checked.
 
-**Root cause:** not confirmed. The success reply is written by a model from the goal and the automation result (`actions/da_handlers.py`), and nothing checks it against that result. A likely source of the extra claim is earlier turns reaching the model, since the previous commands had typed that text.
+**Root cause:** the success reply was written by a model from the goal and the raw result, in three places (`actions/da_handlers.py`, `brain/plan_runner.py`, `actions/planner/planner.py`), and nothing checked it against that result. A model handed a request and a result that covers only part of it completes the request. Seen live 2026-12-13: a run that typed the whole instruction into a document and saved nothing was reported as saved; a run that did save was reported as not saved; and a reply said Notepad had been restarted when nothing restarted. This also covers "says done when it is not done" for app tasks.
 
-**Shape of a fix:** first confirm what the model is given. For an action with no extracted data, reply with fixed words built from the result instead of asking a model. Where a model is used, its claims should be limited to what the result contains.
+**Status:** fixed on `fix/reply-matches-result`, not yet confirmed by a live run. `automation/outcome.py` now shows the model only the list of what happened and has code replace any claimed effect (saved, sent, closed, deleted, renamed, restarted, created) that the list does not show, and add any unconfirmed step to the reply. Replies for `computer_task` and `browser_action` still go through the old prompt.
+
+**Shape of a fix (if the live run shows more):** an unbacked claim phrased in a way the word list misses. Extend `EFFECT_EVIDENCE` with a row; do not special-case an app.
 
 ---
 

@@ -58,6 +58,13 @@ new `.ok` reader without handling it.
 
 Never equate *no exception* with *success*.
 
+**A reply is written from what happened, not from what was asked.** `automation/outcome.py`
+shows the model the list of what a step run did, drops the runner's bookkeeping, and
+replaces any sentence claiming an effect (`EFFECT_EVIDENCE`) the list does not show. Do not
+hand a model the goal beside a result and ask it to "summarise": it completes the goal. Two
+prompt variants that asked it to list what was *not* done made it deny things that had
+happened; the check that holds is the one in code.
+
 ## Gotchas
 
 - **Terminator SDK (PyO3) is sync.** Wrap in `asyncio.to_thread()`. `Locator.get_text()`
