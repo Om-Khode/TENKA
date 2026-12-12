@@ -1451,7 +1451,7 @@ async def run_pipeline(bridge: UnityBridge, from_wake_word: bool = False):
             transcription = await asyncio.to_thread(transcribe, audio)
             _stt_ms = int((_time.monotonic() - _stt_start) * 1000)
 
-        if not transcription.strip():
+        if not transcription.strip() or _is_ghost_phrase(transcription):
             logger.warning("No transcription received")
             await tts.speak("I didn't catch that. Could you try again?", bridge)
             if _wake_listener:
@@ -3926,6 +3926,16 @@ _WHISPER_HALLUCINATIONS = frozenset({
 })
 
 
+def _is_ghost_phrase(text: str) -> bool:
+    """True when `text` is only a phrase Whisper makes up from noise.
+
+    Used wherever a recording becomes a command: the follow-up listen and the
+    wake-word / push-to-talk path.
+    """
+    core = text.strip().lower().rstrip(" .,!?")
+    return not core or core in _WHISPER_HALLUCINATIONS
+
+
 async def _follow_up_listen() -> tuple[str, int | None]:
     """
     After TTS finishes, listen until the user stops talking (silence-based),
@@ -3959,7 +3969,7 @@ async def _follow_up_listen() -> tuple[str, int | None]:
     _stt_ms = int((_time.monotonic() - _stt_start) * 1000)
     if not text:
         return "", None
-    if text.lower().rstrip(" .,!?") in _WHISPER_HALLUCINATIONS:
+    if _is_ghost_phrase(text):
         logger.debug("[FOLLOWUP] Hallucination filtered: "
                      f"'{sensitive_input.loggable(text)}'")
         return "", None
