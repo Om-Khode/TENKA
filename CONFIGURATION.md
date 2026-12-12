@@ -101,7 +101,9 @@ Set to `false` only if you're profiling — the log is overwritten per run, does
 | Var | Layer | Default | Purpose |
 |---|---|---|---|
 | `STT_BACKEND` | env | `faster_whisper` | Which engine to use. Options: `faster_whisper` (CTranslate2, in-process, downloads model on first run) or `whisper_cpp` (HTTP call to a separate whisper.cpp server). |
-| `FASTER_WHISPER_MODEL` | env | `small.en` | Model size for the `faster_whisper` backend. Larger = slower but more accurate. Try `base.en` if `small.en` is too slow on CPU, `medium.en` if you want more accuracy. |
+| `FASTER_WHISPER_MODEL` | env | `large-v3-turbo` | Model for the `faster_whisper` backend when it runs on the graphics card (about 1.6 GB, downloaded to `models/whisper/` on first run, about 1 GB of card memory). |
+| `FASTER_WHISPER_CPU_MODEL` | env | `small.en` (or `FASTER_WHISPER_MODEL` if you set it) | Model used when it runs on the processor, which is too slow for a large model. |
+| `FASTER_WHISPER_DEVICE` | env | `auto` | `auto` uses the graphics card when there is one, `cuda` asks for it, `cpu` forces the processor. A card that is missing or full falls back to the processor. Needs the GPU build of PyTorch. |
 | `WHISPER_CPP_URL` | env | `http://127.0.0.1:8080` | HTTP endpoint for the `whisper_cpp` backend, if you're using it. |
 
 ---
