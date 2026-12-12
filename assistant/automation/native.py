@@ -155,6 +155,30 @@ def is_app_running(name: str) -> bool:
         return False
 
 
+async def _wait_for_window(name: str, timeout: float) -> bool:
+    """Wait until a window titled with `name` exists. `timeout` is a ceiling.
+
+    `open_app` used to sleep a flat two seconds after the launch call, whether
+    the window was there at once or never. The launch call itself already waits
+    for the app (two to seven seconds, measured), so the window is nearly always
+    there when it returns and the sleep was dead time on every open.
+    """
+    import pygetwindow as gw
+
+    needle = name.lower()
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            if any(needle in (w.title or "").lower() for w in gw.getAllWindows()):
+                return True
+        except Exception as e:
+            logger.debug(f"[APP] window poll for '{name}' failed: {e}")
+        if time.monotonic() >= deadline:
+            return False
+        await asyncio.sleep(0.1)
+        abort.raise_if_aborted()
+
+
 async def open_app(name: str) -> str:
     """
     Open an application by name.
@@ -184,7 +208,7 @@ async def open_app(name: str) -> str:
         else:
             await _to_thread(_sync_open_app, name)
         logger.info(f"[APP] launch call returned after {time.monotonic() - launched:.1f}s")
-        await asyncio.sleep(2.0)  # Wait for app to appear
+        await _wait_for_window(name, 2.0)
         abort.raise_if_aborted()
 
         # Check if app actually opened + bring to foreground

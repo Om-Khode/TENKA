@@ -28,6 +28,8 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import time
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -413,6 +415,58 @@ class TestThePlannerKnowsWhichToolSavesAnOpenDocument(unittest.TestCase):
         self.assertIn("cannot see or save what an application has open", self.rendered)
         self.assertIn("Saving, exporting or closing the document an app has open",
                       self.rendered)
+
+
+# ─── 8. Opening an app does not sleep for a window that is already there ──────
+
+class TestOpeningDoesNotSleepForAWindowThatExists(unittest.TestCase):
+    def _win(self, title):
+        return MagicMock(title=title)
+
+    def test_a_window_that_exists_returns_at_once(self):
+        sleep = AsyncMock()
+        with patch("pygetwindow.getAllWindows", return_value=[self._win("Untitled - Notepad")]), \
+             patch.object(native.asyncio, "sleep", new=sleep):
+            self.assertTrue(_run(native._wait_for_window("notepad", 2.0)))
+        sleep.assert_not_awaited()
+
+    def test_a_window_that_appears_later_is_found_when_it_does(self):
+        polls = iter([[], [], [self._win("Untitled - Notepad")]])
+        with patch("pygetwindow.getAllWindows", side_effect=lambda: next(polls)), \
+             patch.object(native.asyncio, "sleep", new=AsyncMock()) as sleep:
+            self.assertTrue(_run(native._wait_for_window("notepad", 5.0)))
+        self.assertEqual(sleep.await_count, 2)
+
+    def test_a_window_that_never_appears_gives_up_at_the_ceiling(self):
+        with patch("pygetwindow.getAllWindows", return_value=[self._win("Calculator")]):
+            started = time.monotonic()
+            found = _run(native._wait_for_window("notepad", 0.25))
+            took = time.monotonic() - started
+        self.assertFalse(found)
+        self.assertLess(took, 1.5)
+
+    def test_open_app_asks_instead_of_sleeping_a_flat_two_seconds(self):
+        windows = iter([[], [self._win("Untitled - Notepad")]])
+        waited = AsyncMock(return_value=True)
+        sleeps = []
+
+        async def sleep(seconds):
+            sleeps.append(seconds)
+
+        pag = types.ModuleType("pyautogui")
+        with patch.dict(sys.modules, {"pyautogui": pag}), \
+             patch.object(native, "_backend", "terminator"), \
+             patch.object(native, "is_available", return_value=True), \
+             patch.object(native, "ensure_desktop", return_value=MagicMock()), \
+             patch("pygetwindow.getAllWindows", side_effect=lambda: next(windows)), \
+             patch.object(native.foreground, "bring_to_front",
+                          new=AsyncMock(return_value=True)), \
+             patch.object(native, "_wait_for_window", new=waited), \
+             patch.object(native.asyncio, "sleep", new=sleep):
+            out = _run(native.open_app("notepad"))
+        self.assertTrue(out.startswith("Opened application"), out)
+        waited.assert_awaited_once()
+        self.assertNotIn(2.0, sleeps, "a flat two-second sleep is back")
 
 
 if __name__ == "__main__":
