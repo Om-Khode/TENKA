@@ -177,6 +177,11 @@ TTS_VOICE = os.getenv("TTS_VOICE", "af_bella")
 # Speech speed multiplier (0.5 – 2.0)
 TTS_SPEED = float(os.getenv("TTS_SPEED", "1.0"))
 
+# Where Kokoro runs: "auto" (the graphics card when torch can use it, else the
+# processor), "cuda" or "cpu". A card that is missing or full never silences
+# her: she falls back to the processor.
+TTS_DEVICE = os.getenv("TTS_DEVICE", "auto")
+
 # Sample rate for Kokoro output
 TTS_SAMPLE_RATE = 24000
 

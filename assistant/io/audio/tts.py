@@ -83,8 +83,21 @@ def init_tts() -> bool:
 
     try:
         from kokoro import KPipeline
-        _pipeline = KPipeline(lang_code="a", repo_id="hexgrad/Kokoro-82M")  # 'a' = American English
-        logger.info("[tts] Kokoro initialized successfully")
+        device = pick_tts_device(config.TTS_DEVICE, _cuda_available())
+        try:
+            _pipeline = KPipeline(lang_code="a", repo_id="hexgrad/Kokoro-82M",
+                                  device=device)  # 'a' = American English
+        except ImportError:
+            raise
+        except Exception as e:
+            if device == "cpu":
+                raise
+            logger.warning("[tts] Kokoro could not start on the graphics card "
+                           "(%s); using the processor", type(e).__name__)
+            device = "cpu"
+            _pipeline = KPipeline(lang_code="a", repo_id="hexgrad/Kokoro-82M",
+                                  device=device)
+        logger.info(f"[tts] Kokoro initialized successfully (device={device})")
 
         # Log vocal voice status
         if config.VOCAL_VOICE_ENABLED:
@@ -115,6 +128,23 @@ def init_tts() -> bool:
 
 
 _mute_noticed = False
+
+
+def _cuda_available() -> bool:
+    try:
+        import torch
+        return bool(torch.cuda.is_available())
+    except Exception:
+        return False
+
+
+def pick_tts_device(setting: str, cuda_available: bool) -> str:
+    """"cuda" or "cpu". Asking for a card that is not there gives the processor:
+    a slow voice beats none."""
+    wanted = (setting or "").strip().lower()
+    if wanted == "cpu" or not cuda_available:
+        return "cpu"
+    return "cuda"
 
 
 def _notice_mute() -> None:
@@ -331,12 +361,40 @@ def _publish_reply(text: str) -> None:
 _synthesis_lock = threading.Lock()
 
 
+def _on_cpu(pipeline) -> bool:
+    try:
+        return pipeline.model.device.type == "cpu"
+    except Exception:
+        return True
+
+
 def synthesize(pipeline, text: str, voice: str, speed: float):
     """The audio for `text`, or None. Blocks for seconds: call it off the loop."""
+    def run():
+        chunks = []
+        for _, _, audio in pipeline(text, voice=voice, speed=speed):
+            if audio is not None:
+                # On the card these are tensors; numpy cannot join them.
+                chunks.append(audio.cpu().numpy() if hasattr(audio, "cpu") else audio)
+        return np.concatenate(chunks) if chunks else None
+
     with _synthesis_lock:
-        chunks = [audio for _, _, audio in pipeline(text, voice=voice, speed=speed)
-                  if audio is not None]
-    return np.concatenate(chunks) if chunks else None
+        try:
+            return run()
+        except RuntimeError as e:
+            # Another program took the card's memory after the voice loaded.
+            # Move the voice to the processor, once, and say the line again.
+            if "out of memory" not in str(e).lower() or _on_cpu(pipeline):
+                raise
+            logger.warning("[tts] the graphics card is full; moving the voice "
+                           "to the processor")
+            pipeline.model.to("cpu")
+            try:
+                import torch
+                torch.cuda.empty_cache()
+            except Exception:
+                pass
+            return run()
 
 
 async def speak(text: str, bridge=None, emotion: str = "neutral",
