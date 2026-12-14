@@ -1802,6 +1802,21 @@ async def _synthesize_result(plan: Plan, llm_func) -> str:
     # error and skip reasons are TENKA's own strings and stay outside it.
     from ...code_executor.prompts import render_untrusted_block
     from ...automation import outcome as _outcome
+
+    # A plan that was only app actions, all run, is one app task told in pieces,
+    # so it is reported the same way as one: from the whole list, with the window
+    # it ended on. Summarised step by step it had no such ending, and a run that
+    # saved the file was reported as "didn't quite go through".
+    if plan.steps and all(
+            s.tool in _outcome.EFFECT_TOOLS and s.status == "success"
+            and s.output and not s.answered for s in plan.steps):
+        async def _ask(prompt, **kw):
+            return await llm_func(prompt, task_type="synthesis", **kw)
+        said = await _outcome.say_outcome(
+            plan.original_goal, "\n".join(s.output for s in plan.steps), ask=_ask)
+        if said:
+            return said
+
     parts = []
     for step in plan.steps:
         if (step.status == "success" and step.output and not step.answered

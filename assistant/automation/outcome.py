@@ -36,6 +36,8 @@ from __future__ import annotations
 import logging
 import re
 
+from ..core.fence import render_untrusted_block
+
 logger = logging.getLogger("outcome")
 
 # Tools whose result is a list of what was done, not an answer to relay.
@@ -65,7 +67,9 @@ EFFECT_EVIDENCE: dict[str, str] = {
 _NEGATED = re.compile(
     r"\b(?:not|never|no longer|unable|didn'?t|couldn'?t|can'?t|wasn'?t|isn'?t)\b|n't\b",
     re.I)
-_SENTENCE = re.compile(r"[^.!?\n]*[.!?\n]|[^.!?\n]+$")
+# A full stop ends a sentence only before a space or the end, so "a.txt" stays
+# whole, and a closing quote belongs to the sentence it closes.
+_SENTENCE = re.compile(r"""[^\n]+?(?:[.!?]+["'”’)]*(?=\s|$)|(?=\n)|$)|\n""")
 
 # A run that ended on a question from the app. Written by the step runner, read
 # back here, so the two cannot spell it differently.
@@ -145,11 +149,15 @@ def build_prompt(goal: str, done: list[str], doubts: list[str],
     """The closed-world prompt: the request, then the complete list of what happened."""
     lines = [f'The user asked: "{goal}"', "",
              "What happened, in order (this list is complete):"]
-    lines += [f"- {d}" for d in done] or ["- nothing that changed anything"]
+    # Window titles and text read off the screen are other people's words: they
+    # go in a fence, as they did when the planner summarised raw output.
+    facts = [f"- {d}" for d in done] or ["- nothing that changed anything"]
     if window_now:
-        lines.append(f"- the window in front at the end is titled: {window_now}")
+        facts.append(f"- the window in front at the end is titled: {window_now}")
+    lines.append(render_untrusted_block("\n".join(facts), label="what_happened"))
     if doubts:
-        lines += ["", "Not confirmed:"] + [f"- {d}" for d in doubts]
+        lines += ["", "Not confirmed:", render_untrusted_block(
+            "\n".join(f"- {d}" for d in doubts), label="not_confirmed")]
     lines += ["", "Reply in one or two short spoken sentences. " + EVIDENCE_RULES]
     return "\n".join(lines)
 
