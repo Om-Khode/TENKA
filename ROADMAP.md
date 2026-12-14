@@ -22,9 +22,7 @@ number only. This file never keeps a second copy of them.
    empty and the manifest index table had no rows (14 saved step lists, 9 reuses). The headline
    claim is that she learns apps, so verify it fires in real use. Start read-only: is the
    promotion gate too strict, is the folder somewhere else, or is it a bug?
-2. **Settle one loose end in git.** `fix/ghost-phrase-on-wake-path` has a fix and a test
-   that are not on `main`.
-3. **Confirm what "same words, same result" already covers.** Shipped: read a request in full
+2. **Confirm what "same words, same result" already covers.** Shipped: read a request in full
    before acting; save steps only when the run left no doubt. Agreed but not started: replay a
    plan that worked without asking the model, forget it on failure, and send chat history only
    when the sentence points back.
