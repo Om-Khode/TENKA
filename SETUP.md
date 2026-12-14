@@ -248,7 +248,6 @@ Settings in `.env` (all optional, listed in `CONFIGURATION.md`):
 ```
 FASTER_WHISPER_DEVICE=auto        # auto, cuda or cpu
 FASTER_WHISPER_CPU_MODEL=base.en  # lighter model for the processor; tiny.en is for desperate situations
-STT_BACKEND=parakeet              # much faster on the processor, less accurate on short commands
 ```
 
 The card needs the GPU build of PyTorch; if it is missing or full, TENKA falls back to the processor by itself.
