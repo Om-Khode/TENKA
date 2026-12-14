@@ -284,6 +284,86 @@ class TestARunLeftOnAQuestion(unittest.TestCase):
         self.assertIn("isn't finished", out)
 
 
+# ─── A waiting dialog ends the run; nothing works around it ───────────────────
+#
+# Live, 2026-12-14: the dialog came back as VERIFY_FAILED, so the task ran again
+# on top of it, then fell to the vision loop, which tried to kill the app.
+
+class TestAWaitingDialogIsNotRetried(unittest.TestCase):
+    NOTE = "unconfirmed: step 6 end — " + outcome.waiting_note("Confirm Save As")
+
+    def _run_failing(self, dialog, pre_outcome="failed"):
+        from assistant.automation import foreground, native, verification
+        from assistant.core.verdict import Outcome
+
+        async def pre(step, **kw):
+            return verification.VerifyResult(
+                outcome=Outcome.FAILED, tier="pre_check", observation="focus drift",
+                confidence=1.0)
+
+        with patch.object(native, "is_available", return_value=True), \
+             patch.object(verification, "pre_check", new=pre), \
+             patch.object(foreground, "waiting_dialog", return_value=dialog):
+            return _run(native.run_app_steps(
+                [{"action": "wait", "params": {"seconds": 0.001}}]))
+
+    def test_a_failed_run_left_on_a_dialog_is_not_a_failure_to_retry(self):
+        out = self._run_failing("Confirm Save As")
+        self.assertNotIn("VERIFY_FAILED", out)
+        self.assertFalse(out.startswith("Error"))
+        self.assertEqual(outcome.waiting_on(out), "Confirm Save As")
+        self.assertIn("focus drift", out)  # what went wrong is not thrown away
+
+    def test_a_failed_run_with_no_dialog_is_still_a_failure(self):
+        self.assertTrue(self._run_failing(None).startswith("VERIFY_FAILED|"))
+
+    def test_the_planner_stops_the_steps_that_depend_on_it(self):
+        from assistant.actions.planner.planner import _step_failed
+        self.assertTrue(_step_failed(self.NOTE + "\nTyped text into focus"))
+        self.assertFalse(_step_failed("Typed text into focus"))
+
+    def test_the_planner_does_not_try_another_way_around_it(self):
+        import assistant.actions.planner.planner as planner_mod
+        from assistant.actions.planner.planner import Plan, PlanStep
+        from assistant.brain import plan_runner
+
+        step = PlanStep(1, "app_action", "save", status="failed", output=self.NOTE)
+        plan = Plan(original_goal=GOAL, steps=[step])
+        attempt = AsyncMock(return_value=[])
+        with patch.object(planner_mod, "_attempt_recovery", new=attempt):
+            out = _run(plan_runner._insert_recovery(step, plan, 0, None, None))
+        self.assertFalse(out)
+        attempt.assert_not_awaited()
+
+    def test_a_failed_plan_still_says_what_is_waiting(self):
+        from assistant.actions.planner.planner import Plan, PlanStep, _synthesize_result
+        plan = Plan(original_goal=GOAL, steps=[
+            PlanStep(1, "app_action", "save", status="failed",
+                     output=self.NOTE, error=self.NOTE)])
+
+        async def llm(prompt, **kw):
+            return "I saved it."
+
+        out = _run(_synthesize_result(plan, llm))
+        self.assertIn("isn't finished", out)
+        self.assertNotIn("I saved it", out)
+
+    def test_the_computer_task_path_says_it_too(self):
+        from assistant.actions import da_handlers
+        from assistant.automation import router
+        import assistant.llm.contracts as contracts
+
+        ask = _Prompts("Done, I saved it.")
+        with patch.object(router, "can_handle",
+                          new=AsyncMock(return_value=(True, "native"))), \
+             patch.object(router, "execute_automation",
+                          new=AsyncMock(return_value=self.NOTE)), \
+             patch.object(contracts, "ask_for_synthesis", new=ask):
+            out = _run(da_handlers.handle_computer_task({"goal": GOAL}, "", None))
+        self.assertIn("isn't finished", out)
+        self.assertEqual(ask.seen, [])
+
+
 # ─── What code adds, whatever the model says ──────────────────────────────────
 
 class TestADoubtReachesTheUser(unittest.TestCase):

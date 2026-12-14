@@ -69,7 +69,8 @@ happened; the check that holds is the one in code.
 
 **Keys pressed are not an effect finished.** A run that ends with a modal dialog in front
 (`foreground.waiting_dialog`: the owner window is disabled) is waiting on an answer. It is
-reported as that, never as done, and is not cached.
+reported as that, never as done, and is not cached. It is also not a failure to work around:
+no retry, no fallback tier, no recovery step, since each of those acts on an unanswered question.
 
 ## Gotchas
 

@@ -1077,6 +1077,28 @@ _FAILED_STEP_STARTS = ("error", "failed", "not found:", "could not",
 
 
 async def run_app_steps(steps: List[Dict]) -> str:
+    """Run the steps, and stop for good if the app is left asking something.
+
+    A dialog waiting for an answer ("replace it?", "save changes?") is not a
+    failure to work around. Returned as `VERIFY_FAILED` or `Error` it was: the
+    caller ran the whole task again on top of the dialog, then handed it to the
+    vision loop, which tried to kill the app. So whichever way the run ended,
+    a waiting dialog is what gets reported, in a shape nothing retries.
+    """
+    from . import outcome as outcome_words
+
+    result = await _run_app_steps(steps)
+    dialog = foreground.waiting_dialog() if is_available() else None
+    if not dialog:
+        return result
+    head, _, rest = result.partition("\n")
+    if head.startswith("VERIFY_FAILED|"):
+        result = rest
+    note = f"unconfirmed: step {len(steps)} end — {outcome_words.waiting_note(dialog)}"
+    return f"{note}\n{result}"
+
+
+async def _run_app_steps(steps: List[Dict]) -> str:
     """
     Execute a sequence of native app actions.
     Checks for ESC abort before each step (hold ESC ~1s to cancel).
@@ -1087,7 +1109,6 @@ async def run_app_steps(steps: List[Dict]) -> str:
     """
     if not is_available(): return "Native automation not available."
 
-    from . import outcome as outcome_words
     from . import verification
 
     # ESC monitor lifecycle is owned by main.py (session-level singleton).
@@ -1244,13 +1265,6 @@ async def run_app_steps(steps: List[Dict]) -> str:
                 results.append(msg)
                 return f"VERIFY_FAILED|step={i+1}|tier={post.tier}|obs={post.observation}\n" + "\n".join(results)
 
-        # Every step ran, and the app may still be asking something ("replace
-        # it?", "save changes?"). Until that is answered nothing that depends on
-        # it has happened, whatever keys were pressed.
-        dialog = foreground.waiting_dialog()
-        if dialog:
-            results.append(
-                f"unconfirmed: step {len(steps)} end — {outcome_words.waiting_note(dialog)}")
         return "\n".join(results)
     except Exception as e:
         # never swallow a user-initiated abort into a string error.

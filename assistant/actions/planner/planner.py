@@ -562,6 +562,11 @@ def _step_failed(output: str) -> bool:
     if not output or output.strip() == "(no output)":
         return True
 
+    # Left on the app's own question: nothing after this step may run.
+    from ...automation import outcome as _outcome
+    if _outcome.waiting_on(output):
+        return True
+
     # A capability refusal, first and by identity rather than by phrase.
     #
     # This predicate matched sixty-odd failure phrases and eleven prefixes, and
@@ -1909,13 +1914,16 @@ async def _synthesize_result(plan: Plan, llm_func) -> str:
                 return step.output
         return "Sorry, I couldn't complete that task."
 
-    if any(s.tool in _outcome.EFFECT_TOOLS and s.status == "success" for s in plan.steps):
+    if any(s.tool in _outcome.EFFECT_TOOLS
+           and (s.status == "success" or _outcome.waiting_on(s.output or s.error))
+           for s in plan.steps):
         # An effect claimed in the summary must appear in something that ran to
         # its end. A step left on a dialog is evidence of nothing.
         ran = [s.output for s in plan.steps if s.status == "success"]
         result = _outcome.drop_unbacked_claims(
             result, "\n".join(o for o in ran if not _outcome.waiting_on(o)))
-        for title in filter(None, map(_outcome.waiting_on, ran)):
+        seen = [s.output or s.error for s in plan.steps]
+        for title in dict.fromkeys(filter(None, map(_outcome.waiting_on, seen))):
             result = f"{result} {_outcome.waiting_reply(title)}"
 
     return result

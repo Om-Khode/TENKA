@@ -221,6 +221,10 @@ async def _insert_recovery(step, plan, index: int, llm_func,
     # A refusal is final: there is nothing to try differently, so do not say so.
     if (step.error or "").startswith("blocked:"):
         return False
+    # The app is asking the user something: acting again would answer for them.
+    from ..automation import outcome as _outcome
+    if _outcome.waiting_on(step.output or step.error):
+        return False
 
     if not hasattr(plan, "_recovery_attempted"):
         plan._recovery_attempted = False
