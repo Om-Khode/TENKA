@@ -193,6 +193,97 @@ class TestAnUnbackedClaimIsReplaced(unittest.TestCase):
         self.assertNotIn("saved it", out)
 
 
+# ─── A run left on the app's own question ─────────────────────────────────────
+#
+# Live, 2026-12-14: the name already existed, "Confirm Save As" asked whether to
+# replace it, and the reply said "saved" because a save key had been pressed.
+
+class _Windows:
+    """The four user32 calls `waiting_dialog` makes, over made-up windows."""
+
+    def __init__(self, front=1, owner=2, owner_enabled=False, title="Confirm Save As"):
+        self.front, self.owner = front, owner
+        self.owner_enabled, self.title = owner_enabled, title
+
+    def GetForegroundWindow(self):
+        return self.front
+
+    def GetWindow(self, hwnd, which):
+        return self.owner
+
+    def IsWindowEnabled(self, hwnd):
+        return self.owner_enabled
+
+    def GetWindowTextW(self, hwnd, buffer, size):
+        buffer.value = self.title
+
+
+class TestSeeingAWaitingDialog(unittest.TestCase):
+    def test_a_window_whose_owner_is_disabled_is_a_waiting_dialog(self):
+        from assistant.automation import foreground
+        self.assertEqual(foreground.waiting_dialog(_Windows()), "Confirm Save As")
+
+    def test_an_ordinary_window_is_not(self):
+        from assistant.automation import foreground
+        self.assertIsNone(foreground.waiting_dialog(_Windows(owner=0)))
+
+    def test_an_owned_window_that_leaves_its_owner_usable_is_not(self):
+        from assistant.automation import foreground
+        self.assertIsNone(foreground.waiting_dialog(_Windows(owner_enabled=True)))
+
+    def test_no_window_in_front_is_not(self):
+        from assistant.automation import foreground
+        self.assertIsNone(foreground.waiting_dialog(_Windows(front=0)))
+
+
+class TestARunLeftOnAQuestion(unittest.TestCase):
+    def _run_steps(self, dialog):
+        from assistant.automation import foreground, native, verification
+
+        async def skip(step, *a, **kw):
+            return verification.VerifyResult.skip("test")
+
+        with patch.object(native, "is_available", return_value=True), \
+             patch.object(verification, "pre_check", new=skip), \
+             patch.object(verification, "post_verify", new=skip), \
+             patch.object(foreground, "waiting_dialog", return_value=dialog):
+            return _run(native.run_app_steps(
+                [{"action": "wait", "params": {"seconds": 0.001}}]))
+
+    def test_the_result_says_a_question_is_open(self):
+        out = self._run_steps("Confirm Save As")
+        self.assertEqual(outcome.waiting_on(out), "Confirm Save As")
+
+    def test_such_a_run_is_not_one_to_repeat(self):
+        from assistant.automation import step_cache
+        self.assertFalse(step_cache.ran_clean(self._run_steps("Confirm Save As")))
+        self.assertTrue(step_cache.ran_clean(self._run_steps(None)))
+
+    def test_the_reply_says_it_is_not_finished_and_asks_no_model(self):
+        result = ("Typed text into focus\nPressed key: ctrl+s\nPressed key: enter\n"
+                  "unconfirmed: step 7 end — " + outcome.waiting_note("Confirm Save As"))
+        ask = AsyncMock(return_value="I saved it as helloC.")
+        out = _run(outcome.say_outcome(GOAL, result, ask=ask))
+        self.assertIn("isn't finished", out)
+        self.assertIn("Confirm Save As", out)
+        self.assertNotIn("saved", out.lower())
+        ask.assert_not_awaited()
+
+    def test_a_multi_step_summary_does_not_claim_it_either(self):
+        from assistant.actions.planner.planner import Plan, PlanStep, _synthesize_result
+        output = ("Pressed key: ctrl+s\nunconfirmed: step 7 end — "
+                  + outcome.waiting_note("Confirm Save As"))
+        plan = Plan(original_goal=GOAL, steps=[
+            PlanStep(1, "app_action", "save", status="success", output=output)])
+
+        async def llm(prompt, **kw):
+            return "I saved it as hello3."
+
+        out = _run(_synthesize_result(plan, llm))
+        self.assertNotIn("I saved it", out)
+        self.assertIn("isn't finished", out)
+
+
 # ─── What code adds, whatever the model says ──────────────────────────────────
 
 class TestADoubtReachesTheUser(unittest.TestCase):

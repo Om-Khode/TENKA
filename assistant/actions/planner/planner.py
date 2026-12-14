@@ -1910,9 +1910,13 @@ async def _synthesize_result(plan: Plan, llm_func) -> str:
         return "Sorry, I couldn't complete that task."
 
     if any(s.tool in _outcome.EFFECT_TOOLS and s.status == "success" for s in plan.steps):
-        # An effect claimed in the summary must appear in something that ran.
+        # An effect claimed in the summary must appear in something that ran to
+        # its end. A step left on a dialog is evidence of nothing.
+        ran = [s.output for s in plan.steps if s.status == "success"]
         result = _outcome.drop_unbacked_claims(
-            result, "\n".join(s.output for s in plan.steps if s.status == "success"))
+            result, "\n".join(o for o in ran if not _outcome.waiting_on(o)))
+        for title in filter(None, map(_outcome.waiting_on, ran)):
+            result = f"{result} {_outcome.waiting_reply(title)}"
 
     return result
 

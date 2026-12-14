@@ -67,6 +67,26 @@ _NEGATED = re.compile(
     re.I)
 _SENTENCE = re.compile(r"[^.!?\n]*[.!?\n]|[^.!?\n]+$")
 
+# A run that ended on a question from the app. Written by the step runner, read
+# back here, so the two cannot spell it differently.
+_WAITING = re.compile(r"a window titled '(.*)' is still waiting for an answer")
+
+
+def waiting_note(title: str) -> str:
+    return f"a window titled '{title}' is still waiting for an answer"
+
+
+def waiting_on(result: str) -> str | None:
+    """Title of the dialog a run left unanswered, or None."""
+    found = _WAITING.search(result or "")
+    return found.group(1) if found else None
+
+
+def waiting_reply(title: str) -> str:
+    return (f"It isn't finished: a '{title}' window is open and waiting for your "
+            "answer.")
+
+
 # What the step runner writes, in plain words. Lines it does not know are kept
 # as written: they are still evidence, and guessing at them is how this broke.
 _RULES: tuple[tuple[re.Pattern, str], ...] = (
@@ -180,6 +200,10 @@ def plain_words(done: list[str], doubts: list[str]) -> str:
 async def say_outcome(goal: str, result: str, ask=None) -> str | None:
     """One spoken report of an app task, or None when there is nothing to report."""
     done, doubts = read_result(result)
+    title = waiting_on(result)
+    if title:
+        # Nothing to phrase, and a model asked to would call it done.
+        return waiting_reply(title)
     if not done and not doubts:
         return None
     if ask is None:

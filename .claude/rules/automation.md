@@ -67,6 +67,10 @@ hand a model the goal beside a result and ask it to "summarise": it completes th
 prompt variants that asked it to list what was *not* done made it deny things that had
 happened; the check that holds is the one in code.
 
+**Keys pressed are not an effect finished.** A run that ends with a modal dialog in front
+(`foreground.waiting_dialog`: the owner window is disabled) is waiting on an answer. It is
+reported as that, never as done, and is not cached.
+
 ## Gotchas
 
 - **Terminator SDK (PyO3) is sync.** Wrap in `asyncio.to_thread()`. `Locator.get_text()`
