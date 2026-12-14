@@ -847,7 +847,7 @@ Full entry: [TENKA_Known_Issues_Archive.md](./TENKA_Known_Issues_Archive.md) (se
 
 **Root cause:** the success reply was written by a model from the goal and the raw result, in three places (`actions/da_handlers.py`, `brain/plan_runner.py`, `actions/planner/planner.py`), and nothing checked it against that result. A model handed a request and a result that covers only part of it completes the request. Seen live 2026-12-13: a run that typed the whole instruction into a document and saved nothing was reported as saved; a run that did save was reported as not saved; and a reply said Notepad had been restarted when nothing restarted. This also covers "says done when it is not done" for app tasks.
 
-**Status:** fixed on `fix/reply-matches-result`, not yet confirmed by a live run. `automation/outcome.py` now shows the model only the list of what happened and has code replace any claimed effect (saved, sent, closed, deleted, renamed, restarted, created) that the list does not show, and add any unconfirmed step to the reply. A live run on 2026-12-14 showed a gap: a "replace it?" dialog was left open and the reply said "saved", because a save key had been pressed. A run that ends on a modal dialog is now reported as unfinished, and is not retried or recovered. TENKA does not yet relay the dialog's question or answer it. Replies for `computer_task` and `browser_action` still go through the old prompt.
+**Status:** fixed for app tasks, confirmed by live runs 2026-12-14. The failure path is KI-69. `automation/outcome.py` now shows the model only the list of what happened and has code replace any claimed effect (saved, sent, closed, deleted, renamed, restarted, created) that the list does not show, and add any unconfirmed step to the reply. A live run on 2026-12-14 showed a gap: a "replace it?" dialog was left open and the reply said "saved", because a save key had been pressed. A run that ends on a modal dialog is now reported as unfinished, and is not retried or recovered. TENKA does not yet relay the dialog's question or answer it. Replies for `computer_task` and `browser_action` still go through the old prompt.
 
 **Shape of a fix (if the live run shows more):** an unbacked claim phrased in a way the word list misses. Extend `EFFECT_EVIDENCE` with a row; do not special-case an app.
 
@@ -936,3 +936,29 @@ Full entry: [TENKA_Known_Issues_Archive.md](./TENKA_Known_Issues_Archive.md) (se
 **Root cause:** not confirmed. The planned selector did not match the page's submit button, although the page's interactive elements had been scanned and given to the planning model.
 
 **Shape of a fix:** have planned steps refer to scanned elements by their reference rather than by a selector the model writes.
+
+---
+
+## KI-68: A click on an app's menu item sometimes does nothing
+
+**Priority:** Low
+**Discovered:** 2026-12-14, live test
+
+**Symptom:** the File menu opened, the "Save as" item was clicked, and the menu stayed open. The file name that followed was not typed anywhere. The step check caught it and the run was reported as failed.
+
+**Root cause:** not confirmed. The item was found and clicked at its reported position. One run of several.
+
+**Shape of a fix:** log what is at the click point before clicking, and retry once when the menu is still open afterwards.
+
+---
+
+## KI-69: After a failed or fallen-back app task the reply can still be wrong
+
+**Priority:** Medium
+**Discovered:** 2026-12-14, live test
+
+**Symptom:** a run typed the text and then failed. The reply said the text had never been typed. In another, a waiting dialog was mentioned twice in one reply.
+
+**Root cause:** the failure path, `computer_task` and `browser_action` still ask a model to summarise from the goal and a partial or single observation, not from the list of what happened (the shape KI-60 removed for successful app tasks).
+
+**Shape of a fix:** build these replies with `automation/outcome.py` as well.
