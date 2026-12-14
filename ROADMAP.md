@@ -1,7 +1,7 @@
 # TENKA — Roadmap
 
 One ordered list of what is open, so nothing is lost when plans change.
-Last updated **2026-12-12**.
+Last updated **2026-12-14**.
 
 Issues live in [`TENKA_Known_Issues.md`](./TENKA_Known_Issues.md) and are referenced here by
 number only. This file never keeps a second copy of them.
@@ -22,11 +22,8 @@ number only. This file never keeps a second copy of them.
    empty and the manifest index table had no rows (14 saved step lists, 9 reuses). The headline
    claim is that she learns apps, so verify it fires in real use. Start read-only: is the
    promotion gate too strict, is the folder somewhere else, or is it a bug?
-2. **Settle three loose ends in git.**
-   - `fix/ghost-phrase-on-wake-path` — fix plus test, not on `main`.
-   - `fix/unread-result-not-saved` — one test follow-up commit after the squash, not on `main`.
-   - An uncommitted `.env.example` edit that documents speech settings, including keys for the
-     Parakeet backend, which is itself not merged. Merge it, trim it, or drop it.
+2. **Settle one loose end in git.** `fix/ghost-phrase-on-wake-path` has a fix and a test
+   that are not on `main`.
 3. **Confirm what "same words, same result" already covers.** Shipped: read a request in full
    before acting; save steps only when the run left no doubt. Agreed but not started: replay a
    plan that worked without asking the model, forget it on failure, and send chat history only
@@ -43,7 +40,7 @@ number only. This file never keeps a second copy of them.
   See the notes at the bottom.
 - **Review the task-boundary log (about 2026-12-14).** A silent week-long run records when
   media ended and when the user returned. Read it and decide, per kind, whether she may speak.
-- **Open issues, in a suggested order.** Wrong or false claims first: KI-60, KI-59. Then
+- **Open issues, in a suggested order.** Wrong or false claims first: KI-69, KI-59, then KI-68. Then
   browser form handling: KI-63, KI-66, KI-67. Then search and unlock: KI-61, KI-62, KI-64.
   The rest of the open ledger afterwards.
 - **WhatsApp bridge.** It reported `Client outdated (405)` on 2026-12-08, and the updater never
@@ -67,6 +64,8 @@ number only. This file never keeps a second copy of them.
 
 ## Parking lot — ideas, not commitments
 
+- **Ask about an app's popup.** When an app asks "replace it?", read the question and the
+  buttons to the user and press the one they pick. Today she only says a window is waiting.
 - **Calibrated "I'm sure."** A small classifier trained on known-answer checks, so that she says
   "not sure" instead of guessing. No LLM calls. Came out of the research experiments below.
 - **Undo-restored check.** After a small visible local action, confirm the state really came
@@ -93,6 +92,8 @@ pieces are the two ideas above.
 
 ## Shipped recently
 
+- 2026-12-14: "open an app, type, save as" works on Windows 11 Notepad with a new file name;
+  replies follow what happened; an open popup is reported and not worked around.
 - 2026-12-12: Whisper on the graphics card with a larger model; voice on the card; scripted
   "talked to anyone human" line removed; window-visibility logging.
 - 2026-12-11: stale tests repaired, full suite on GitHub, app knowledge moved into one table,
