@@ -30,6 +30,7 @@ decision.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -351,6 +352,15 @@ async def _pre_app_type(params, active_window) -> VerifyResult:
             return VerifyResult.skip("no active window — pre-check inconclusive")
         if window.lower() in (active.title or "").lower():
             return VerifyResult.ok_(tier="pre_check")
+        # A title is not an identity. The app's own dialog ("Save as" over
+        # "*hello - Notepad") has another title and the same process, and a
+        # plan pinned to the main window's title was refused for typing into
+        # the dialog it had just opened. Same app in front is not drift.
+        aa = _get_app_automation()
+        if aa is not None and hasattr(aa, "focus_matches"):
+            same_app, _ = aa.focus_matches(window)
+            if same_app:
+                return VerifyResult.ok_(tier="pre_check")
         return VerifyResult.fail(
             f"focus drift: active window is {active.title!r}, expected {window!r}",
             tier="pre_check",
@@ -426,9 +436,31 @@ async def _post_app_type(params, active_window) -> VerifyResult:
             return VerifyResult.fail(f"could not read {selector!r}: {actual}")
         if _text_matches(expected, actual):
             return VerifyResult.ok_()
+        if _is_a_window_title(actual):
+            # `get_text` ends in a read of the window's title for apps that keep
+            # their state there. For a text field that is not a reading of the
+            # field -- a dialog's file-name box came back as the dialog's own
+            # title and a plan whose typing had probably worked was ended on it.
+            # No evidence either way: hand it to the vision tier.
+            return VerifyResult.ambiguous(
+                f"readback was the window title {actual!r}, not the field's value")
         return VerifyResult.fail(f"element reads {actual!r}, typed {expected!r}")
     except Exception as e:
         return VerifyResult.skip(f"post-verify exception: {e}")
+
+
+def _is_a_window_title(text: str) -> bool:
+    """Is `text` exactly the title of a window that is open right now?"""
+    wanted = (text or "").strip().casefold()
+    if not wanted:
+        return False
+    try:
+        import pygetwindow as gw  # same source the open/close checkers read
+        return any((w.title or "").strip().casefold() == wanted
+                   for w in gw.getAllWindows())
+    except Exception as e:
+        logger.debug(f"could not list windows to check a readback: {e}")
+        return False
 
 
 async def _post_app_click(params, active_window) -> VerifyResult:
@@ -582,9 +614,40 @@ Rules:
 """
 
 
+async def _settle(seconds: float) -> None:
+    await asyncio.sleep(seconds)
+
+
 async def vision_verify(step: dict, code_result: VerifyResult, *,
                         page=None, active_window: Optional[str] = None) -> VerifyResult:
-    """Tier 2: escalate to Gemini Flash vision when code tier is ambiguous.
+    """Tier 2: vision verdict, with one re-check of a failure after a pause.
+
+    The screenshot is taken the instant the step returns, and a click that
+    opens a dialog has not drawn it yet: "the Save As dialog has not appeared"
+    was a true description of that screenshot and ended a plan whose click had
+    worked. A failure is therefore looked at once more after a short settle;
+    a success costs nothing extra, and a failure that is real is still one.
+    """
+    first = await _vision_verify_once(step, code_result, page=page,
+                                      active_window=active_window)
+    if first.tier != "vision" or first.outcome is not Outcome.FAILED:
+        return first
+    delay = float(getattr(config, "VERIFY_VISION_SETTLE_SECS", 1.5))
+    if delay <= 0:
+        return first
+    logger.info(f"[verify-vision] failed ({first.observation!r}); "
+                f"looking again after {delay}s")
+    await _settle(delay)
+    second = await _vision_verify_once(step, code_result, page=page,
+                                       active_window=active_window)
+    # A second look that could not happen (no screenshot, model down) says
+    # nothing; the first look stands.
+    return second if second.tier == "vision" else first
+
+
+async def _vision_verify_once(step: dict, code_result: VerifyResult, *,
+                              page=None, active_window: Optional[str] = None) -> VerifyResult:
+    """One screenshot, one verdict. Escalated to when the code tier is ambiguous.
 
     Captures the primary monitor, asks Flash to judge whether the step's
     expected effect is visible, and returns a VerifyResult.

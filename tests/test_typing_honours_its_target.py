@@ -50,7 +50,7 @@ class _Fixture:
 
     `pyautogui` goes in `sys.modules` -- `type_text` does a plain
     `import pyautogui`, which consults it first. The screen module is patched
-    as an **attribute** on `assistant.io.screen`, because `_focus_matches`
+    as an **attribute** on `assistant.io.screen`, because `focus_matches`
     reads `from ..io import screen`, and that resolves the attribute on the
     package before `sys.modules` is considered. Patching the wrong one of
     those two is how a test in this project once drove the real desktop.
