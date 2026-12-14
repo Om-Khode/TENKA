@@ -1077,6 +1077,28 @@ _FAILED_STEP_STARTS = ("error", "failed", "not found:", "could not",
 
 
 async def run_app_steps(steps: List[Dict]) -> str:
+    """Run the steps, and stop for good if the app is left asking something.
+
+    A dialog waiting for an answer ("replace it?", "save changes?") is not a
+    failure to work around. Returned as `VERIFY_FAILED` or `Error` it was: the
+    caller ran the whole task again on top of the dialog, then handed it to the
+    vision loop, which tried to kill the app. So whichever way the run ended,
+    a waiting dialog is what gets reported, in a shape nothing retries.
+    """
+    from . import outcome as outcome_words
+
+    result = await _run_app_steps(steps)
+    dialog = foreground.waiting_dialog() if is_available() else None
+    if not dialog:
+        return result
+    head, _, rest = result.partition("\n")
+    if head.startswith("VERIFY_FAILED|"):
+        result = rest
+    note = f"unconfirmed: step {len(steps)} end — {outcome_words.waiting_note(dialog)}"
+    return f"{note}\n{result}"
+
+
+async def _run_app_steps(steps: List[Dict]) -> str:
     """
     Execute a sequence of native app actions.
     Checks for ESC abort before each step (hold ESC ~1s to cancel).
@@ -1112,6 +1134,11 @@ async def run_app_steps(steps: List[Dict]) -> str:
                 raise UserAborted("esc_hold")
             action = step.get("action")
             params = step.get("params", {})
+            # A click with no window searches the whole desktop: "File" found the
+            # taskbar's file manager button. Cached steps are stored without
+            # their window, so a click stays in the window being worked on.
+            if action == "click" and not params.get("window") and active_window:
+                params = {**params, "window": active_window}
             if params.get("window"):
                 followed = _follow_renamed_window(params["window"])
                 if followed != params["window"]:

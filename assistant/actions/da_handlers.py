@@ -95,10 +95,14 @@ async def handle_computer_task(params: dict, llm_response: str, bridge=None,
                     llm_func=_llm_text,
                 )
                 if da_result != "__FALLBACK__":
+                    from ..automation import outcome as _outcome
                     from ..automation import verification as _ver
                     _verify_failure = _ver.parse_verify_failed(da_result)
+                    _waiting = _outcome.waiting_on(da_result)
 
-                    if _verify_failure:
+                    if _waiting:
+                        da_result = _outcome.waiting_reply(_waiting)
+                    elif _verify_failure:
                         logger.warning(
                             f"[ACTIONS] {da_backend} automation verify_failed "
                             f"(tier={_verify_failure['tier']}) — {_verify_failure['observation']}"
@@ -691,17 +695,11 @@ async def handle_app_action(params: dict, llm_response: str, bridge=None,
                 except Exception:
                     result = f"That didn't work — {_vf['observation']}"
             else:
-                try:
-                    synth = await ask_for_synthesis(
-                        f'User asked: "{goal}"\n'
-                        f'App result:\n{result}\n\n'
-                        f'Concise spoken response (1-2 sentences). Report the outcome.',
-                        max_tokens=200,
-                    )
-                    if synth and synth != "__LLM_UNAVAILABLE__":
-                        result = synth
-                except Exception:
-                    pass
+                # From what the steps did, not from the request (KI-60).
+                from ..automation import outcome as _outcome
+                said = await _outcome.say_outcome(goal, result)
+                if said:
+                    result = said
 
         return result
     except UserAborted:

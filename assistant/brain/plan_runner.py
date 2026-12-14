@@ -221,6 +221,10 @@ async def _insert_recovery(step, plan, index: int, llm_func,
     # A refusal is final: there is nothing to try differently, so do not say so.
     if (step.error or "").startswith("blocked:"):
         return False
+    # The app is asking the user something: acting again would answer for them.
+    from ..automation import outcome as _outcome
+    if _outcome.waiting_on(step.output or step.error):
+        return False
 
     if not hasattr(plan, "_recovery_attempted"):
         plan._recovery_attempted = False
@@ -487,6 +491,14 @@ async def _bypass(tool: str, step_goal: str, goal: str, params: dict,
     parsed = _ver.parse_verify_failed(result or "")
     if parsed:
         return _ver.format_failure_for_user(parsed)
+
+    # A tool whose result lists what it did is reported from that list, not from
+    # the request it was given: the request names things the list may not (KI-60).
+    from ..automation import outcome as _outcome
+    if tool in _outcome.EFFECT_TOOLS:
+        said = await _outcome.say_outcome(goal, result or "")
+        if said:
+            return said
 
     from ..llm.contracts import ask_for_synthesis
     try:

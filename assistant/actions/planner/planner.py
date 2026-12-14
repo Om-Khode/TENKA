@@ -562,6 +562,11 @@ def _step_failed(output: str) -> bool:
     if not output or output.strip() == "(no output)":
         return True
 
+    # Left on the app's own question: nothing after this step may run.
+    from ...automation import outcome as _outcome
+    if _outcome.waiting_on(output):
+        return True
+
     # A capability refusal, first and by identity rather than by phrase.
     #
     # This predicate matched sixty-odd failure phrases and eleven prefixes, and
@@ -1796,9 +1801,35 @@ async def _synthesize_result(plan: Plan, llm_func) -> str:
     # and returned as the turn's answer. Successful output goes in a fence;
     # error and skip reasons are TENKA's own strings and stay outside it.
     from ...code_executor.prompts import render_untrusted_block
+    from ...automation import outcome as _outcome
+
+    # A plan that was only app actions, all run, is one app task told in pieces,
+    # so it is reported the same way as one: from the whole list, with the window
+    # it ended on. Summarised step by step it had no such ending, and a run that
+    # saved the file was reported as "didn't quite go through".
+    if plan.steps and all(
+            s.tool in _outcome.EFFECT_TOOLS and s.status == "success"
+            and s.output and not s.answered for s in plan.steps):
+        async def _ask(prompt, **kw):
+            return await llm_func(prompt, task_type="synthesis", **kw)
+        said = await _outcome.say_outcome(
+            plan.original_goal, "\n".join(s.output for s in plan.steps), ask=_ask)
+        if said:
+            return said
+
     parts = []
     for step in plan.steps:
-        if step.status == "success" and step.output:
+        if (step.status == "success" and step.output and not step.answered
+                and step.tool in _outcome.EFFECT_TOOLS):
+            # What the step did, in the words the runner wrote, minus the
+            # bookkeeping -- and what it could not confirm, said as such (KI-60).
+            done, doubts = _outcome.read_result(step.output)
+            body = "\n".join(f"- {d}" for d in done) or "- nothing that changed anything"
+            if doubts:
+                body += "\nNot confirmed:\n" + "\n".join(f"- {d}" for d in doubts)
+            parts.append(f"[{step.tool}] did:\n" + render_untrusted_block(
+                body, label=f"step_{step.step_id}_output"))
+        elif step.status == "success" and step.output:
             if step.answered:
                 # The step never finished -- it stopped to ask the user
                 # something, and this is the exchange. Labelling it "produced"
@@ -1882,7 +1913,8 @@ async def _synthesize_result(plan: Plan, llm_func) -> str:
         f'Give a concise natural spoken summary (2-4 sentences). '
         f'Focus on what was accomplished or what went wrong. '
         f'Do NOT list step numbers or tool names — speak naturally. '
-        f'If steps failed, explain briefly what happened.'
+        f'If steps failed, explain briefly what happened. '
+        f'{_outcome.EVIDENCE_RULES}'
     )
 
     result = await llm_func(
@@ -1896,6 +1928,18 @@ async def _synthesize_result(plan: Plan, llm_func) -> str:
             if step.status == "success":
                 return step.output
         return "Sorry, I couldn't complete that task."
+
+    if any(s.tool in _outcome.EFFECT_TOOLS
+           and (s.status == "success" or _outcome.waiting_on(s.output or s.error))
+           for s in plan.steps):
+        # An effect claimed in the summary must appear in something that ran to
+        # its end. A step left on a dialog is evidence of nothing.
+        ran = [s.output for s in plan.steps if s.status == "success"]
+        result = _outcome.drop_unbacked_claims(
+            result, "\n".join(o for o in ran if not _outcome.waiting_on(o)))
+        seen = [s.output or s.error for s in plan.steps]
+        for title in dict.fromkeys(filter(None, map(_outcome.waiting_on, seen))):
+            result = f"{result} {_outcome.waiting_reply(title)}"
 
     return result
 

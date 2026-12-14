@@ -23,6 +23,7 @@ _GA_ROOTOWNER = 3
 _SETTLE_SECS = 0.15
 
 _GW_HWNDPREV = 3
+_GW_OWNER = 4
 _DWMWA_CLOAKED = 14
 _SM_VIRTUALSCREEN = (76, 77, 78, 79)  # left, top, width, height
 # Windows Store apps live in a frame window of this class, hosted by a shared
@@ -38,6 +39,26 @@ def _in_front(user32, hwnd) -> bool:
     current = user32.GetForegroundWindow()
     return bool(current) and (
         current == hwnd or user32.GetAncestor(current, _GA_ROOTOWNER) == hwnd)
+
+
+def waiting_dialog(user32=None) -> str | None:
+    """Title of the modal dialog in front, or None.
+
+    Modal is Windows' own arrangement: the window has an owner, and the owner is
+    disabled until the dialog is answered. No app or dialog is named here.
+    """
+    try:
+        user32 = user32 or ctypes.windll.user32
+        front = user32.GetForegroundWindow()
+        owner = user32.GetWindow(front, _GW_OWNER) if front else None
+        if not owner or user32.IsWindowEnabled(owner):
+            return None
+        title = ctypes.create_unicode_buffer(256)
+        user32.GetWindowTextW(front, title, 256)
+        return title.value.strip() or "dialog"
+    except Exception as e:
+        logger.debug(f"could not look for a waiting dialog: {e}")
+        return None
 
 
 def _plain(user32, hwnd) -> None:
