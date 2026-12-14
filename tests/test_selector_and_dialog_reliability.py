@@ -242,6 +242,46 @@ class TestPlanSurvivesTheRename(unittest.TestCase):
                          "the click was aimed at a window that no longer exists")
 
 
+class TestAClickStaysInTheWindowBeingWorkedOn(unittest.TestCase):
+    """Live, 2026-12-14: a replayed `name:File` with no window clicked the
+    taskbar's "File Explorer pinned"."""
+
+    def _clicked_in(self, steps):
+        seen = []
+
+        async def click(selector, window=None):
+            seen.append(window)
+            return f"Clicked {selector}"
+
+        async def focus(name):
+            return f"Focused window: {name}"
+
+        async def skip(step, **kw):
+            return verification.VerifyResult.skip("test")
+
+        with patch.object(native, "is_available", return_value=True), \
+             patch.object(native, "click_element", new=click), \
+             patch.object(native, "focus_window", new=focus), \
+             patch.object(native, "_follow_renamed_window", new=lambda w: w), \
+             patch.object(native.foreground, "waiting_dialog", return_value=None), \
+             patch.object(verification, "pre_check", new=skip), \
+             patch.object(verification, "post_verify", new=skip):
+            _run(native.run_app_steps(steps))
+        return seen
+
+    def test_a_click_without_a_window_inherits_the_focused_one(self):
+        self.assertEqual(self._clicked_in([
+            {"action": "focus", "params": {"name": "Notes - Editor"}},
+            {"action": "click", "params": {"selector": "name:File"}},
+        ]), ["Notes - Editor"])
+
+    def test_a_click_that_names_its_window_keeps_it(self):
+        self.assertEqual(self._clicked_in([
+            {"action": "focus", "params": {"name": "Notes - Editor"}},
+            {"action": "click", "params": {"selector": "name:Save", "window": "Other"}},
+        ]), ["Other"])
+
+
 # ─── 4. A dialog that had not drawn itself yet ────────────────────────────────
 
 class TestAFailureIsLookedAtTwice(unittest.TestCase):

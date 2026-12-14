@@ -1134,6 +1134,11 @@ async def _run_app_steps(steps: List[Dict]) -> str:
                 raise UserAborted("esc_hold")
             action = step.get("action")
             params = step.get("params", {})
+            # A click with no window searches the whole desktop: "File" found the
+            # taskbar's file manager button. Cached steps are stored without
+            # their window, so a click stays in the window being worked on.
+            if action == "click" and not params.get("window") and active_window:
+                params = {**params, "window": active_window}
             if params.get("window"):
                 followed = _follow_renamed_window(params["window"])
                 if followed != params["window"]:
