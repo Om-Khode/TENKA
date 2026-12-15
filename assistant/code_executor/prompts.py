@@ -80,6 +80,9 @@ _ADDITIONAL_PACKAGE_RULES = (
     "  - Image processing, color detection, pixel analysis, grid sampling, "
     "contour detection, HSV classification → opencv-python + numpy. "
     "NEVER use Pillow/PIL for image analysis — always use opencv-python.\n"
+    "  - Words from letters, anagrams, \"is it a word\", any word list → wordfreq "
+    "(offline): iter_wordlist(\"en\") for the words, zipf_frequency(w, \"en\") "
+    "to drop obscure ones (keep >= 2.5). Match letters with collections.Counter.\n"
 )
 
 _STATIC_BASE_EXAMPLES = (
