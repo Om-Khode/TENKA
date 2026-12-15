@@ -4,13 +4,39 @@ Ensures LLMs can interpret relative date words ("today", "tomorrow")
 in user input by providing the current date/time as absolute context.
 """
 
-from datetime import datetime, timezone
+import re
+from datetime import date, datetime, timedelta, timezone
+from typing import NamedTuple
 
 
 def date_context_line() -> str:
     """One-line current date/time string for injection into LLM prompts."""
     now = datetime.now()
     return f"Current date/time: {now.strftime('%A, %B %d, %Y at %I:%M %p')}"
+
+
+_RELATIVE_DAY_RE = re.compile(r"\b(today|tonight|tomorrow|yesterday)(?:'?s)?\b", re.IGNORECASE)
+_DAY_OFFSET = {"today": 0, "tonight": 0, "tomorrow": 1, "yesterday": -1}
+
+
+class AnchoredQuery(NamedTuple):
+    query: str   # the original words with the absolute date appended
+    offset: int  # days from today: 0 today or tonight, 1 tomorrow, -1 yesterday
+
+
+def anchor_relative_day(query: str, today: date | None = None) -> AnchoredQuery | None:
+    """`query` with the absolute date of the day it names appended, or None.
+
+    A search engine cannot resolve "today": it ranks pages by what they say, so
+    "today's puzzle answers" returns last week's pages as readily as this one's.
+    The date a page carries ("December 15") is what separates them.
+    """
+    match = _RELATIVE_DAY_RE.search(query)
+    if not match:
+        return None
+    offset = _DAY_OFFSET[match.group(1).lower()]
+    day = (today or date.today()) + timedelta(days=offset)
+    return AnchoredQuery(f"{query} {day:%B} {day.day} {day.year}", offset)
 
 
 def humanize_relative(iso_timestamp: str) -> str:
