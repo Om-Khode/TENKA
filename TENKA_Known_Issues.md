@@ -1002,6 +1002,8 @@ Full entry: [TENKA_Known_Issues_Archive.md](./TENKA_Known_Issues_Archive.md) (se
 
 **Shape of a fix:** decide whether Tier 2 may fetch a public word list, or whether to ship one as a fact in the script's folder (`facts.py`).
 
+**Status:** fixed and live-tested 2026-12-15. `wordfreq` is pinned in the script runtime (`script_packages.json`) and allowed (`TIER2_ALLOWED_PACKAGES`), so scripts read it offline with no network. The router and code-generation prompts tell scripts to keep words at zipf frequency 2.5 or higher. Live: D,E,I,M,P,L gives dimple and limped. Remaining gap: proper nouns and abbreviations that clear the frequency bar can still appear in a list.
+
 ---
 
 ## KI-73: An entity extracted from TENKA's own reply comes back as a fact about the user
