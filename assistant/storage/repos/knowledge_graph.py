@@ -61,20 +61,33 @@ class KnowledgeGraphRepo:
         """
         canon = _canonicalize(name)
         existing = self._db.fetchone(
-            "SELECT id FROM kg_entities WHERE type = ? AND canonical_name = ?",
+            "SELECT id, source FROM kg_entities WHERE type = ? AND canonical_name = ?",
             (entity_type, canon),
         )
         if existing:
+            self._confirm_entity(existing["id"], existing["source"], source)
             return existing["id"], False
 
         merged_id = self._try_cosine_merge(entity_type, canon, name)
         if merged_id is not None:
+            merged = self.get_entity(merged_id)
+            self._confirm_entity(merged_id, merged and merged.get("source"), source)
             return merged_id, False
 
         return self._insert_entity(
             entity_type, canon, name, source, properties or {}, confidence,
             source_turn_id=source_turn_id,
         ), True
+
+    def _confirm_entity(self, entity_id: int, stored: str | None, incoming: str) -> None:
+        """The user saying a name TENKA first said makes it the user's: it stops
+        being a guess and may be used as context."""
+        if stored == "tenka_resp" and incoming == "user_msg":
+            self._db.execute(
+                "UPDATE kg_entities SET source = 'user_msg' WHERE id = ?",
+                (entity_id,),
+            )
+            self._db.commit()
 
     def _insert_entity(
         self, entity_type: str, canon: str, display_name: str,
@@ -226,7 +239,7 @@ class KnowledgeGraphRepo:
 
         # Step 2: UPSERT the (subject, predicate, object) row itself.
         existing = self._db.fetchone(
-            "SELECT id, confidence FROM kg_facts "
+            "SELECT id, confidence, source FROM kg_facts "
             "WHERE subject_id = ? AND predicate = ? AND object = ?",
             (subject_id, predicate, object),
         )
@@ -236,6 +249,8 @@ class KnowledgeGraphRepo:
             # when a fresh value is provided. None means "leave alone."
             sets = ["confidence = ?", "verified_at = ?", "invalid_at = NULL"]
             params: list = [new_conf, now]
+            if existing["source"] == "tenka_resp" and source == "user_msg":
+                sets.append("source = 'user_msg'")  # the user confirmed it
             if expires_at is not None:
                 sets.append("expires_at = ?")
                 params.append(expires_at)

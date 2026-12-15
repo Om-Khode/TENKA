@@ -1014,3 +1014,5 @@ Full entry: [TENKA_Known_Issues_Archive.md](./TENKA_Known_Issues_Archive.md) (se
 **Root cause:** the knowledge-graph extractor reads TENKA's own replies as well as the user's (`source=tenka_resp`) and stores what it finds at full confidence. A `project` entity created that way six days earlier was supplied as context on a later turn, and the persona prompt invites remarks about the user's work. The model then filled in details, and the extractor stored those too, so the loop feeds itself.
 
 **Shape of a fix:** do not extract entities or facts from TENKA's own text, or store them as unconfirmed and never supply an unconfirmed entity as context. Related: KI-71, KI-70.
+
+**Status:** fixed on the read side, not yet confirmed by a live run. An entity or fact still sourced `tenka_resp` is stored but never shown to a model (`build_kg_context`, `expand_multi_hop`); the user mentioning or repeating it promotes it to `user_msg`. TENKA's own replies are still extracted, so what she says can later be confirmed. The 175 existing unconfirmed entities are hidden, not deleted. KI-71 (noise entities) is not addressed.
