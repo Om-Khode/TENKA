@@ -176,6 +176,7 @@ async def _web_search_body(params: dict, llm_response: str, bridge,
     # — Step 2: Extract context from Tavily response —
     tavily_answer = "" if anchored else search_result.get("answer", "")
     results = search_result.get("results", [])[:max_results]
+    returned = len(results)
     if asked_day:
         # Pages about another day or year come back for the same words, and a
         # model reads their undated snippet as today's (a 2024 page's answer
@@ -191,6 +192,12 @@ async def _web_search_body(params: dict, llm_response: str, bridge,
         confirmed = [r for r in kept
                      if shows_year(r.get("title", ""), r.get("url", ""), asked_day)]
         results = confirmed or kept
+
+    logger.info(f"[WEB_SEARCH] {returned} result(s) returned, {len(results)} used")
+    if not results:
+        # Nothing to read: a model handed an empty context answers from whatever
+        # else it was told (an earlier turn's answer came back as this one's).
+        return "I couldn't find anything for that search."
 
     context_parts = []
     if tavily_answer:
