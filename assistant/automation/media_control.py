@@ -188,6 +188,49 @@ _CANT = {
 }
 
 
+# "previous" restarts a track that has played for a few seconds, on players that
+# behave that way, and a second press inside that window is not humanly possible
+# by voice. So it is done by observation: call once, watch the title, and call
+# once more only if the title did not change. A slow title is polled for, because
+# calling again on a lag would skip two tracks.
+_SETTLE_SECS = 0.3
+_POLLS = 4
+
+
+async def _title(session) -> str:
+    try:
+        props = await session.try_get_media_properties_async()
+        return (props.title or "").strip()
+    except Exception:
+        return ""
+
+
+async def _title_changed(session, before: str) -> bool:
+    for _ in range(_POLLS):
+        await asyncio.sleep(_SETTLE_SECS)
+        now = await _title(session)
+        if now and now != before:
+            return True
+    return False
+
+
+async def _go_back(session) -> "tuple[bool, str]":
+    """`previous` with the restart case handled. Returns (accepted, reply)."""
+    before = await _title(session)
+    if not await session.try_skip_previous_async():
+        return False, f"That player wouldn't {_CANT['previous']}."
+    if not before or await _title_changed(session, before):
+        return True, _DONE["previous"]          # unreadable title: one call, as asked
+    try:
+        again = await session.try_skip_previous_async()
+    except Exception as e:
+        logger.debug("[media-control] second previous failed: %s", e)
+        again = False
+    if again and await _title_changed(session, before):
+        return True, _DONE["previous"]
+    return True, "Restarted the current track."
+
+
 async def _winrt_current():
     from winsdk.windows.media.control import (
         GlobalSystemMediaTransportControlsSessionManager as SessionManager,
@@ -305,10 +348,13 @@ async def _transport(verb: str, app: str = "", *, sessions_provider=None,
                 reply = f"That player can't {_CANT[verb]}."
         else:
             try:
-                ok = await getattr(target, _CALL[verb])()
+                if verb == "previous":
+                    ok, reply = await _go_back(target)
+                else:
+                    ok = await getattr(target, _CALL[verb])()
+                    reply = _DONE[verb] if ok else f"That player wouldn't {_CANT[verb]}."
             except Exception as e:
                 logger.debug("[media-control] %s failed: %s", verb, e)
-                ok = False
-            reply = _DONE[verb] if ok else f"That player wouldn't {_CANT[verb]}."
+                reply = f"That player wouldn't {_CANT[verb]}."
     logger.info("[media-control] transport %s%s | %s", verb, where, reply)
     return TransportResult(reply)

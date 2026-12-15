@@ -392,3 +392,77 @@ def test_replies_are_plain_sentences_not_log_lines():
     p = FakeSession("a.exe", PAUSED)
     assert go("play", p, current=p).reply == "Playing."
     assert go("pause", FakeSession("a.exe", PAUSED), app="zz").reply.startswith("Nothing was playing")
+
+
+# ─── previous: go back a track by observation, not by assuming a threshold ───
+
+class Tracks(FakeSession):
+    """A player whose first 'previous' restarts the song (`restarts`), and whose
+    title shows up `lag` reads late. `readable=False` hides the title."""
+
+    def __init__(self, queue, restarts=True, lag=0, readable=True):
+        super().__init__("a.exe", PLAYING)
+        self.queue, self.i, self.restarts, self.lag, self.readable = queue, len(queue) - 1, restarts, lag, readable
+        self.shown, self.pending, self.wait, self._restarted = queue[-1], None, 0, False
+
+    async def try_skip_previous_async(self):
+        self.calls.append("previous")
+        if self.restarts and not self._restarted:
+            self._restarted = True                  # position reset, same title
+            return True
+        self._restarted = False
+        self.i = max(0, self.i - 1)
+        self.pending, self.wait = self.queue[self.i], self.lag
+        return True
+
+    async def try_get_media_properties_async(self):
+        if not self.readable:
+            raise OSError("no properties")
+        if self.pending is not None:
+            if self.wait > 0:
+                self.wait -= 1
+            else:
+                self.shown, self.pending = self.pending, None
+        return SimpleNamespace(title=self.shown)
+
+
+@pytest.fixture()
+def _no_settle(monkeypatch):
+    monkeypatch.setattr(mc, "_SETTLE_SECS", 0)
+
+
+def test_previous_goes_back_one_call_when_the_title_changes(_no_settle):
+    s = Tracks(["t1", "t2", "t3"], restarts=False)
+    out = go("previous", s, current=s)
+    assert s.calls == ["previous"] and out.reply == "Went back to the previous track."
+
+
+def test_previous_calls_again_when_the_first_call_only_restarted_the_track(_no_settle):
+    s = Tracks(["t1", "t2", "t3"], restarts=True)
+    out = go("previous", s, current=s)
+    assert s.calls == ["previous", "previous"] and out.reply == "Went back to the previous track."
+
+
+def test_previous_never_calls_more_than_twice_and_says_when_it_only_restarted(_no_settle):
+    s = Tracks(["only"], restarts=True)
+    out = go("previous", s, current=s)
+    assert s.calls == ["previous", "previous"] and out.reply == "Restarted the current track."
+
+
+def test_a_title_that_arrives_late_does_not_trigger_a_second_call(_no_settle):
+    """Over-skipping is the failure to avoid: a slow title is not a restart."""
+    s = Tracks(["t1", "t2", "t3"], restarts=False, lag=2)
+    go("previous", s, current=s)
+    assert s.calls == ["previous"]
+
+
+def test_previous_with_an_unreadable_title_is_a_single_call(_no_settle):
+    s = Tracks(["t1", "t2"], restarts=True, readable=False)
+    out = go("previous", s, current=s)
+    assert s.calls == ["previous"] and out.reply == "Went back to the previous track."
+
+
+def test_next_is_never_observed_or_repeated(_no_settle):
+    s = FakeSession("a.exe", PLAYING)
+    go("next", s, current=s)
+    assert s.calls == ["next"]
