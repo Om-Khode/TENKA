@@ -367,6 +367,17 @@ _MIN_ENTITY_CONFIDENCE = 0.6
 # user_msg is the source-of-truth modality; tenka_resp is reinforcement.
 _TENKA_RESP_CONFIDENCE_FACTOR = 0.7
 
+# What only TENKA has said is a guess about the user, not knowledge of them:
+# an entity or fact still sourced "tenka_resp" is stored but never shown to a
+# model as context. The user mentioning it promotes it (see the repo's upsert).
+# Without this, a reply's passing "project" was handed back as the user's own
+# project on a later turn, and the model made up its details (KI-73).
+_UNCONFIRMED_SOURCE = "tenka_resp"
+
+
+def _is_unconfirmed(row: dict | None) -> bool:
+    return bool(row) and row.get("source") == _UNCONFIRMED_SOURCE
+
 
 def _adjust_confidence(raw, source: str, default: float = 1.0) -> float:
     try:
@@ -550,6 +561,8 @@ def build_kg_context(
     for m in mentions:
         rows = repo.find_entities_by_name(m)
         for r in rows:
+            if _is_unconfirmed(r):
+                continue
             if r["id"] not in seen:
                 seen.add(r["id"])
                 resolved_ids.append(r["id"])
@@ -590,12 +603,13 @@ def _extract_mentions(text: str) -> list[str]:
 
 def _format_entity_block(ctx: dict, now: datetime | None = None) -> str:
     ent = ctx.get("entity")
-    if ent is None:
+    if ent is None or _is_unconfirmed(ent):
         return ""
     if now is None:
         now = datetime.now()
-    facts = ctx.get("facts", [])
-    neighbors = ctx.get("neighbors", [])
+    facts = [f for f in ctx.get("facts", []) if not _is_unconfirmed(f)]
+    neighbors = [n for n in ctx.get("neighbors", [])
+                 if not _is_unconfirmed(n.get("entity"))]
     commitments = ctx.get("commitments", [])
     parts: list[str] = []
     for f in facts:
@@ -687,7 +701,8 @@ async def expand_multi_hop(
             stopped = "no_follow_up"
             break
         rows = repo.find_entities_by_name(follow_up_name)
-        next_frontier = [r["id"] for r in rows if r["id"] not in visited]
+        next_frontier = [r["id"] for r in rows
+                         if r["id"] not in visited and not _is_unconfirmed(r)]
         if not next_frontier:
             stopped = "unresolvable"
             break
