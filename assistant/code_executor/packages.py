@@ -20,6 +20,7 @@ TIER2_ALLOWED_PACKAGES = frozenset({
     "neonize",
     "kociemba",
     "opencv-python", "numpy", "pillow",
+    "wordfreq",
 })
 
 # ─── Package name → import name (when they differ) ────────────────────────
