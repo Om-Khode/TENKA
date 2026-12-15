@@ -1001,3 +1001,16 @@ Full entry: [TENKA_Known_Issues_Archive.md](./TENKA_Known_Issues_Archive.md) (se
 **Root cause:** `script_packages.json` ships no word list.
 
 **Shape of a fix:** decide whether Tier 2 may fetch a public word list, or whether to ship one as a fact in the script's folder (`facts.py`).
+
+---
+
+## KI-73: An entity extracted from TENKA's own reply comes back as a fact about the user
+
+**Priority:** Medium
+**Discovered:** 2026-12-15, live test
+
+**Symptom:** a trivia question was answered with an unprompted remark about "that project sitting around with the exact same name". Asked what it meant, TENKA described the project in detail (what it does, when it was started, when it was last touched). None of it existed. Each turn then stored the invented detail as a new entity.
+
+**Root cause:** the knowledge-graph extractor reads TENKA's own replies as well as the user's (`source=tenka_resp`) and stores what it finds at full confidence. A `project` entity created that way six days earlier was supplied as context on a later turn, and the persona prompt invites remarks about the user's work. The model then filled in details, and the extractor stored those too, so the loop feeds itself.
+
+**Shape of a fix:** do not extract entities or facts from TENKA's own text, or store them as unconfirmed and never supply an unconfirmed entity as context. Related: KI-71, KI-70.

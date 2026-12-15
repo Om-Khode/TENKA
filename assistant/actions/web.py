@@ -101,12 +101,7 @@ async def _web_search_body(params: dict, llm_response: str, bridge,
     # "today" means nothing to a search engine; the date a page carries does.
     # The synthesis prompt keeps the user's own words.
     from ..core.datetime_utils import anchor_relative_day
-    anchored = anchor_relative_day(query)
-    search_query = anchored.query if anchored else query
-    # A week-wide window ranked older pages above today's; a day-wide one did
-    # not. Tomorrow's pages cannot exist yet, so it gets the date alone.
-    window = {0: "day", -1: "week"}.get(anchored.offset) if anchored else None
-    recency = {"time_range": window} if window else {}
+    search_query = anchor_relative_day(query) or query
 
     # — Step 1: Search via Tavily with key rotation —
     search_result = None
@@ -122,27 +117,19 @@ async def _web_search_body(params: dict, llm_response: str, bridge,
         current_key = _current_tavily_key
         try:
             def _do_search(api_key=current_key):
-                def _post(extra: dict) -> dict:
-                    response = req.post(
-                        "https://api.tavily.com/search",
-                        json={
-                            "api_key": api_key,
-                            "query": search_query,
-                            "max_results": 3,
-                            "search_depth": "basic",
-                            "include_answer": True,
-                            **extra,
-                        },
-                        timeout=10,
-                    )
-                    response.raise_for_status()
-                    return response.json()
-
-                found = _post(recency)
-                # A recency window can leave nothing; an old page beats none.
-                if recency and not found.get("results"):
-                    found = _post({})
-                return found
+                response = req.post(
+                    "https://api.tavily.com/search",
+                    json={
+                        "api_key": api_key,
+                        "query": search_query,
+                        "max_results": 3,
+                        "search_depth": "basic",
+                        "include_answer": True,
+                    },
+                    timeout=10,
+                )
+                response.raise_for_status()
+                return response.json()
 
             loop = asyncio.get_running_loop()
             search_result = await loop.run_in_executor(None, _do_search)
