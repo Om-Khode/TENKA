@@ -177,9 +177,10 @@ _CONTROL = {
     "play": "is_play_enabled", "stop": "is_stop_enabled", "next": "is_next_enabled",
     "previous": "is_previous_enabled", "toggle": "is_play_pause_toggle_enabled",
 }
+# Spoken as written: plain sentences, built from what Windows reported.
 _DONE = {
-    "play": "playing", "toggle": "toggled playback", "stop": "stopped",
-    "next": "skipped to the next track", "previous": "went back to the previous track",
+    "play": "Playing.", "toggle": "Toggled.", "stop": "Stopped.",
+    "next": "Skipped to the next track.", "previous": "Went back to the previous track.",
 }
 _CANT = {
     "play": "play", "toggle": "pause or resume", "stop": "stop",
@@ -225,12 +226,12 @@ def _pick(candidates: list, sessions: list, current, app: str):
 async def _pause_one(session) -> str:
     try:
         if _status(session) != _PLAYING:
-            return "pause: nothing was playing"
+            return "Nothing was playing."
         if await session.try_pause_async():
-            return "paused 1 media session"
+            return "Paused."
     except Exception as e:
         logger.debug("[media-control] pause failed: %s", e)
-    return "that player refused to pause"
+    return "That player wouldn't pause."
 
 
 async def transport(verb: str, app: str = "", *, sessions_provider=None,
@@ -284,29 +285,30 @@ async def _transport(verb: str, app: str = "", *, sessions_provider=None,
             except Exception as e:
                 logger.debug("[media-control] pause failed: %s", e)
         if done:
-            reply = f"paused {done} media session{'s' if done != 1 else ''}"
+            reply = "Paused." if done == 1 else f"Paused {done} players."
         elif attempted:
-            reply = "that player refused to pause"     # it was playing; it said no
+            reply = "That player wouldn't pause."      # it was playing; it said no
         else:
-            reply = f"pause: nothing was playing{where}"
+            reply = f"Nothing was playing{' in ' + app if app else ''}."
     else:
         current = await current_provider() if current_provider else await _winrt_current()
         target = _pick(candidates, sessions, current, app)
         if target is None:
-            reply = f"no {app} player found"
+            reply = (f"I can't find a {app} player. "
+                     "In a browser, drop the name and just say the command.")
         elif verb == "play" and _status(target) == _PLAYING:
-            reply = "already playing"
+            reply = "It's already playing."
         elif not _offers(target, verb):
             if verb == "stop":
                 reply = await _pause_one(target)       # what "stop the video" means in practice
             else:
-                reply = f"that player can't {_CANT[verb]}"
+                reply = f"That player can't {_CANT[verb]}."
         else:
             try:
                 ok = await getattr(target, _CALL[verb])()
             except Exception as e:
                 logger.debug("[media-control] %s failed: %s", verb, e)
                 ok = False
-            reply = _DONE[verb] if ok else f"that player refused to {_CANT[verb]}"
+            reply = _DONE[verb] if ok else f"That player wouldn't {_CANT[verb]}."
     logger.info("[media-control] transport %s%s | %s", verb, where, reply)
     return TransportResult(reply)

@@ -300,7 +300,7 @@ def test_an_operation_the_player_does_not_offer_is_reported_not_called(verb, dis
 def test_stop_falls_back_to_pause_when_the_player_cannot_stop_and_says_so():
     s = FakeSession("a.exe", PLAYING, disabled=("is_stop_enabled",))
     out = go("stop", s, current=s)
-    assert s.calls == ["pause"] and out.reply.startswith("paused")
+    assert s.calls == ["pause"] and out.reply.startswith("Paused")
 
 
 def test_stop_calls_stop_when_the_player_offers_it():
@@ -314,7 +314,7 @@ def test_a_player_that_refuses_is_not_reported_as_success():
         async def try_skip_next_async(self):
             return False
     s = Refuses("a.exe", PLAYING)
-    assert "refused" in go("next", s, current=s).reply
+    assert "wouldn't" in go("next", s, current=s).reply
 
 
 def test_play_on_something_already_playing_says_so_without_calling():
@@ -327,6 +327,7 @@ def test_a_named_app_with_no_matching_session_is_an_honest_result_not_blind():
     s = FakeSession("firefox.exe", PLAYING)
     out = go("play", s, app="nonexistent", current=s)
     assert s.calls == [] and not out.blind and "nonexistent" in out.reply
+    assert "browser" in out.reply, "a browser player has no name of its own; say what works"
 
 
 def test_zero_sessions_is_blind_and_names_the_fallback_in_the_log(caplog):
@@ -339,7 +340,7 @@ def test_zero_sessions_is_blind_and_names_the_fallback_in_the_log(caplog):
 
 def test_sessions_that_are_all_idle_are_not_blind():
     out = go("pause", FakeSession("a.exe", PAUSED))
-    assert not out.blind and out.reply.startswith("pause: nothing was playing")
+    assert not out.blind and out.reply.startswith("Nothing was playing")
 
 
 def test_unreadable_sessions_are_reported_by_transport_too():
@@ -360,7 +361,7 @@ def test_a_player_that_refuses_pause_is_not_reported_as_nothing_playing():
         async def try_pause_async(self):
             return False
     out = go("pause", Refuses("a.exe", PLAYING))
-    assert "refused" in out.reply and "nothing was playing" not in out.reply
+    assert "wouldn't" in out.reply and "Nothing was playing" not in out.reply
 
 
 def test_pause_counts_only_the_sessions_that_paused():
@@ -368,7 +369,7 @@ def test_pause_counts_only_the_sessions_that_paused():
         async def try_pause_async(self):
             return False
     ok = FakeSession("b.exe", PLAYING)
-    assert go("pause", Refuses("a.exe", PLAYING), ok).reply == "paused 1 media session"
+    assert go("pause", Refuses("a.exe", PLAYING), ok).reply == "Paused."
 
 
 def test_a_failure_reading_the_current_session_is_blind_not_an_exception():
@@ -378,3 +379,16 @@ def test_a_failure_reading_the_current_session_is_blind_not_an_exception():
     out = asyncio.run(mc.transport("next", "", sessions_provider=_provider(s),
                                    current_provider=boom))
     assert out.blind and s.calls == []
+
+
+def test_replies_are_plain_sentences_not_log_lines():
+    ff, sp = FakeSession("a.exe", PLAYING), FakeSession("b.exe", PLAYING)
+    assert go("pause", ff).reply == "Paused."
+    assert go("pause", FakeSession("a.exe", PLAYING), FakeSession("b.exe", PLAYING)).reply == "Paused 2 players."
+    for verb, want in (("next", "Skipped to the next track."), ("stop", "Stopped."),
+                       ("toggle", "Toggled.")):
+        s = FakeSession("a.exe", PLAYING)
+        assert go(verb, s, current=s).reply == want
+    p = FakeSession("a.exe", PAUSED)
+    assert go("play", p, current=p).reply == "Playing."
+    assert go("pause", FakeSession("a.exe", PAUSED), app="zz").reply.startswith("Nothing was playing")
