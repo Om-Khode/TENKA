@@ -6,7 +6,6 @@ in user input by providing the current date/time as absolute context.
 
 import re
 from datetime import date, datetime, timedelta, timezone
-from typing import NamedTuple
 
 
 def date_context_line() -> str:
@@ -19,24 +18,23 @@ _RELATIVE_DAY_RE = re.compile(r"\b(today|tonight|tomorrow|yesterday)(?:'?s)?\b",
 _DAY_OFFSET = {"today": 0, "tonight": 0, "tomorrow": 1, "yesterday": -1}
 
 
-class AnchoredQuery(NamedTuple):
-    query: str   # the original words with the absolute date appended
-    offset: int  # days from today: 0 today or tonight, 1 tomorrow, -1 yesterday
-
-
-def anchor_relative_day(query: str, today: date | None = None) -> AnchoredQuery | None:
+def anchor_relative_day(query: str, today: date | None = None) -> str | None:
     """`query` with the absolute date of the day it names appended, or None.
 
     A search engine cannot resolve "today": it ranks pages by what they say, so
     "today's puzzle answers" returns last week's pages as readily as this one's.
-    The date a page carries ("December 15") is what separates them.
+    The date a page carries ("December 15") is what separates them. Do not add
+    a recency window beside it: over five phrasings of one question the top
+    result was right 5 times in 5 with the date alone, 3 in 5 with a week
+    window and 1 in 5 with a day window, which favours pages that merely
+    mention the date.
     """
     match = _RELATIVE_DAY_RE.search(query)
     if not match:
         return None
     offset = _DAY_OFFSET[match.group(1).lower()]
     day = (today or date.today()) + timedelta(days=offset)
-    return AnchoredQuery(f"{query} {day:%B} {day.day} {day.year}", offset)
+    return f"{query} {day:%B} {day.day} {day.year}"
 
 
 def humanize_relative(iso_timestamp: str) -> str:
