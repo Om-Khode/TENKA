@@ -166,6 +166,15 @@ def test_plain_query_prompt_has_no_date_instruction(posts, monkeypatch):
     assert "ignore the rest" not in _synthesis_prompt("who wrote hamlet", monkeypatch, posts)
 
 
+from datetime import timedelta  # noqa: E402
+
+# The handler uses the real clock, so these tests build their page titles from it.
+NOW = date.today()
+TODAY_MD = f"{NOW:%B} {NOW.day}"
+RIGHT_DAY = NOW.strftime("%A")
+WRONG_DAY = (NOW + timedelta(days=1)).strftime("%A")
+
+
 # ─── Pages about another day ──────────────────────────────────────────────
 
 from assistant.core.datetime_utils import names_another_day  # noqa: E402
@@ -196,9 +205,9 @@ def test_a_page_with_no_contrary_cue_is_kept(title, url):
 def _two_pages(posts):
     _, replies = posts
     replies.append({"results": [
-        {"title": "Answer for Sunday, December 15", "content": "STALE-ANSWER",
+        {"title": f"Answer for {WRONG_DAY}, {TODAY_MD}", "content": "STALE-ANSWER",
          "url": "https://a.example/old"},
-        {"title": "Answer for Tuesday, December 15, 2026", "content": "FRESH-ANSWER",
+        {"title": f"Answer for {RIGHT_DAY}, {TODAY_MD}, {NOW.year}", "content": "FRESH-ANSWER",
          "url": "https://a.example/new"},
     ]})
 
@@ -213,7 +222,7 @@ def test_dated_query_drops_pages_about_another_day(posts):
 def test_dated_query_with_only_stale_pages_gives_the_model_nothing_to_mistake(posts):
     _, replies = posts
     replies.append({"results": [
-        {"title": "Answer for Sunday, December 15", "content": "STALE-ANSWER",
+        {"title": f"Answer for {WRONG_DAY}, {TODAY_MD}", "content": "STALE-ANSWER",
          "url": "https://a.example/old"}]})
     assert "STALE-ANSWER" not in _search("today puzzle answers")
 
@@ -257,10 +266,10 @@ def test_a_weekday_beside_a_different_date_in_the_text_is_not_held_against_the_p
 def test_handler_drops_a_page_whose_text_shows_another_year(posts):
     _, replies = posts
     replies.append({"results": [
-        {"title": "Today's answer and hint for December 15", "url": "https://a.example/old",
-         "content": "# Hint and answer #909 for Friday, December 15 STALE-ANSWER"},
-        {"title": "Today's answer for December 15", "url": "https://a.example/new",
-         "content": "# Answer for Tuesday, December 15 FRESH-ANSWER"},
+        {"title": f"Today's answer and hint for {TODAY_MD}", "url": "https://a.example/old",
+         "content": f"# Hint and answer #909 for {WRONG_DAY}, {TODAY_MD} STALE-ANSWER"},
+        {"title": f"Today's answer for {TODAY_MD}", "url": "https://a.example/new",
+         "content": f"# Answer for {RIGHT_DAY}, {TODAY_MD} FRESH-ANSWER"},
     ]})
     context = _search("today puzzle answers")
     assert "FRESH-ANSWER" in context and "STALE-ANSWER" not in context
@@ -271,9 +280,9 @@ def test_undated_pages_are_left_out_when_others_state_the_year(posts):
     separates it, so the pages that positively show this year win."""
     _, replies = posts
     replies.append({"results": [
-        {"title": "Answer for December 15", "url": "https://a.example/undated",
+        {"title": f"Answer for {TODAY_MD}", "url": "https://a.example/undated",
          "content": "UNDATED-ANSWER"},
-        {"title": "Answer for December 15, 2026", "url": "https://a.example/dated",
+        {"title": f"Answer for {TODAY_MD}, {NOW.year}", "url": "https://a.example/dated",
          "content": "DATED-ANSWER"},
     ]})
     context = _search("today puzzle answers")
@@ -283,6 +292,42 @@ def test_undated_pages_are_left_out_when_others_state_the_year(posts):
 def test_undated_pages_are_kept_when_none_states_the_year(posts):
     _, replies = posts
     replies.append({"results": [
-        {"title": "Answer for December 15", "url": "https://a.example/undated",
+        {"title": f"Answer for {TODAY_MD}", "url": "https://a.example/undated",
          "content": "UNDATED-ANSWER"}]})
     assert "UNDATED-ANSWER" in _search("today puzzle answers")
+
+
+# ─── Nothing to read ──────────────────────────────────────────────────────
+
+def test_empty_search_is_reported_not_answered_from_memory(posts, monkeypatch):
+    """With no results the model has only the question and whatever else it was
+    told, and answers from that. The handler must say nothing was found."""
+    from assistant.llm import contracts
+    called: list[str] = []
+
+    async def fake(prompt, **_k):
+        called.append(prompt)
+        return "AN-INVENTED-ANSWER"
+
+    monkeypatch.setattr(contracts, "ask_for_synthesis", fake)
+    _, replies = posts
+    replies.append({"results": []})
+    out = asyncio.run(web._web_search_body(
+        {"query": "today puzzle answers"}, "", None, False, query="today puzzle answers"))
+    assert called == [], "synthesis ran with nothing to read"
+    assert "couldn't find" in out
+
+
+def test_a_dated_search_whose_pages_are_all_filtered_is_reported_the_same_way(posts, monkeypatch):
+    from assistant.llm import contracts
+
+    async def fake(prompt, **_k):
+        raise AssertionError("synthesis ran with nothing to read")
+
+    monkeypatch.setattr(contracts, "ask_for_synthesis", fake)
+    _, replies = posts
+    replies.append({"results": [
+        {"title": f"Answer for {WRONG_DAY}, {TODAY_MD}", "content": "STALE", "url": "https://a.example/x"}]})
+    out = asyncio.run(web._web_search_body(
+        {"query": "today puzzle answers"}, "", None, False, query="today puzzle answers"))
+    assert "couldn't find" in out
