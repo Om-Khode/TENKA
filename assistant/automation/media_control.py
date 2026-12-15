@@ -28,6 +28,7 @@ import asyncio
 import json
 import logging
 import subprocess
+from dataclasses import dataclass
 
 logger = logging.getLogger("event_bus.media_control")
 
@@ -37,6 +38,11 @@ _PLAYING = 4  # Windows.Media.Control.GlobalSystemMediaTransportControlsSessionP
 _paused: set[str] = set()
 
 VERBS = frozenset({"pause", "resume"})
+
+# What a person can ask for, as opposed to what a monitor installs. `play` is
+# not `resume`: it acts on the current session whether or not this module ever
+# paused it, because the person who says "play" is the one who paused it.
+TRANSPORT_VERBS = frozenset({"pause", "play", "toggle", "stop", "next", "previous"})
 
 
 # app id (lower-cased) -> display name (lower-cased). Filled on first need.
@@ -148,3 +154,141 @@ async def apply(command: str, sessions_provider=None, names_provider=None) -> st
     # that matches nothing can be told apart from nothing playing.
     logger.info("[media-control] %s | sessions: %s", result, ", ".join(seen) or "none")
     return result
+
+
+# ─── Transport: a person's command, one session at a time ────────────────────
+
+@dataclass(frozen=True)
+class TransportResult:
+    """`blind` is true only when Windows reported **no sessions at all** -- a
+    player that registers none. The caller falls back to its old route then,
+    because "nothing was playing" would be a claim this module cannot make."""
+    reply: str
+    blind: bool = False
+
+
+_CALL = {
+    "pause": "try_pause_async", "play": "try_play_async", "stop": "try_stop_async",
+    "next": "try_skip_next_async", "previous": "try_skip_previous_async",
+    "toggle": "try_toggle_play_pause_async",
+}
+# The player's own statement of what it supports, checked before calling.
+_CONTROL = {
+    "play": "is_play_enabled", "stop": "is_stop_enabled", "next": "is_next_enabled",
+    "previous": "is_previous_enabled", "toggle": "is_play_pause_toggle_enabled",
+}
+_DONE = {
+    "play": "playing", "toggle": "toggled playback", "stop": "stopped",
+    "next": "skipped to the next track", "previous": "went back to the previous track",
+}
+_CANT = {
+    "play": "play", "toggle": "pause or resume", "stop": "stop",
+    "next": "skip to the next track", "previous": "go back to the previous track",
+}
+
+
+async def _winrt_current():
+    from winsdk.windows.media.control import (
+        GlobalSystemMediaTransportControlsSessionManager as SessionManager,
+    )
+    manager = await SessionManager.request_async()
+    return manager.get_current_session()
+
+
+def _status(session) -> "int | None":
+    try:
+        return int(session.get_playback_info().playback_status)
+    except Exception:
+        return None
+
+
+def _offers(session, verb: str) -> bool:
+    """False only when the player says it cannot. A session that will not say is
+    given the benefit of the doubt: the call itself reports failure."""
+    try:
+        return bool(getattr(session.get_playback_info().controls, _CONTROL[verb]))
+    except Exception:
+        return True
+
+
+def _pick(candidates: list, sessions: list, current, app: str):
+    """The one session a single-target verb acts on. Never more than one."""
+    if app:
+        playing = [s for s in candidates if _status(s) == _PLAYING]
+        return (playing or candidates or [None])[0]
+    if current is not None:
+        return current
+    playing = [s for s in sessions if _status(s) == _PLAYING]
+    return (playing or sessions)[0]
+
+
+async def _pause_one(session) -> str:
+    try:
+        if _status(session) != _PLAYING:
+            return "pause: nothing was playing"
+        if await session.try_pause_async():
+            return "paused 1 media session"
+    except Exception as e:
+        logger.debug("[media-control] pause failed: %s", e)
+    return "that player refused to pause"
+
+
+async def transport(verb: str, app: str = "", *, sessions_provider=None,
+                    names_provider=None, current_provider=None) -> TransportResult:
+    """Run one transport command and report what Windows said happened.
+
+    `pause` stops every matching session that is playing. Every other verb acts
+    on exactly one: Windows' current session, or -- when an app is named -- the
+    matching one that is playing. The reply is built from what the calls
+    returned and is never rewritten by a model. The seams are for tests."""
+    verb, app = (verb or "").strip().lower(), (app or "").strip().lower()
+    if verb not in TRANSPORT_VERBS:
+        return TransportResult(f"media_control: unknown command {verb!r}")
+    try:
+        sessions = await (sessions_provider or _winrt_sessions)()
+    except Exception as e:
+        logger.warning("[media-control] could not read media sessions: %s", e)
+        return TransportResult(f"could not read media sessions: {type(e).__name__}", blind=True)
+    if not sessions:
+        logger.info("[media-control] %s: Windows reports no media sessions; "
+                    "falling back to the existing route", verb)
+        return TransportResult("no media sessions", blind=True)
+
+    names = await (names_provider or _app_names)() if app else {}
+    candidates = [s for s in sessions
+                  if not app or app in (s.source_app_user_model_id or "").lower()
+                  or app in _display_name(s.source_app_user_model_id or "", names)]
+    where = f" for {app!r}" if app else ""
+
+    if verb == "pause":
+        done = 0
+        for s in candidates:
+            if _status(s) != _PLAYING:
+                continue
+            try:
+                done += 1 if await s.try_pause_async() else 0
+            except Exception as e:
+                logger.debug("[media-control] pause failed: %s", e)
+        reply = (f"paused {done} media session{'s' if done != 1 else ''}" if done
+                 else f"pause: nothing was playing{where}")
+    else:
+        current = await current_provider() if current_provider else await _winrt_current()
+        target = _pick(candidates, sessions, current, app)
+        if target is None:
+            reply = f"no {app} player found"
+        elif verb == "play" and _status(target) == _PLAYING:
+            reply = "already playing"
+        elif not _offers(target, verb):
+            if verb == "stop":
+                reply = await _pause_one(target)       # what "stop the video" means in practice
+            else:
+                reply = f"that player can't {_CANT[verb]}"
+        else:
+            try:
+                ok = await getattr(target, _CALL[verb])()
+            except Exception as e:
+                logger.debug("[media-control] %s failed: %s", verb, e)
+                ok = False
+            reply = _DONE[verb] if ok else f"that player refused to {_CANT[verb]}"
+    logger.info("[media-control] transport %s%s | %s", verb, where, reply)
+    return TransportResult(reply)

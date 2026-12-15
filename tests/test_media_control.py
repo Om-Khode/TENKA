@@ -12,14 +12,21 @@ from assistant.automation import media_control as mc
 PLAYING, PAUSED = 4, 5
 
 
+_CONTROLS = ("is_play_enabled", "is_pause_enabled", "is_stop_enabled", "is_next_enabled",
+             "is_previous_enabled", "is_play_pause_toggle_enabled")
+
+
 class FakeSession:
-    def __init__(self, app_id, status):
+    """`disabled=("is_next_enabled",)` makes the player decline that operation."""
+
+    def __init__(self, app_id, status, disabled=()):
         self.source_app_user_model_id = app_id
         self.status = status
         self.calls = []
+        self.controls = SimpleNamespace(**{c: c not in disabled for c in _CONTROLS})
 
     def get_playback_info(self):
-        return SimpleNamespace(playback_status=self.status)
+        return SimpleNamespace(playback_status=self.status, controls=self.controls)
 
     async def try_pause_async(self):
         self.calls.append("pause")
@@ -29,6 +36,24 @@ class FakeSession:
     async def try_play_async(self):
         self.calls.append("play")
         self.status = PLAYING
+        return True
+
+    async def try_stop_async(self):
+        self.calls.append("stop")
+        self.status = PAUSED
+        return True
+
+    async def try_skip_next_async(self):
+        self.calls.append("next")
+        return True
+
+    async def try_skip_previous_async(self):
+        self.calls.append("previous")
+        return True
+
+    async def try_toggle_play_pause_async(self):
+        self.calls.append("toggle")
+        self.status = PAUSED if self.status == PLAYING else PLAYING
         return True
 
 
@@ -190,3 +215,138 @@ class TestOrdering:
         bus._enqueue_media_control("resume")
         assert done.wait(5)
         assert order == ["pause", "resume"]
+
+
+# ─── transport(): what a person says, as opposed to what a monitor installs ───
+
+def go(verb, *sessions, app="", current=None, names=None):
+    async def _names():
+        return names or {}
+
+    async def _current():
+        return current
+    return asyncio.run(asyncio.wait_for(
+        mc.transport(verb, app, sessions_provider=_provider(*sessions),
+                     names_provider=_names, current_provider=_current), 5))
+
+
+def test_the_transport_verbs_are_the_ones_the_parser_will_use():
+    assert mc.TRANSPORT_VERBS == {"pause", "play", "toggle", "stop", "next", "previous"}
+    assert mc.VERBS == {"pause", "resume"}, "the monitor contract must not change"
+
+
+def test_play_restarts_a_session_the_user_paused_by_hand():
+    """`_paused` is empty: nobody here paused it. Monitor `resume` would refuse."""
+    s = FakeSession("firefox.exe", PAUSED)
+    out = go("play", s, current=s)
+    assert s.calls == ["play"] and not mc._paused
+    assert not out.reply.startswith("play: ") and not out.blind
+
+
+def test_play_does_not_touch_the_set_resume_depends_on():
+    ours, other = FakeSession("a.exe", PLAYING), FakeSession("b.exe", PAUSED)
+    run("pause", ours)
+    before = set(mc._paused)
+    go("play", ours, other, current=other)
+    assert mc._paused == before
+
+
+def test_pause_with_an_app_leaves_another_playing_app_alone():
+    ff, sp = FakeSession("firefox.exe", PLAYING), FakeSession("spotify.exe", PLAYING)
+    go("pause", ff, sp, app="firefox")
+    assert ff.calls == ["pause"] and sp.calls == []
+
+
+def test_pause_without_an_app_pauses_everything_playing():
+    ff, sp, idle = (FakeSession("firefox.exe", PLAYING), FakeSession("spotify.exe", PLAYING),
+                    FakeSession("other.exe", PAUSED))
+    go("pause", ff, sp, idle)
+    assert ff.calls == ["pause"] and sp.calls == ["pause"] and idle.calls == []
+
+
+@pytest.mark.parametrize("verb", ["play", "next", "previous", "stop", "toggle"])
+def test_a_single_target_verb_calls_exactly_one_session_the_current_one(verb):
+    a, b = FakeSession("a.exe", PAUSED), FakeSession("b.exe", PLAYING if verb != "play" else PAUSED)
+    go(verb, a, b, current=b)
+    assert a.calls == [] and len(b.calls) == 1
+
+
+@pytest.mark.parametrize("verb", ["play", "next", "previous", "stop", "toggle"])
+def test_a_named_app_picks_the_matching_session_not_the_current_one(verb):
+    ff, sp = FakeSession("firefox.exe", PLAYING if verb != "play" else PAUSED), FakeSession("spotify.exe", PLAYING)
+    go(verb, ff, sp, app="firefox", current=sp)
+    assert sp.calls == [] and len(ff.calls) == 1
+
+
+def test_a_named_app_prefers_the_matching_session_that_is_playing():
+    idle, live = FakeSession("firefox.exe", PAUSED), FakeSession("firefox-2.exe", PLAYING)
+    go("next", idle, live, app="firefox", current=None)
+    assert idle.calls == [] and live.calls == ["next"]
+
+
+@pytest.mark.parametrize("verb,disabled", [("next", "is_next_enabled"),
+                                           ("previous", "is_previous_enabled"),
+                                           ("play", "is_play_enabled")])
+def test_an_operation_the_player_does_not_offer_is_reported_not_called(verb, disabled):
+    s = FakeSession("a.exe", PAUSED if verb == "play" else PLAYING, disabled=(disabled,))
+    out = go(verb, s, current=s)
+    assert s.calls == [], "called an operation the player said it cannot do"
+    assert "can't" in out.reply and not out.blind
+
+
+def test_stop_falls_back_to_pause_when_the_player_cannot_stop_and_says_so():
+    s = FakeSession("a.exe", PLAYING, disabled=("is_stop_enabled",))
+    out = go("stop", s, current=s)
+    assert s.calls == ["pause"] and out.reply.startswith("paused")
+
+
+def test_stop_calls_stop_when_the_player_offers_it():
+    s = FakeSession("a.exe", PLAYING)
+    go("stop", s, current=s)
+    assert s.calls == ["stop"]
+
+
+def test_a_player_that_refuses_is_not_reported_as_success():
+    class Refuses(FakeSession):
+        async def try_skip_next_async(self):
+            return False
+    s = Refuses("a.exe", PLAYING)
+    assert "refused" in go("next", s, current=s).reply
+
+
+def test_play_on_something_already_playing_says_so_without_calling():
+    s = FakeSession("a.exe", PLAYING)
+    out = go("play", s, current=s)
+    assert s.calls == [] and "already" in out.reply
+
+
+def test_a_named_app_with_no_matching_session_is_an_honest_result_not_blind():
+    s = FakeSession("firefox.exe", PLAYING)
+    out = go("play", s, app="nonexistent", current=s)
+    assert s.calls == [] and not out.blind and "nonexistent" in out.reply
+
+
+def test_zero_sessions_is_blind_and_names_the_fallback_in_the_log(caplog):
+    import logging
+    with caplog.at_level(logging.INFO, logger="event_bus.media_control"):
+        out = go("pause")
+    assert out.blind
+    assert "falling back" in caplog.text
+
+
+def test_sessions_that_are_all_idle_are_not_blind():
+    out = go("pause", FakeSession("a.exe", PAUSED))
+    assert not out.blind and out.reply.startswith("pause: nothing was playing")
+
+
+def test_unreadable_sessions_are_reported_by_transport_too():
+    async def boom():
+        raise OSError("no winrt")
+    out = asyncio.run(mc.transport("pause", "", sessions_provider=boom))
+    assert out.reply.startswith("could not read media sessions") and out.blind
+
+
+def test_an_unknown_transport_verb_does_nothing():
+    s = FakeSession("a.exe", PLAYING)
+    out = go("explode", s, current=s)
+    assert s.calls == [] and "unknown" in out.reply
