@@ -141,7 +141,7 @@ def test_plain_query_keeps_the_short_cut(posts):
 def test_dated_query_looks_at_more_pages(posts):
     sent, _ = posts
     _search("today puzzle answers")
-    assert sent[0]["max_results"] == 5
+    assert sent[0]["max_results"] == 8
 
 
 def _synthesis_prompt(query: str, monkeypatch, posts) -> str:
@@ -164,3 +164,125 @@ def test_dated_query_tells_the_model_to_ignore_other_dates(posts, monkeypatch):
 
 def test_plain_query_prompt_has_no_date_instruction(posts, monkeypatch):
     assert "ignore the rest" not in _synthesis_prompt("who wrote hamlet", monkeypatch, posts)
+
+
+# ─── Pages about another day ──────────────────────────────────────────────
+
+from assistant.core.datetime_utils import names_another_day  # noqa: E402
+
+TUESDAY = date(2026, 12, 15)
+
+
+@pytest.mark.parametrize("title, url", [
+    ("Wordle hint and answer for Sunday, December 15 | Site", "https://a.example/x"),
+    ("Hints for Sunday 15th December", "https://a.example/x"),
+    ("Answers for Monday, December 15 2025", "https://a.example/x"),
+    ("Today's answer", "https://a.example/answers-2024-12-15"),
+])
+def test_a_page_that_shows_another_day_is_recognised(title, url):
+    assert names_another_day(title, url, TUESDAY)
+
+
+@pytest.mark.parametrize("title, url", [
+    ("Answers for Tuesday, December 15", "https://a.example/x"),
+    ("Strands answers December 15, 2026", "https://a.example/2026-12-15"),
+    ("Today's puzzle answers", "https://a.example/x"),
+    ("December 15, 2026 answer, with the 2025 one for comparison", "https://a.example/x"),
+])
+def test_a_page_with_no_contrary_cue_is_kept(title, url):
+    assert not names_another_day(title, url, TUESDAY)
+
+
+def _two_pages(posts):
+    _, replies = posts
+    replies.append({"results": [
+        {"title": "Answer for Sunday, December 15", "content": "STALE-ANSWER",
+         "url": "https://a.example/old"},
+        {"title": "Answer for Tuesday, December 15, 2026", "content": "FRESH-ANSWER",
+         "url": "https://a.example/new"},
+    ]})
+
+
+def test_dated_query_drops_pages_about_another_day(posts):
+    _two_pages(posts)
+    context = _search("today puzzle answers")
+    assert "FRESH-ANSWER" in context
+    assert "STALE-ANSWER" not in context
+
+
+def test_dated_query_with_only_stale_pages_gives_the_model_nothing_to_mistake(posts):
+    _, replies = posts
+    replies.append({"results": [
+        {"title": "Answer for Sunday, December 15", "content": "STALE-ANSWER",
+         "url": "https://a.example/old"}]})
+    assert "STALE-ANSWER" not in _search("today puzzle answers")
+
+
+def test_plain_query_does_not_filter_pages_by_date(posts):
+    """History questions legitimately return old pages."""
+    _two_pages(posts)
+    context = _search("what happened on Sunday December 15")
+    assert "STALE-ANSWER" in context and "FRESH-ANSWER" in context
+
+
+def test_a_title_dated_to_another_day_is_recognised():
+    assert names_another_day("Answers for December 14", "https://a.example/x", TUESDAY)
+    assert names_another_day("Answers for Dec. 14, No. 1016", "https://a.example/x", TUESDAY)
+    assert names_another_day("Hints for 14th of December", "https://a.example/x", TUESDAY)
+
+
+def test_a_title_naming_the_day_among_others_is_kept():
+    assert not names_another_day("Answers for Dec. 14 and Dec. 15", "https://a.example/x", TUESDAY)
+
+
+def test_weekday_in_the_page_text_reveals_another_year():
+    """The title carries no cue; the opening of the page says "Friday, December 15"."""
+    body = "# Hint and answer #909 for Friday, December 15 ## Today's answer"
+    assert names_another_day("Today's answer and hint for December 15", "https://a.example/x",
+                             TUESDAY, body)
+
+
+def test_right_weekday_in_the_page_text_is_kept():
+    body = "# Hint and answer for Tuesday, December 15 ## Today's answer"
+    assert not names_another_day("Today's answer and hint for December 15", "https://a.example/x",
+                                 TUESDAY, body)
+
+
+def test_a_weekday_beside_a_different_date_in_the_text_is_not_held_against_the_page():
+    """"Monday, December 14" in a teaser for yesterday is not a claim about today."""
+    body = "Yesterday, Monday, December 14, was a hard one. Today's is below."
+    assert not names_another_day("Answers for December 15", "https://a.example/x", TUESDAY, body)
+
+
+def test_handler_drops_a_page_whose_text_shows_another_year(posts):
+    _, replies = posts
+    replies.append({"results": [
+        {"title": "Today's answer and hint for December 15", "url": "https://a.example/old",
+         "content": "# Hint and answer #909 for Friday, December 15 STALE-ANSWER"},
+        {"title": "Today's answer for December 15", "url": "https://a.example/new",
+         "content": "# Answer for Tuesday, December 15 FRESH-ANSWER"},
+    ]})
+    context = _search("today puzzle answers")
+    assert "FRESH-ANSWER" in context and "STALE-ANSWER" not in context
+
+
+def test_undated_pages_are_left_out_when_others_state_the_year(posts):
+    """An undated page for "December 15" may be any year's. No negative cue
+    separates it, so the pages that positively show this year win."""
+    _, replies = posts
+    replies.append({"results": [
+        {"title": "Answer for December 15", "url": "https://a.example/undated",
+         "content": "UNDATED-ANSWER"},
+        {"title": "Answer for December 15, 2026", "url": "https://a.example/dated",
+         "content": "DATED-ANSWER"},
+    ]})
+    context = _search("today puzzle answers")
+    assert "DATED-ANSWER" in context and "UNDATED-ANSWER" not in context
+
+
+def test_undated_pages_are_kept_when_none_states_the_year(posts):
+    _, replies = posts
+    replies.append({"results": [
+        {"title": "Answer for December 15", "url": "https://a.example/undated",
+         "content": "UNDATED-ANSWER"}]})
+    assert "UNDATED-ANSWER" in _search("today puzzle answers")

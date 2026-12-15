@@ -100,8 +100,11 @@ async def _web_search_body(params: dict, llm_response: str, bridge,
 
     # "today" means nothing to a search engine; the date a page carries does.
     # The synthesis prompt keeps the user's own words.
-    from ..core.datetime_utils import anchor_relative_day
+    from ..core.datetime_utils import (
+        anchor_relative_day, names_another_day, relative_day, shows_year,
+    )
     anchored = anchor_relative_day(query)
+    asked_day = relative_day(query)
     search_query = anchored or query
     # A dated query is a freshness question, and the basic depth often ranks last
     # year's page for the same date first. Advanced costs two credits instead of
@@ -112,8 +115,9 @@ async def _web_search_body(params: dict, llm_response: str, bridge,
     # results and mixed a 2025 page's solution into a 2026 date, so a dated
     # query reads the pages themselves. A page's answer can sit past the old
     # 400-character cut, and which pages come back varies run to run, so read
-    # more of each and look at five.
-    max_results = 5 if anchored else 3
+    # more of each and look at eight (a page that states the answer was in the
+    # top five 0 times in 5, and in the top eight 5 times in 5).
+    max_results = 8 if anchored else 3
     snippet_chars = 2000 if anchored else 400
 
     # — Step 1: Search via Tavily with key rotation —
@@ -172,6 +176,21 @@ async def _web_search_body(params: dict, llm_response: str, bridge,
     # — Step 2: Extract context from Tavily response —
     tavily_answer = "" if anchored else search_result.get("answer", "")
     results = search_result.get("results", [])[:max_results]
+    if asked_day:
+        # Pages about another day or year come back for the same words, and a
+        # model reads their undated snippet as today's (a 2024 page's answer
+        # was given as today's). Drop them here, where the date is certain.
+        kept = [r for r in results
+                if not names_another_day(r.get("title", ""), r.get("url", ""),
+                                         asked_day, r.get("content", ""))]
+        if len(kept) != len(results):
+            logger.info(f"[WEB_SEARCH] dropped {len(results) - len(kept)} result(s) "
+                        f"about another day, kept {len(kept)}")
+        # An undated page for "December 15" may be any year's. When some pages
+        # state the year asked, trust those and leave the undated ones out.
+        confirmed = [r for r in kept
+                     if shows_year(r.get("title", ""), r.get("url", ""), asked_day)]
+        results = confirmed or kept
 
     context_parts = []
     if tavily_answer:
