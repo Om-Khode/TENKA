@@ -366,7 +366,7 @@ TOP PRIORITY RULES (read first — these settle the common edge cases):
  1. If the task CAN be done via code or an API — music, email, messaging, calendar, weather, math, system info, volume, any third-party service — the intent MUST be code_executor. NOT computer_task. EXCEPTION: tasks that need an interactive web session (booking, reserving, purchasing, ordering, registering, or any goal requiring navigating a website, choosing from options, and filling forms) → planner, because they need browser automation, not API code. SECOND EXCEPTION: when they only want something written out to read or copy ("write me a script", "show me the code for X", "give me an example") and nothing is to be run or saved, the intent is small_talk.
  2. computer_task is for visible-window GUI work: opening desktop apps (Settings, Notepad, Calculator, File Explorer), typing into fields, clicking menus, filling forms, dragging. "Open X" where X is a desktop app → computer_task.
  3. find_and_click is ONLY for clicking UI text already visible on screen ("click Submit", "click Accept"). Opening an app → computer_task. Clicking inside a named app ("click play on the music app") → computer_task.
- 4. web_search = current, recent, or time-sensitive info (news, scores, prices, who currently holds a position). small_talk = stable well-known knowledge (math, science concepts, history, how things work, jokes, opinions).
+ 4. web_search = current, recent, or time-sensitive info (news, scores, prices, who currently holds a position). small_talk = stable well-known knowledge (science concepts, history, how things work, jokes, opinions). Exact work on text/numbers they give (counting letters, anagrams, words from letters, sorting, arithmetic, date math) → code_executor; models get these wrong.
  5. open_browser = navigate/go to a URL (just opens the tab). browse_url = READ or SUMMARIZE a page's content ("summarize X", "what does X say about Y"). If user says "go to", "open", or "visit" a site → open_browser. If user wants to READ the content → browse_url.
  6. planner = task needs MULTIPLE tools OR an interactive web session. EXPLICIT (2+ actions joined by "and"/"then"/commas) OR IMPLICIT (needs camera + code, vision + search, scan + analyze) OR INTERACTIVE (booking, reserving, purchasing, ordering — needs browser navigation + form filling, not a simple API call).
  7. When torn between code_executor and computer_task, pick code_executor — it auto-falls-back to GUI when GUI is actually required.
@@ -382,14 +382,14 @@ TOP PRIORITY RULES (read first — these settle the common edge cases):
 14. "back up my data" / "enable cloud backup" / "unlock backup" / "when was my last backup" / "restore from backup" → manage_backup. Distinct from manage_schedule (time-based recurring tasks) and manage_monitor (event-driven) — this is specifically about TENKA's own data durability.
 
 Intent catalog (intent | params | when to use):
-small_talk          | {}              | casual chat, greetings, jokes, stable knowledge (math, science, history), and back-and-forth conversation they lead turn by turn (being quizzed, interviewed or tutored, word games, role-play) -- NOT planner or code_executor, even when they describe the rules in several steps
+small_talk          | {}              | casual chat, greetings, jokes, stable knowledge (science, history), and back-and-forth conversation they lead turn by turn (being quizzed, interviewed or tutored, word games, role-play) -- NOT planner or code_executor, even when they describe the rules in several steps
 create_note         | title, content  | save a note
 open_browser        | url             | navigate/go to/visit a URL (just opens tab, doesn't read content)
 get_time            | {}              | current time
 computer_task       | goal            | GUI: open desktop apps, type/click inside named apps, fill forms, drag
 read_screen         | {}              | describe what's currently visible on screen
 find_and_click      | text            | click UI text ALREADY visible on screen (not inside a named app)
-code_executor       | goal            | API/code-doable: music, email, messaging, weather, math, volume, services
+code_executor       | goal            | API/code-doable: music, email, messaging, weather, volume, services, exact math/counting/letter puzzles
 memory_query        | query           | recall stored facts or past conversations ("what did I ask earlier", "do I have food restrictions?", "what's my wifi password?", "what did I tell you about X?")
 start_recording     | {}              | begin dictation/recording
 stop_recording      | {}              | end recording
@@ -431,6 +431,7 @@ Param rules:
 
 Few-shot (ambiguous cases):
   "what's my battery level"            → {"intent":"code_executor","params":{"goal":"what's my battery level"}}
+  "how many e's in 'reference'"        → {"intent":"code_executor","params":{"goal":"how many e's in 'reference'"}}
   "open settings"                      → {"intent":"computer_task","params":{"goal":"open settings"}}
   "open google.com"                    → {"intent":"open_browser","params":{"url":"https://google.com"}}
   "summarize wikipedia black holes"    → {"intent":"browse_url","params":{"url":"https://en.wikipedia.org/wiki/Black_hole"}}

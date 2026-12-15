@@ -962,3 +962,42 @@ Full entry: [TENKA_Known_Issues_Archive.md](./TENKA_Known_Issues_Archive.md) (se
 **Root cause:** the failure path, `computer_task` and `browser_action` still ask a model to summarise from the goal and a partial or single observation, not from the list of what happened (the shape KI-60 removed for successful app tasks).
 
 **Shape of a fix:** build these replies with `automation/outcome.py` as well.
+
+---
+
+## KI-70: A stale summary of an earlier session can ride along into an unrelated turn
+
+**Priority:** Medium
+**Discovered:** 2026-12-15, debug log
+
+**Symptom:** a letter-puzzle request was answered with a context block that said the user had asked to delete `hello.txt` and `hello1.txt`. Nothing in the turn related to files.
+
+**Root cause:** not confirmed. The `[CTX] interpretation` block is built from the conversation summary and session resume, and neither is filtered by relevance to the current utterance.
+
+**Shape of a fix:** log the sources and ages that go into the block, then drop a summary older than the topic window.
+
+---
+
+## KI-71: A puzzle's letters are stored as a knowledge-graph entity
+
+**Priority:** Low
+**Discovered:** 2026-12-15, debug log
+
+**Symptom:** the letters of a word puzzle were extracted as a `tool` entity with confidence 1.0.
+
+**Root cause:** the extraction prompt treats any capitalised token as an entity signal.
+
+**Shape of a fix:** require a second signal (a stated relationship or a repeat) before an entity is stored.
+
+---
+
+## KI-72: Finding words from letters has no dictionary to work from
+
+**Priority:** Low
+**Discovered:** 2026-12-15, debug log
+
+**Symptom:** letter-puzzle requests now reach `code_executor`, but a sandboxed script has no word list and Tier 1 has no network, so it can check letters exactly yet cannot reliably find words.
+
+**Root cause:** `script_packages.json` ships no word list.
+
+**Shape of a fix:** decide whether Tier 2 may fetch a public word list, or whether to ship one as a fact in the script's folder (`facts.py`).

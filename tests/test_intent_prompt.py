@@ -114,3 +114,32 @@ def test_the_catalogue_stays_one_line_per_intent():
     for ln in rows:
         limit = longer.get(ln.split("|")[0].strip(), 220)
         assert len(ln) <= limit, f"catalogue row is prose, not a row: {ln[:80]}..."
+
+
+def _catalogue_row(name: str) -> str:
+    rows = [ln for ln in config.INTENT_SYSTEM_PROMPT.splitlines()
+            if re.match(rf"{name}\s+\|", ln)]
+    assert len(rows) == 1, f"expected one catalogue row for {name}, got {len(rows)}"
+    return rows[0]
+
+
+def test_exact_computation_is_routed_to_code_not_chat():
+    """A language model miscounts letters and invents words; code does not.
+
+    The prompt used to hand "math" to both `small_talk` (stable knowledge) and
+    `code_executor`, and listed "word games" under chat, so a letter puzzle was
+    classified as conversation and answered from a model's guess. The property:
+    chat does not claim math, and the disambiguation rule sends exact work on
+    user-supplied text or numbers to `code_executor`.
+    """
+    small_talk = _catalogue_row("small_talk")
+    code_row = _catalogue_row("code_executor")
+    rule_4 = next(ln for ln in config.INTENT_SYSTEM_PROMPT.splitlines()
+                  if ln.lstrip().startswith("4. "))
+
+    assert "math" not in small_talk, "small_talk still claims math"
+    assert "math" not in rule_4.split("→")[0].split("Exact work")[0], (
+        "rule 4 still files math under small_talk"
+    )
+    assert "Exact work" in rule_4 and "code_executor" in rule_4.split("Exact work")[1]
+    assert "letter" in code_row and "counting" in code_row
