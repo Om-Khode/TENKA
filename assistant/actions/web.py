@@ -101,7 +101,13 @@ async def _web_search_body(params: dict, llm_response: str, bridge,
     # "today" means nothing to a search engine; the date a page carries does.
     # The synthesis prompt keeps the user's own words.
     from ..core.datetime_utils import anchor_relative_day
-    search_query = anchor_relative_day(query) or query
+    anchored = anchor_relative_day(query)
+    search_query = anchored or query
+    # A dated query is a freshness question, and the basic depth often ranks last
+    # year's page for the same date first. Advanced costs two credits instead of
+    # one, so only these pay it: top result right 7/7 against 4/7 on basic, over
+    # seven phrasings of one question.
+    search_depth = "advanced" if anchored else "basic"
 
     # — Step 1: Search via Tavily with key rotation —
     search_result = None
@@ -123,7 +129,7 @@ async def _web_search_body(params: dict, llm_response: str, bridge,
                         "api_key": api_key,
                         "query": search_query,
                         "max_results": 3,
-                        "search_depth": "basic",
+                        "search_depth": search_depth,
                         "include_answer": True,
                     },
                     timeout=10,
