@@ -244,10 +244,13 @@ def test_play_restarts_a_session_the_user_paused_by_hand():
 
 
 def test_play_does_not_touch_the_set_resume_depends_on():
+    """The session `play` acts on is the one in `_paused`, so a `play` that
+    discarded it from the set would show here."""
     ours, other = FakeSession("a.exe", PLAYING), FakeSession("b.exe", PAUSED)
     run("pause", ours)
     before = set(mc._paused)
-    go("play", ours, other, current=other)
+    assert "a.exe" in before
+    go("play", ours, other, current=ours)
     assert mc._paused == before
 
 
@@ -350,3 +353,28 @@ def test_an_unknown_transport_verb_does_nothing():
     s = FakeSession("a.exe", PLAYING)
     out = go("explode", s, current=s)
     assert s.calls == [] and "unknown" in out.reply
+
+
+def test_a_player_that_refuses_pause_is_not_reported_as_nothing_playing():
+    class Refuses(FakeSession):
+        async def try_pause_async(self):
+            return False
+    out = go("pause", Refuses("a.exe", PLAYING))
+    assert "refused" in out.reply and "nothing was playing" not in out.reply
+
+
+def test_pause_counts_only_the_sessions_that_paused():
+    class Refuses(FakeSession):
+        async def try_pause_async(self):
+            return False
+    ok = FakeSession("b.exe", PLAYING)
+    assert go("pause", Refuses("a.exe", PLAYING), ok).reply == "paused 1 media session"
+
+
+def test_a_failure_reading_the_current_session_is_blind_not_an_exception():
+    async def boom():
+        raise OSError("com error")
+    s = FakeSession("a.exe", PLAYING)
+    out = asyncio.run(mc.transport("next", "", sessions_provider=_provider(s),
+                                   current_provider=boom))
+    assert out.blind and s.calls == []

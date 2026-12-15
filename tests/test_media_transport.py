@@ -43,6 +43,10 @@ ACCEPTED = [
     ("next song on zzplayer", ("next", "zzplayer")),
     # A courtesy word must not leak into the app filter.
     ("pause this video on zzplayer please", ("pause", "zzplayer")),
+    # A two-word app name is still one app.
+    ("pause the music on zz player", ("pause", "zz player")),
+    ("play it", ("play", "")),
+    ("play this", ("play", "")),
 ]
 
 # Each of these is something else, and claiming it would be the failure.
@@ -64,6 +68,20 @@ REJECTED = [
     "pause the music on zzplayer and zzother",   # two apps is a plan, not a filter
     "volume up",
     "",
+    # Reviewer findings: the app slot must not swallow a trailing word or a
+    # phrase that is not an app, and "play that song" asks for a song.
+    "pause the music on zzplayer now",
+    "pause the music on zzplayer again",
+    "pause the music on zzplayer for me",
+    "pause the music on zzplayer real quick",
+    "pause the music in five minutes",
+    "play it from the beginning",
+    "play it on repeat",
+    "pause it on my phone",
+    "play it in the living room",
+    "play that song",
+    "play this track",
+    "play that podcast",
 ]
 
 
@@ -224,3 +242,9 @@ def test_the_capability_gate_and_intent_count_are_unchanged():
     assert len(config.INTENTS) == 40
     assert "media_control" not in config.INTENTS
     assert REQUIRED_CAPABILITY["code_executor"] is Capability.EXECUTE
+
+
+def test_an_exception_from_transport_falls_through_instead_of_breaking_the_turn():
+    t = AsyncMock(side_effect=OSError("com error"))
+    out, task, _ = _handle("pause", transport=t)
+    assert t.await_count == 1 and task.await_count == 1 and out == "script result"

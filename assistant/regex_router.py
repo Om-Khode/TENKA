@@ -125,18 +125,31 @@ _TRANSPORT_RE = re.compile(
     r"(?:"
     r"(?P<pause>pause)(?:\s+(?:" + _TRANSPORT_DET + r"\s+" + _TRANSPORT_NOUN + r"|this|that|it|" + _TRANSPORT_NOUN + r"))?"
     r"|(?P<resume>resume|unpause)(?:\s+(?:" + _TRANSPORT_DET + r"\s+" + _TRANSPORT_NOUN + r"|this|that|it|" + _TRANSPORT_NOUN + r"))?"
-    r"|(?P<play>play)(?:\s+(?:it|this|that)(?:\s+" + _TRANSPORT_NOUN + r")?)?"
+    r"|(?P<play>play)(?:\s+(?:it|this|that))?"
     r"|(?P<skipto>play)\s+(?:the\s+)?(?P<dir>next|previous|prev)(?:\s+(?:song|track))?"
     r"|(?P<next>next(?:\s+(?:song|track))?|skip(?:\s+(?:" + _TRANSPORT_DET + r"\s+" + _TRANSPORT_NOUN + r"|" + _TRANSPORT_NOUN + r"))?)"
     r"|(?P<prev>(?:previous|prev)(?:\s+(?:song|track))?)"
     r"|(?P<stop>stop)\s+" + _TRANSPORT_DET + r"?\s*" + _TRANSPORT_NOUN +
     r")"
     r"(?:\s+that\s+i\s*(?:am|'m)\s+(?:watching|listening(?:\s+to)?)|\s+i\s*(?:am|'m)\s+(?:watching|listening(?:\s+to)?))?"
-    r"(?:\s+(?:on|in|from)\s+(?P<app>[a-z0-9][a-z0-9.+_-]*(?:\s+[a-z0-9.+_-]+){0,2}))?"
+    r"(?:\s+(?:on|in|from)\s+(?P<app>[a-z0-9][a-z0-9.+_-]*(?:\s+[a-z0-9.+_-]+)?))?"
     r"(?:\s+please)?$",
     re.I,
 )
 _TRANSPORT_CONJ = re.compile(r"\b(and|then|also|after|before|while)\b", re.I)
+# Words that make the text after "on/in/from" something other than an app name:
+# a determiner, a time or place, or a trailing adverb. Plain English, no brands.
+# A phrase like "pause the music in five minutes" or "play it on repeat" is not a
+# transport command, and an app named "spotify now" would match no session and
+# answer a false "nothing was playing".
+_TRANSPORT_APP_REJECT = frozenset({
+    "the", "a", "an", "my", "your", "our", "his", "her", "their", "some", "this", "that",
+    "these", "those", "now", "again", "too", "me", "you", "us", "quick", "quickly", "real",
+    "later", "soon", "today", "tomorrow", "tonight", "repeat", "loop", "shuffle", "back",
+    "away", "off", "up", "down", "beginning", "start", "end", "minute", "minutes", "second",
+    "seconds", "hour", "hours", "one", "two", "three", "four", "five", "six", "seven",
+    "eight", "nine", "ten", "phone", "room",
+})
 _TRANSPORT_VERB = {"pause": "pause", "resume": "play", "play": "play", "next": "next",
                    "prev": "previous", "stop": "stop"}
 
@@ -154,7 +167,8 @@ def transport_command(text: str) -> "tuple[str, str] | None":
     if not m:
         return None
     app = (m.group("app") or "").lower()
-    if app and _TRANSPORT_CONJ.search(app):
+    if app and (_TRANSPORT_CONJ.search(app)
+                or any(w in _TRANSPORT_APP_REJECT or w.isdigit() for w in app.split())):
         return None
     if m.group("skipto"):
         return ("previous" if m.group("dir").lower().startswith("prev") else "next"), app

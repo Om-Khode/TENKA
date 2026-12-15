@@ -235,6 +235,19 @@ async def _pause_one(session) -> str:
 
 async def transport(verb: str, app: str = "", *, sessions_provider=None,
                     names_provider=None, current_provider=None) -> TransportResult:
+    """`_transport`, with any failure reported as blind so the caller falls back
+    to the old route instead of the turn raising."""
+    try:
+        return await _transport(verb, app, sessions_provider=sessions_provider,
+                                names_provider=names_provider,
+                                current_provider=current_provider)
+    except Exception as e:
+        logger.warning("[media-control] transport failed: %s", e)
+        return TransportResult(f"could not control media: {type(e).__name__}", blind=True)
+
+
+async def _transport(verb: str, app: str = "", *, sessions_provider=None,
+                     names_provider=None, current_provider=None) -> TransportResult:
     """Run one transport command and report what Windows said happened.
 
     `pause` stops every matching session that is playing. Every other verb acts
@@ -261,16 +274,21 @@ async def transport(verb: str, app: str = "", *, sessions_provider=None,
     where = f" for {app!r}" if app else ""
 
     if verb == "pause":
-        done = 0
+        done = attempted = 0
         for s in candidates:
             if _status(s) != _PLAYING:
                 continue
+            attempted += 1
             try:
                 done += 1 if await s.try_pause_async() else 0
             except Exception as e:
                 logger.debug("[media-control] pause failed: %s", e)
-        reply = (f"paused {done} media session{'s' if done != 1 else ''}" if done
-                 else f"pause: nothing was playing{where}")
+        if done:
+            reply = f"paused {done} media session{'s' if done != 1 else ''}"
+        elif attempted:
+            reply = "that player refused to pause"     # it was playing; it said no
+        else:
+            reply = f"pause: nothing was playing{where}"
     else:
         current = await current_provider() if current_provider else await _winrt_current()
         target = _pick(candidates, sessions, current, app)

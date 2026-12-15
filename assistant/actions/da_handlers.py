@@ -360,9 +360,13 @@ async def handle_code_executor(params: dict, llm_response: str, bridge=None,
         _transport = transport_command(goal)
         if _transport:
             from ..automation import media_control
-            _outcome = await media_control.transport(*_transport)
-            if not _outcome.blind:
-                return _outcome.reply
+            try:
+                _outcome = await media_control.transport(*_transport)
+            except Exception as _e:        # never let this break the turn
+                logger.warning(f"[ACTIONS] transport fast path failed, using the old route: {_e}")
+            else:
+                if not _outcome.blind:
+                    return _outcome.reply
 
         import assistant.actions as _act
         from .. import code_executor
