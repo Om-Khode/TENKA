@@ -352,6 +352,22 @@ async def handle_code_executor(params: dict, llm_response: str, bridge=None,
         if abort.is_aborted():
             raise UserAborted(abort.reason)
 
+        # Transport fast path: "pause this video" is a media-session call, not a
+        # script. No model, no sandbox, no imports below. If Windows reports no
+        # sessions at all (a player that registers none) the call says so and
+        # the old route runs, so this cannot make a working case worse.
+        from ..regex_router import transport_command
+        _transport = transport_command(goal)
+        if _transport:
+            from ..automation import media_control
+            try:
+                _outcome = await media_control.transport(*_transport)
+            except Exception as _e:        # never let this break the turn
+                logger.warning(f"[ACTIONS] transport fast path failed, using the old route: {_e}")
+            else:
+                if not _outcome.blind:
+                    return _outcome.reply
+
         import assistant.actions as _act
         from .. import code_executor
         from .. import llm as llm_module

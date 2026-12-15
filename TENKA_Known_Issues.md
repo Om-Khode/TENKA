@@ -1031,3 +1031,29 @@ Full entry: [TENKA_Known_Issues_Archive.md](./TENKA_Known_Issues_Archive.md) (se
 **Root cause:** the classifier sees only the utterance. "what's falcon?" has no personal wording, so the personal-recall guard does not fire, and nothing checks whether the name is already a confirmed entity before a search is chosen.
 
 **Shape of a fix:** before routing a "what is X" question to `web_search`, look X up among user-confirmed knowledge-graph entities and route to `memory_query` on a hit. Generic, no names in code. Related: KI-73.
+
+---
+
+## KI-75: The vision agent keeps replanning after it has said the goal is done
+
+**Priority:** Medium
+**Discovered:** 2026-12-15, live test
+
+**Symptom:** "pause this video I am watching" paused the video on the first click. The agent then planned eight more times, each plan saying the video was already paused and setting `done: true`, and the run ended about 35 s in with "I wasn't able to complete that fully". The task had succeeded; the reply said it had not.
+
+**Root cause:** not yet investigated. The plan's `done: true` did not end the loop, and the closing reply was written as a failure.
+
+**Shape of a fix:** find why `done: true` from a plan does not terminate `vision/agent.py` when the checkpoint already agrees, and make the final reply follow the recorded outcome (`automation/outcome.py`). Related: KI-69.
+
+---
+
+## KI-76: The media verifier imports a package that is not in `requirements.txt`
+
+**Priority:** Low
+**Discovered:** 2026-12-15, live test
+
+**Symptom:** the log shows `SMTC query failed (winrt not installed?): No module named 'winrt.windows.media'` during a music or video goal, so the verifier loses its one deterministic signal and falls back to screenshots.
+
+**Root cause:** `automation/vision/verifier.py` imports `winrt.windows.media.control`, but `requirements.txt` lists only `winrt-Windows.Foundation`. The other media modules (`automation/media_control.py`, `automation/event_sources/media.py`) use `winsdk`, which is installed.
+
+**Shape of a fix:** switch the verifier to `winsdk` like the others, or add the missing `winrt` package. Check the playback-status comparison at the same time, since the two bindings expose it differently.
