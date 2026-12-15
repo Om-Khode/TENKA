@@ -11,6 +11,7 @@ from __future__ import annotations
 import calendar
 import json
 import logging
+import re
 from collections import defaultdict
 from datetime import datetime, timezone
 
@@ -182,6 +183,11 @@ class Promoter:
         zero = {"promoted": 0, "low_conf": 0, "build_failures": 0}
         if count_distinct_buckets(entries) < _PROMOTION_THRESHOLD:
             return zero
+        if not self._derive_app_id(app_name):
+            logger.info(
+                f"[manifest promote] App {app_name!r} has no usable id; skipped"
+            )
+            return zero
 
         goals = sorted({e["goal_slug"] for e in entries if e.get("goal_slug")})
         clusters = await ask_for_intent_clustering(app=app_name, goals=goals)
@@ -352,8 +358,11 @@ class Promoter:
         Browser-side promotions will use a different suffix later; keeping
         the suffix explicit avoids future collisions.
         """
-        slug = app_name.strip().lower().replace(" ", "_").replace("-", "_")
-        return f"{slug}.desktop"
+        # The app_name is a raw user phrase and becomes a filename, so every run
+        # of characters Windows rejects in one ("*", "?", ":", "/") collapses to
+        # "_". Returns "" when nothing usable is left; the caller skips the app.
+        slug = re.sub(r"\W+", "_", app_name.strip().lower()).strip("_")
+        return f"{slug}.desktop" if slug else ""
 
     def _fresh_manifest(self, app_id: str, app_name: str) -> AppManifest:
         """Build a minimal new AppManifest for a never-seen-before app.

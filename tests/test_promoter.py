@@ -287,6 +287,52 @@ def test_promotion_per_app_exception_does_not_block_cycle(setup, monkeypatch):
     assert yaml_path.exists()
 
 
+def _seed_pair(setup, app_name: str) -> None:
+    for slug, ts in (("play_music", 1000.0), ("music_play_start", 99999.0)):
+        _seed_ac1(setup["db"], backend="native", app_name=app_name,
+                  slug=slug, ts=ts,
+                  steps=[{"action": "press_key", "params": {"key": "Space"}}])
+
+
+def test_promotion_sanitizes_filename_illegal_app_name(setup):
+    """'*hello' is a raw user phrase; '*' cannot be in a Windows filename."""
+    _seed_pair(setup, "*hello")
+    setup["canned"][("cluster", "*hello")] = [{
+        "intent_id": "play",
+        "members": ["play_music", "music_play_start"],
+        "phrases": ["play music"],
+        "confidence": "high",
+    }]
+
+    summary = _run(setup["promoter"].run_once())
+    assert summary["intents_promoted"] == 1
+
+    yaml_path = setup["manifests_dir"] / "hello.desktop.yaml"
+    assert yaml_path.exists()
+    am = load_manifest_from_yaml(yaml_path)
+    assert am.app_id == "hello.desktop"
+    assert am.match.process_names == ["hello.exe"]
+
+
+def test_promotion_skips_app_name_with_no_usable_id(setup, monkeypatch):
+    """'***' reduces to nothing: skipped without calling the LLM or writing."""
+    _seed_pair(setup, "***")
+    calls: list[str] = []
+
+    async def _record_cluster(*, app, goals):
+        calls.append(app)  # recorded, not raised: run_once swallows per-app errors
+        return []
+
+    monkeypatch.setattr(
+        "assistant.automation.promoter.ask_for_intent_clustering", _record_cluster
+    )
+
+    summary = _run(setup["promoter"].run_once())
+    assert calls == [], "clustering reached for an unusable app name"
+    assert summary["intents_promoted"] == 0
+    assert list(setup["manifests_dir"].glob("*.yaml")) == []
+
+
 def test_promotion_verifier_no_primary_skips_intent(setup):
     """If trace verifier returns no primary primitive, intent is skipped."""
     _seed_ac1(setup["db"], backend="native", app_name="test_app",
