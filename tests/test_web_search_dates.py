@@ -77,6 +77,19 @@ def test_relative_day_query_is_dated_and_has_no_recency_window(posts):
     assert "time_range" not in body
 
 
+def test_relative_day_query_uses_the_deeper_search(posts):
+    """Basic depth ranked last year's page for the same date first."""
+    sent, _ = posts
+    _search("today puzzle answers")
+    assert sent[0]["search_depth"] == "advanced"
+
+
+def test_plain_query_keeps_the_cheaper_search(posts):
+    sent, _ = posts
+    _search("who wrote hamlet")
+    assert sent[0]["search_depth"] == "basic"
+
+
 def test_plain_query_is_sent_untouched(posts):
     sent, _ = posts
     _search("who wrote hamlet")
