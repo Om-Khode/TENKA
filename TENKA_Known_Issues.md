@@ -1016,3 +1016,16 @@ Full entry: [TENKA_Known_Issues_Archive.md](./TENKA_Known_Issues_Archive.md) (se
 **Shape of a fix:** do not extract entities or facts from TENKA's own text, or store them as unconfirmed and never supply an unconfirmed entity as context. Related: KI-71, KI-70.
 
 **Status:** fixed on the read side, not yet confirmed by a live run. An entity or fact still sourced `tenka_resp` is stored but never shown to a model (`build_kg_context`, `expand_multi_hop`); the user mentioning or repeating it promotes it to `user_msg`. TENKA's own replies are still extracted, so what she says can later be confirmed. The 175 existing unconfirmed entities are hidden, not deleted. KI-71 (noise entities) is not addressed.
+
+---
+
+## KI-74: A question about something the user just told TENKA goes to a web search
+
+**Priority:** Low
+**Discovered:** 2026-12-15, live test
+
+**Symptom:** after "I have a project called Falcon, it parses logs", the question "what's falcon?" was classified `web_search` and answered with the bird. The project was stored (`store_memory` and a `user_msg` entity) and was never consulted.
+
+**Root cause:** the classifier sees only the utterance. "what's falcon?" has no personal wording, so the personal-recall guard does not fire, and nothing checks whether the name is already a confirmed entity before a search is chosen.
+
+**Shape of a fix:** before routing a "what is X" question to `web_search`, look X up among user-confirmed knowledge-graph entities and route to `memory_query` on a hit. Generic, no names in code. Related: KI-73.

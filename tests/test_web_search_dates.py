@@ -96,3 +96,71 @@ def test_plain_query_is_sent_untouched(posts):
     (body,) = sent
     assert body["query"] == "who wrote hamlet"
     assert "time_range" not in body
+
+
+# ─── What the answering model is given ────────────────────────────────────
+
+LONG = "x" * 1500 + " THE-ANSWER"
+
+
+def _long_result():
+    return {"results": [{"title": "t", "content": LONG, "url": "https://example.org"}],
+            "answer": "BLENDED"}
+
+
+def test_dated_query_does_not_trust_the_search_engines_blended_answer(posts):
+    """Its "answer" mixed a 2025 page's solution into a 2026 date."""
+    sent, replies = posts
+    replies.append(_long_result())
+    context = _search("today puzzle answers")
+    assert sent[0]["include_answer"] is False
+    assert "BLENDED" not in context
+
+
+def test_plain_query_still_uses_the_blended_answer(posts):
+    sent, replies = posts
+    replies.append(_long_result())
+    context = _search("who wrote hamlet")
+    assert sent[0]["include_answer"] is True
+    assert "BLENDED" in context
+
+
+def test_dated_query_reads_far_enough_into_a_page_to_reach_its_answer(posts):
+    """The answer sat past the old 400-character cut, so it never reached the model."""
+    _, replies = posts
+    replies.append(_long_result())
+    assert "THE-ANSWER" in _search("today puzzle answers")
+
+
+def test_plain_query_keeps_the_short_cut(posts):
+    _, replies = posts
+    replies.append(_long_result())
+    assert "THE-ANSWER" not in _search("who wrote hamlet")
+
+
+def test_dated_query_looks_at_more_pages(posts):
+    sent, _ = posts
+    _search("today puzzle answers")
+    assert sent[0]["max_results"] == 5
+
+
+def _synthesis_prompt(query: str, monkeypatch, posts) -> str:
+    from assistant.llm import contracts
+    seen: list[str] = []
+
+    async def fake(prompt, **_k):
+        seen.append(prompt)
+        return "ok"
+
+    monkeypatch.setattr(contracts, "ask_for_synthesis", fake)
+    asyncio.run(web._web_search_body({"query": query}, "", None, False, query=query))
+    assert len(seen) == 1, "synthesis was not reached"
+    return seen[0]
+
+
+def test_dated_query_tells_the_model_to_ignore_other_dates(posts, monkeypatch):
+    assert "ignore the rest" in _synthesis_prompt("today puzzle answers", monkeypatch, posts)
+
+
+def test_plain_query_prompt_has_no_date_instruction(posts, monkeypatch):
+    assert "ignore the rest" not in _synthesis_prompt("who wrote hamlet", monkeypatch, posts)

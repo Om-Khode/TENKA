@@ -108,6 +108,13 @@ async def _web_search_body(params: dict, llm_response: str, bridge,
     # one, so only these pay it: top result right 7/7 against 4/7 on basic, over
     # seven phrasings of one question.
     search_depth = "advanced" if anchored else "basic"
+    # What reaches the answering model. Tavily's own "answer" is a blend of its
+    # results and mixed a 2025 page's solution into a 2026 date, so a dated
+    # query reads the pages themselves. A page's answer can sit past the old
+    # 400-character cut, and which pages come back varies run to run, so read
+    # more of each and look at five.
+    max_results = 5 if anchored else 3
+    snippet_chars = 2000 if anchored else 400
 
     # — Step 1: Search via Tavily with key rotation —
     search_result = None
@@ -128,9 +135,9 @@ async def _web_search_body(params: dict, llm_response: str, bridge,
                     json={
                         "api_key": api_key,
                         "query": search_query,
-                        "max_results": 3,
+                        "max_results": max_results,
                         "search_depth": search_depth,
-                        "include_answer": True,
+                        "include_answer": not anchored,
                     },
                     timeout=10,
                 )
@@ -163,15 +170,15 @@ async def _web_search_body(params: dict, llm_response: str, bridge,
         )
 
     # — Step 2: Extract context from Tavily response —
-    tavily_answer = search_result.get("answer", "")
-    results = search_result.get("results", [])[:3]
+    tavily_answer = "" if anchored else search_result.get("answer", "")
+    results = search_result.get("results", [])[:max_results]
 
     context_parts = []
     if tavily_answer:
         context_parts.append(f"[Direct Answer]: {tavily_answer}")
     for i, r in enumerate(results, 1):
         title = r.get("title", "")
-        snippet = r.get("content", "")[:400]
+        snippet = r.get("content", "")[:snippet_chars]
         url = r.get("url", "")
         context_parts.append(f"[Result {i}] {title}\n{snippet}\nSource: {url}")
 
@@ -204,7 +211,9 @@ async def _web_search_body(params: dict, llm_response: str, bridge,
         f"Here are the web search results:\n\n"
         f"{search_context}\n\n"
         f"{shape}"
-        f"just answer naturally and confidently. "
+        + ("Results may be about other days or years; use only those that match "
+           "the date asked, and ignore the rest. " if anchored else "")
+        + f"just answer naturally and confidently. "
         f"If the results don't clearly answer the question, say so briefly."
     )
 
