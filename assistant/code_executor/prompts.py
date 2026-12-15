@@ -119,6 +119,7 @@ _CODE_GEN_SYSTEM_PROMPT_TIER2 = """\
 - You MUST use the packages listed in "Packages:" — they were installed for this task. If an SDK is listed (spotipy, google-api-python-client, etc.), use its methods. NEVER bypass an SDK with raw requests.get() to the same API.
 - Your training data may be OUTDATED. SDK methods handle auth, pagination, and endpoint changes internally — prefer them over raw HTTP.
 - On API errors: print(f"Error [{url}]: {r.status_code} {r.text[:200]}"). Include the URL so the error can be traced to the exact call.
+- Word lists (words from letters, anagrams, is it a word): use wordfreq, offline. Take words from iter_wordlist("en"), keep only those with zipf_frequency(w, "en") >= 2.5 (drops junk like "empd"), skip words under 3 letters unless asked, and match letters with collections.Counter.
 </critical>
 
 <auth>

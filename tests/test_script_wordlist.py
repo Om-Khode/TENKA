@@ -30,3 +30,17 @@ def test_router_prompt_sends_letter_puzzles_to_the_wordlist():
     rules = prompts.get_router_system_prompt()
     assert "wordfreq" in rules
     assert "anagrams" in rules
+
+
+def test_script_writer_is_told_how_to_filter_the_word_list():
+    """The router prompt only picks the package; the script is written from the
+    code-generation prompt. A rule that lives only in the router never reaches
+    the code that needs it, and wordfreq's unfiltered list is full of junk
+    ("empd", "midp", "lmpd") that a script then prints as words.
+    """
+    kinds = list(prompts._ENVIRONMENT)
+    assert kinds, "walked no run kinds"
+    for kind in kinds:
+        prompt = prompts.code_gen_system_prompt(kind)
+        assert "zipf_frequency" in prompt, f"no frequency filter for {kind!r}"
+        assert ">= 2.5" in prompt
