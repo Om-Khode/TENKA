@@ -144,3 +144,83 @@ def test_a_phrase_that_is_not_transport_is_left_alone():
 @pytest.mark.parametrize("intent", ["manage_monitor", "manage_schedule", "web_search", "set_reminder"])
 def test_no_other_intent_is_rewritten(intent):
     assert _correct(intent, "pause the music").intent == intent
+
+
+# ─── The handler: a transport goal never reaches the model ───────────────────
+
+import asyncio
+from unittest.mock import AsyncMock, patch
+
+
+def _handle(goal, *, transport, planner=None, from_planner=True):
+    """Run handle_code_executor with the script generator and the media call faked.
+
+    Patched where the handler looks them up: `code_executor.execute_code_task`
+    is read off the package inside the function, and `media_control.transport`
+    off its module, so both are bound on those objects.
+    """
+    from assistant import code_executor
+    from assistant.actions import da_handlers
+
+    task = AsyncMock(return_value="script result")
+    plan = planner or AsyncMock(return_value="planned")
+    with patch.object(code_executor, "execute_code_task", task), \
+         patch.object(mc, "transport", transport), \
+         patch.object(da_handlers, "handle_planner", plan):
+        out = asyncio.run(asyncio.wait_for(
+            da_handlers.handle_code_executor({"goal": goal}, "", None,
+                                             _from_planner=from_planner), 10))
+    return out, task, plan
+
+
+def test_a_transport_goal_never_reaches_the_script_generator():
+    t = AsyncMock(return_value=mc.TransportResult("paused 1 media session"))
+    out, task, plan = _handle("pause this video I am watching", transport=t)
+    assert out == "paused 1 media session"
+    t.assert_awaited_once_with("pause", "")
+    assert task.await_count == 0 and plan.await_count == 0
+
+
+def test_the_named_app_reaches_transport():
+    t = AsyncMock(return_value=mc.TransportResult("paused 1 media session"))
+    _handle("pause this video on zzplayer", transport=t)
+    t.assert_awaited_once_with("pause", "zzplayer")
+
+
+def test_a_transport_goal_also_works_outside_the_planner_and_cleans_up_after_itself():
+    from assistant.core.abort import abort
+    abort.reset()
+    t = AsyncMock(return_value=mc.TransportResult("paused 1 media session"))
+    out, task, _ = _handle("pause", transport=t, from_planner=False)
+    assert out == "paused 1 media session" and task.await_count == 0
+    assert not abort._tasks, "the abort task registered for this call was left behind"
+
+
+def test_a_goal_with_an_object_still_reaches_the_script_generator():
+    t = AsyncMock(return_value=mc.TransportResult("should not be used"))
+    out, task, _ = _handle("list all my playlists", transport=t)
+    assert t.await_count == 0 and task.await_count == 1 and out == "script result"
+
+
+def test_blind_sessions_fall_through_to_the_old_route():
+    """A player that registers no media session: the fast path steps aside."""
+    t = AsyncMock(return_value=mc.TransportResult("no media sessions", blind=True))
+    out, task, _ = _handle("pause", transport=t)
+    assert t.await_count == 1 and task.await_count == 1 and out == "script result"
+
+
+def test_a_compound_request_is_not_taken_by_the_fast_path():
+    t = AsyncMock(return_value=mc.TransportResult("should not be used"))
+    _, task, plan = _handle("pause and play next", transport=t, from_planner=False)
+    assert t.await_count == 0
+    assert task.await_count + plan.await_count == 1
+
+
+def test_the_capability_gate_and_intent_count_are_unchanged():
+    """No new intent, no new row: the fast path lives behind code_executor's EXECUTE."""
+    from assistant import config
+    from assistant.core.capabilities import Capability
+    from assistant.core.intent_capabilities import REQUIRED_CAPABILITY
+    assert len(config.INTENTS) == 40
+    assert "media_control" not in config.INTENTS
+    assert REQUIRED_CAPABILITY["code_executor"] is Capability.EXECUTE
