@@ -626,6 +626,22 @@ Ask in this order. The bias is strongly toward 1–5; the architecture is shaped
    - Add `tests/test_<feature>.py`.
    - Run `lint-imports`.
 
+**Deterministic before model.** TENKA should not need intelligence to operate a button when
+Windows already exposes a deterministic API for that button. The model is for ambiguity,
+reasoning and planning; a step an API can do takes the shortest reliable path.
+
+- Call the API directly; let the model at most *choose* which call, never perform it.
+- The reply is built from what the API returned. A model does not rewrite it.
+- When the API cannot see the target (no media session, no accessibility node), fall through to
+  the next tier and log that it did. Never claim a success it cannot see.
+- A generic mechanism is not an app special-case: SMTC works for any player, so THE rule holds.
+
+Worked example: a plain "pause this video" went to the vision loop, took about 35 s and ended in a
+false failure, although the video had paused on the first click. It now goes to
+`media_control.transport()` through `handle_code_executor`'s fast path: milliseconds, no model, and a
+reply taken from what Windows reported. `regex_router.transport_command` is the single definition of
+a transport phrase and claims too little on purpose.
+
 ---
 
 ## 15. Gotchas

@@ -121,6 +121,11 @@ is staged — a contract edit with no `.py` beside it used to skip the check ent
 1. **Walk the decision order** before adding a feature (`ARCHITECTURE.md` §14): preference →
    taught procedure → `KNOWN_APPS` row → YAML manifest → self-registering component → new
    intent. A new intent is the last resort.
+
+   **Deterministic before model.** If the OS or an app exposes a deterministic API for an
+   action, call it directly. The model handles ambiguity, reasoning and planning, never a
+   step an API can do. Report from what the API returned, and when the API cannot see the
+   target, fall through rather than claim success (`ARCHITECTURE.md` §14).
 2. **Identify the closest existing pattern before writing.** Read the analogous handler and
    the relevant wrapper. Match the shape.
 3. **Propose first, write second.** Beyond a one-line fix, state: (a) files created/modified,
