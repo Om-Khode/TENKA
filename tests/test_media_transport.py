@@ -106,3 +106,41 @@ def test_pre_route_claims_the_log_phrase_for_the_code_executor():
 def test_pre_route_does_not_over_claim(text):
     r = rr.pre_route(text)
     assert r is None or not (r.intent == "code_executor" and r.params.get("goal") == text)
+
+
+# ─── The intent guard: a misrouted transport phrase is put back ──────────────
+
+def _result(intent, text):
+    from assistant.intent import IntentResult
+    return IntentResult(intent=intent, response=text, params={"goal": text})
+
+
+def _correct(intent, text):
+    from assistant.intent import _post_correct_intent
+    return _post_correct_intent(_result(intent, text), text)
+
+
+@pytest.mark.parametrize("wrong", ["computer_task", "code_executor", "small_talk", "unknown"])
+def test_the_log_phrase_is_put_back_on_the_code_executor(wrong):
+    """On 2026-12-15 the classifier chose computer_task for this and the vision
+    loop took 35 s to pause a video that had paused on its first click."""
+    text = "pause this video I am watching"
+    out = _correct(wrong, text)
+    assert out.intent == "code_executor"
+    assert out.params == {"goal": text.lower()}
+
+
+def test_a_named_browser_does_not_send_a_transport_phrase_back_to_the_browser_tier():
+    """Guard 3 turns code_executor + "on <browser>" into computer_task. For a
+    transport phrase that is the wrong tier, so the transport guard runs last."""
+    out = _correct("code_executor", "pause this video on firefox")
+    assert out.intent == "code_executor"
+
+
+def test_a_phrase_that_is_not_transport_is_left_alone():
+    assert _correct("computer_task", "pause the meeting").intent == "computer_task"
+
+
+@pytest.mark.parametrize("intent", ["manage_monitor", "manage_schedule", "web_search", "set_reminder"])
+def test_no_other_intent_is_rewritten(intent):
+    assert _correct(intent, "pause the music").intent == intent

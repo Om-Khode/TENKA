@@ -352,4 +352,17 @@ def _post_correct_intent(result: IntentResult, text: str) -> IntentResult:
                 if original != result.intent:
                     logger.info(f"[INTENT] Post-corrected {original} → memory_query (personal recall)")
 
+    # Guard 6: a plain transport phrase → code_executor, which answers it through
+    # the media sessions with no model. Runs last on purpose: Guard 3 would send
+    # "pause this video on <browser>" to the browser tier, and the classifier sent
+    # "pause this video I am watching" to the vision loop (35 s, false failure).
+    # Lazy import: regex_router imports this module at load.
+    if result.intent in ("computer_task", "code_executor", "small_talk", "unknown"):
+        from .regex_router import transport_command
+        if transport_command(text):
+            result.intent = "code_executor"
+            result.params = {"goal": text_lower}
+            if original != result.intent:
+                logger.info(f"[INTENT] Post-corrected {original} → code_executor (transport command)")
+
     return result
