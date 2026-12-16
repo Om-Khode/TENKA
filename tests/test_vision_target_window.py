@@ -71,7 +71,7 @@ CLICKS = {
 
 def act(monkeypatch, name):
     monkeypatch.setattr(screen_mod, "find_text_on_screen", lambda t: [(5, 500)])
-    monkeypatch.setattr(agent, "_snap_to_ocr", lambda x, y, t: (x + 1, y))
+    monkeypatch.setattr(agent, "_find_on_screen", lambda x, y, t: (x + 1, y))
     return agent.ACTION_MAP[name](CLICKS[name])
 
 

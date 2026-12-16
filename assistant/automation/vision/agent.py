@@ -1059,6 +1059,13 @@ def find_and_double_click_text(text: str) -> str:
 
 
 def _snap_to_ocr(x: int, y: int, search_text: str, radius: int = 250) -> tuple[int, int]:
+    """(x, y) moved onto `search_text` where it can be read on screen, else as
+    given."""
+    return _find_on_screen(x, y, search_text, radius) or (x, y)
+
+
+def _find_on_screen(x: int, y: int, search_text: str,
+                    radius: int = 250) -> Optional[tuple[int, int]]:
     """
     Snap vision-LLM coordinates (x, y) to the OCR-detected text block whose
     text best matches `search_text`.
@@ -1070,7 +1077,7 @@ def _snap_to_ocr(x: int, y: int, search_text: str, radius: int = 250) -> tuple[i
     1/3 of screen width) because multi-word agreement is strong evidence even
     when the LLM coord is far off.
 
-    Returns snapped (x, y) on a confident match, else original (x, y).
+    Returns the block's (x, y) on a confident match, else None.
     """
     from ...io import screen
 
@@ -1090,7 +1097,7 @@ def _snap_to_ocr(x: int, y: int, search_text: str, radius: int = 250) -> tuple[i
     blocks = screen.list_ocr_blocks(min_confidence=0.6) or []
     if not blocks:
         logger.info(f"[AGENT] OCR snap: no OCR blocks for '{search_text}', using LLM coord ({x},{y})")
-        return (x, y)
+        return None
 
     # Hard cap: never snap halfway across the screen, even on multi-word agreement.
     try:
@@ -1110,6 +1117,9 @@ def _snap_to_ocr(x: int, y: int, search_text: str, radius: int = 250) -> tuple[i
             tl = blk["text"].lower().strip()
             if len(sl) >= 4 and (sl in tl or tl in sl):
                 match_count = 1
+        # A short label ("OK", "New") is no word above: it must match whole.
+        if match_count == 0 and blk["text"].lower().strip() == search_text.lower().strip():
+            match_count = 1
         if match_count == 0:
             continue
         dist = ((blk["x"] - x) ** 2 + (blk["y"] - y) ** 2) ** 0.5
@@ -1128,7 +1138,7 @@ def _snap_to_ocr(x: int, y: int, search_text: str, radius: int = 250) -> tuple[i
             f"{radius}px (or {hard_cap}px multi-word) of ({x},{y}) for '{search_text}', "
             f"using LLM coord"
         )
-        return (x, y)
+        return None
 
     # Sort priority: most matched words → longer detected text (placeholder
     # inside an input is longer than the label beside it; prefer the input)
@@ -1166,8 +1176,9 @@ def vision_guided_click(x: int, y: int, text: str, double: bool = False) -> str:
         y = int(y * screen_h)
         logger.info(f"[AGENT] vision_guided_click: converted percentage coords to pixels: ({x},{y})")
 
-    snapped_x, snapped_y = _snap_to_ocr(x, y, text)
-    snap_failed = (snapped_x == x and snapped_y == y)
+    found = _find_on_screen(x, y, text)
+    snapped_x, snapped_y = found or (x, y)
+    snap_failed = found is None
     locate_source = "ocr" if not snap_failed else "llm_coord"
 
     # If OCR snap failed (returned original coords) AND the coordinate is in
@@ -1203,6 +1214,13 @@ def vision_guided_click(x: int, y: int, text: str, double: bool = False) -> str:
                     locate_source = "gemini_bbox"
         except Exception as e:
             logger.debug(f"[AGENT] gemini bbox locate failed (non-fatal): {e}")
+
+    # A label neither search could find is not clicked where the model guessed:
+    # that spot may be any button. A control with no readable label still is.
+    if snap_failed and len(text.strip()) > 1:
+        logger.warning(f"[AGENT] not clicking a guessed spot for '{text}'")
+        return (f"Failed: could not find \"{text}\" near ({x},{y}), so nothing was "
+                f"clicked. Try find_and_click_text, or report that it is not there.")
 
     action = "double-click" if double else "click"
     if SAFE_MODE:
