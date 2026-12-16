@@ -159,3 +159,15 @@ def test_the_block_list_and_screen_text_fall_back_when_windows_reads_nothing(lin
     assert got[0]["text"] == "fallback" and calls == 1
     got, calls = with_readers(lines, screen.ocr_screen)
     assert got == "fallback" and calls == 1
+
+
+# Seen live and reproduced: Windows reads "USER_TIMEZONE" as "USER" "TIMEZONE".
+
+
+@pytest.mark.parametrize("on_screen", [["USER", "TIMEZONE-Asia/K01kata"],
+                                       ["USER_TIMEZONE-Asia/Kolkata"]])
+@pytest.mark.parametrize("searched", ["USER_TIMEZONE", "user timezone"])
+def test_an_underscore_and_a_space_are_the_same(on_screen, searched):
+    words = line(*on_screen)
+    assert wo.find([words], searched) == [
+        ((words[0].x0 + words[-1].x1) // 2, 16)]

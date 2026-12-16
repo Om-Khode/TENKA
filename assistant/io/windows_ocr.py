@@ -111,8 +111,10 @@ def phrases(lines: "list[list[Word]]") -> "list[Word]":
 
 def find(lines: "list[list[Word]]", text: str) -> "list[tuple[int, int]]":
     """Centres of the words that read `text`, top to bottom. A short term must be
-    whole words, or "play" would match "Playlist"."""
-    wanted = " ".join(text.split()).lower()
+    whole words, or "play" would match "Playlist".
+
+    An underscore counts as a space: Windows usually reads it as one."""
+    wanted = " ".join(text.replace("_", " ").split()).lower()
     if not wanted:
         return []
     pattern = re.escape(wanted)
@@ -120,7 +122,7 @@ def find(lines: "list[list[Word]]", text: str) -> "list[tuple[int, int]]":
         pattern = rf"(?<!\w){pattern}(?!\w)"
     matches = []
     for run in _runs(lines):
-        block = _join(run).text
+        block = _join(run).text.replace("_", " ")     # same length, so spans hold
         # A quoted call on screen is a log or source code, not something to press.
         if '("' in block or "('" in block:
             continue
