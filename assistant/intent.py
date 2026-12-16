@@ -358,8 +358,8 @@ def _post_correct_intent(result: IntentResult, text: str) -> IntentResult:
     # "pause this video I am watching" to the vision loop (35 s, false failure).
     # Lazy import: regex_router imports this module at load.
     if result.intent in ("computer_task", "code_executor", "small_talk", "unknown"):
-        from .regex_router import transport_command
-        if transport_command(text):
+        from .regex_router import seek_command, transport_command
+        if transport_command(text) or seek_command(text):
             result.intent = "code_executor"
             result.params = {"goal": text_lower}
             if original != result.intent:

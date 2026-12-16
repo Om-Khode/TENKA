@@ -229,6 +229,38 @@ def _bare_app_command(t: str) -> "tuple[str, str] | None":
     return None
 
 
+# "rewind 5 seconds": moving within what is playing. A bare "rewind" or "fast
+# forward" means a few seconds; every other verb needs a number and a unit, since
+# "go back" and "skip" on their own mean something else.
+_SEEK_DEFAULT_SECS = 10
+_SEEK_RE = re.compile(
+    r"^(?:(?:hey\s+)?(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?)"
+    r"(?P<verb>rewind|fast[\s-]?forward|(?:go|skip|jump|seek)\s+(?:back(?:wards?)?|ahead|forward)"
+    r"|skip|forward)"
+    r"(?:\s+(?:(?:" + _TRANSPORT_DET + r"\s+)?" + _TRANSPORT_NOUN + r"|this|that|it))?"
+    r"(?:\s+(?:by\s+)?(?P<n>\d{1,4})(?:\s*(?P<unit>seconds?|secs?|s|minutes?|mins?|m))?)?"
+    r"(?:\s+(?:back|ahead|forward))?"
+    r"(?:\s+(?:in|on)\s+(?:" + _TRANSPORT_DET + r"\s+)?" + _TRANSPORT_NOUN + r")?$",
+    re.I,
+)
+
+
+def seek_command(text: str) -> "int | None":
+    """Seconds to move by, negative for back, else None."""
+    t = re.sub(r"\s+", " ", (text or "").strip().rstrip(".!?, ")).strip()
+    m = _SEEK_RE.match(re.sub(r"\s+please$", "", t, flags=re.I))
+    if not m:
+        return None
+    verb, number, unit = m.group("verb").lower(), m.group("n"), m.group("unit")
+    plain = verb == "rewind" or verb.startswith("fast")
+    if not plain and not (number and unit):
+        return None
+    amount = int(number) if number else _SEEK_DEFAULT_SECS
+    if unit and unit.lower().startswith("m"):
+        amount *= 60
+    return -amount if verb == "rewind" or "back" in verb else amount
+
+
 def transport_command(text: str) -> "tuple[str, str] | None":
     """`(verb, app)` for a plain transport command, else None.
 
@@ -702,7 +734,7 @@ def pre_route(text: str) -> IntentResult | None:
     # "play {X}" is intentionally NOT shortcut-routed here — see the note on
     # _MUSIC_CTRL_RE above. Bare transport verbs ("pause", "next song", …)
     # have no browser-context ambiguity and stay on the fast path.
-    if transport_command(t) or _MUSIC_CTRL_RE.match(t):
+    if transport_command(t) or seek_command(t) or _MUSIC_CTRL_RE.match(t):
         return IntentResult(intent="code_executor", response=t, params={"goal": t})
 
     # ── Recording — before app-launch to prevent "start recording" → app ─

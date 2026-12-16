@@ -29,6 +29,7 @@ import json
 import logging
 import subprocess
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 logger = logging.getLogger("event_bus.media_control")
 
@@ -230,6 +231,50 @@ async def _go_back(session) -> "tuple[bool, str]":
     if again and await _title_changed(session, before):
         return True, _DONE["previous"]
     return True, "Restarted the current track."
+
+
+_SEEK_SLACK = 5.0          # a reported position may overshoot the end by this much
+_TICKS = 10_000_000        # Windows counts playback position in 100 ns
+
+
+async def seek(seconds: int, *, sessions_provider=None, current_provider=None,
+               now=None) -> TransportResult:
+    """Move what is playing by `seconds`, negative for back.
+
+    Windows gives the position as of when the player last said it, so a playing
+    one is carried forward to now. Where that cannot be right, nothing moves."""
+    try:
+        sessions = await (sessions_provider or _winrt_sessions)()
+        if not sessions:
+            return TransportResult("no media sessions", blind=True)
+        current = await current_provider() if current_provider else await _winrt_current()
+        target = _pick(sessions, sessions, current, "")
+    except Exception as e:
+        logger.warning("[media-control] seek could not read media sessions: %s", e)
+        return TransportResult("could not read media sessions", blind=True)
+    try:
+        info = target.get_playback_info()
+        if not info.controls.is_playback_position_enabled:
+            return TransportResult("That player can't skip around.")
+        line = target.get_timeline_properties()
+        position = line.position.total_seconds()
+        end = (line.max_seek_time or line.end_time).total_seconds()
+        if _status(target) == _PLAYING:
+            age = ((now or datetime.now(timezone.utc)) - line.last_updated_time).total_seconds()
+            position += max(0.0, age) * (info.playback_rate or 1.0)
+        if end <= 0 or position > end + _SEEK_SLACK:
+            logger.info("[media-control] seek: position %.0f of %.0f", position, end)
+            return TransportResult("I can't tell where that is up to, so I didn't move it.")
+        goal = min(max(position + seconds, line.min_seek_time.total_seconds()), end)
+        moved = await target.try_change_playback_position_async(int(goal * _TICKS))
+    except Exception as e:
+        logger.warning("[media-control] seek failed: %s", e)
+        moved = False
+    if not moved:
+        return TransportResult("That player wouldn't move.")
+    logger.info("[media-control] seek %+ds: %.0f -> %.0f", seconds, position, goal)
+    amount = f"{abs(seconds)} second{'' if abs(seconds) == 1 else 's'}"
+    return TransportResult(f"{'Rewound' if seconds < 0 else 'Skipped ahead'} {amount}.")
 
 
 async def _winrt_current():
