@@ -812,6 +812,9 @@ def detect_backend(goal: str) -> Tuple[str, Dict[str, Any]]:
     # is present, Y is likely data ("fill form with john"), not an app.
     # "on"/"in" almost always indicate the target app even with form verbs
     # ("type hello world in notepad").
+    named, _ = _app_named_first(goal)
+    if named:
+        return "native", {"reason": "app_context_pattern", "app": named}
     app_context_match = re.search(
         r'\b(?P<prep>on|in|with|using)\s+(?:the\s+)?(\w+)\s*$', goal, re.IGNORECASE
     )
@@ -1572,6 +1575,28 @@ def _extract_leading_app(goal: str) -> tuple[Optional[str], str]:
     return candidate, m.group(2).strip()
 
 
+# "in <app> …": the app is named before what to do in it. Only "in", since "on"
+# as often names a website.
+_APP_FIRST_RE = re.compile(
+    r"^\s*(?:please\s+)?in\s+(?:(?:the|my)\s+)?(\S.*)$", re.IGNORECASE | re.DOTALL)
+
+
+def _app_named_first(goal: str) -> tuple[Optional[str], str]:
+    """Parse `in <app> <rest>`. Returns (app, rest) or (None, goal).
+
+    Only a name the app table knows: "in the search box type hello" names part
+    of a page."""
+    from ..core.known_apps import resolve_app
+    m = _APP_FIRST_RE.match(goal)
+    words = m.group(1).split() if m else []
+    for count in (3, 2, 1):            # the longest name first
+        if len(words) > count:
+            name = " ".join(words[:count]).strip(_WORD_PUNCT).lower()
+            if resolve_app(name):
+                return name, " ".join(words[count:])
+    return None, goal
+
+
 def _other_names(app: str) -> "list[str]":
     """The other names the app table knows `app` by. Whole words only when
     matched: a short canonical name sits inside unrelated titles."""
@@ -1729,7 +1754,9 @@ async def _execute_native_task(goal: str, llm_func) -> str:
     # the active-window fallback. Without this, "type X in notepad" with
     # Notepad closed used to fall back to whatever was foreground (the user's
     # IDE), focus it, fire Ctrl+N (new tab in IDE), and type into the IDE.
-    target_app, goal_for_planner = _extract_target_app(goal)
+    target_app, goal_for_planner = _app_named_first(goal)
+    if not target_app:
+        target_app, goal_for_planner = _extract_target_app(goal)
     if not target_app:
         target_app, goal_for_planner = _extract_leading_app(goal)
     running_window: Optional[str] = None
