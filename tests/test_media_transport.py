@@ -300,3 +300,39 @@ def test_pre_route_and_the_guard_follow_the_bare_form():
     assert r is not None and r.intent == "code_executor"
     assert _correct("computer_task", "pause spotify").intent == "code_executor"
     assert _correct("computer_task", "pause timer").intent == "computer_task"
+
+
+# ─── "make sure it is paused": a state asked for, safe to ask twice ──────────
+
+ENSURE_ACCEPTED = [
+    ("make sure this video is paused", "pause"),
+    ("make sure the video is paused", "pause"),
+    ("make sure it's paused", "pause"),
+    ("make sure it is paused", "pause"),
+    ("can you make sure the music is paused please", "pause"),
+    ("ensure the song is paused", "pause"),
+    ("make sure this video is playing", "play"),
+]
+
+ENSURE_REJECTED = [
+    "make sure the download is paused",
+    "make sure the video is uploaded",
+    "make sure the video is paused and close the tab",
+    "is this video paused",
+    "make sure the door is closed",
+    "make sure the video is not paused",
+]
+
+
+@pytest.mark.parametrize("text,verb", ENSURE_ACCEPTED)
+def test_asking_for_a_media_state_is_a_transport_command(text, verb):
+    assert rr.transport_command(text) == (verb, "")
+
+
+@pytest.mark.parametrize("text", ENSURE_REJECTED)
+def test_other_make_sure_requests_stay_with_the_old_route(text):
+    assert rr.transport_command(text) is None
+
+
+def test_the_logged_phrase_no_longer_reaches_the_vision_loop():
+    assert _correct("computer_task", "make sure this video is paused").intent == "code_executor"

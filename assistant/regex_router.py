@@ -110,6 +110,46 @@ _MUSIC_CTRL_RE = re.compile(
     re.I,
 )
 
+# ─── Key commands ────────────────────────────────────────────────────────────
+# One standard keystroke, said plainly. These are Windows and browser
+# conventions, the same in every app. Whole utterance only: anything more
+# ("and click login", "in the settings window") is left to the planner.
+
+_PAGE_TAIL = r"(?:\s+(?:a\s+(?:bit|little)|(?:on\s+)?(?:this|the)\s+page))?"
+_OF_PAGE = r"(?:\s+of\s+(?:this|the)\s+page)?"
+_KEY_PHRASES: "tuple[tuple[str, str], ...]" = (
+    (r"(?:scroll(?:\s+the\s+page)?\s+down|page\s+down)" + _PAGE_TAIL, "pagedown"),
+    (r"(?:scroll(?:\s+the\s+page)?\s+up|page\s+up)" + _PAGE_TAIL, "pageup"),
+    (r"(?:scroll|go)\s+(?:to\s+)?(?:the\s+)?top" + _OF_PAGE, "ctrl+home"),
+    (r"(?:scroll|go)\s+(?:to\s+)?(?:the\s+)?bottom" + _OF_PAGE, "ctrl+end"),
+    (r"(?:(?:switch|go)\s+to\s+(?:the\s+)?)?next\s+tab", "ctrl+tab"),
+    (r"(?:(?:switch|go)\s+to\s+(?:the\s+)?)?previous\s+tab", "ctrl+shift+tab"),
+    (r"(?:open\s+)?(?:a\s+)?new\s+tab", "ctrl+t"),
+    (r"close\s+(?:(?:this|the|current)\s+)?tab", "ctrl+w"),
+    (r"go\s+back(?:\s+a\s+page)?", "alt+left"),
+    (r"go\s+forward(?:\s+a\s+page)?", "alt+right"),
+    (r"(?:refresh|reload)(?:\s+(?:this|the)\s+page|\s+page)?", "f5"),
+    (r"zoom\s+in", "ctrl+="),
+    (r"zoom\s+out", "ctrl+-"),
+    (r"press\s+(?:the\s+)?enter(?:\s+key)?", "enter"),
+    (r"press\s+(?:the\s+)?(?:escape|esc)(?:\s+key)?", "escape"),
+    (r"press\s+(?:the\s+)?tab(?:\s+key)?", "tab"),
+    (r"press\s+(?:the\s+)?(?:space|spacebar|space\s+bar)(?:\s+key)?", "space"),
+)
+_KEY_RES = tuple(
+    (re.compile(r"^(?:(?:hey\s+)?(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?)"
+                r"(?:" + phrase + r")$", re.I), keys)
+    for phrase, keys in _KEY_PHRASES
+)
+
+
+def key_command(text: str) -> "str | None":
+    """The keys a plain key phrase means ("next tab" is "ctrl+tab"), else None."""
+    t = " ".join((text or "").strip().rstrip(".!?").split())
+    t = re.sub(r"\s+please$", "", t, flags=re.I)
+    return next((keys for pattern, keys in _KEY_RES if pattern.match(t)), None)
+
+
 # ─── Transport commands ──────────────────────────────────────────────────────
 # "pause this video I am watching" is a Windows media-session call, not a script
 # and not a vision loop. This is the one definition of what counts as such a
@@ -135,6 +175,16 @@ _TRANSPORT_RE = re.compile(
     r"(?:\s+that\s+i\s*(?:am|'m)\s+(?:watching|listening(?:\s+to)?)|\s+i\s*(?:am|'m)\s+(?:watching|listening(?:\s+to)?))?"
     r"(?:\s+(?:on|in|from)\s+(?P<app>[a-z0-9][a-z0-9.+_-]*(?:\s+[a-z0-9.+_-]+)?))?"
     r"(?:\s+please)?$",
+    re.I,
+)
+# "make sure this video is paused": asks for a state, not a press. Windows knows
+# whether something is playing, so this needs no screen and no model, and asking
+# twice changes nothing. Only media nouns: "the download" is not the player.
+_TRANSPORT_ENSURE_RE = re.compile(
+    r"^(?:(?:hey\s+)?(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?)"
+    r"(?:make\s+sure|ensure)\s+(?:that\s+)?"
+    r"(?:(?:" + _TRANSPORT_DET + r"\s+)?" + _TRANSPORT_NOUN + r"\s+is|(?:it|this|that)\s+is|it's)"
+    r"\s+(?P<state>paused|playing)$",
     re.I,
 )
 _TRANSPORT_CONJ = re.compile(r"\b(and|then|also|after|before|while)\b", re.I)
@@ -188,6 +238,9 @@ def transport_command(text: str) -> "tuple[str, str] | None":
     """
     t = re.sub(r"\s+", " ", (text or "").strip().rstrip(".!?, ")).strip()
     t = re.sub(r"\s+please$", "", t, flags=re.I)   # a courtesy word is not an app name
+    m = _TRANSPORT_ENSURE_RE.match(t)
+    if m:
+        return ("pause" if m.group("state").lower() == "paused" else "play"), ""
     m = _TRANSPORT_RE.match(t)
     if not m:
         return _bare_app_command(t)
@@ -627,6 +680,10 @@ def pre_route(text: str) -> IntentResult | None:
     manifest_match = _try_manifest_match(tl, t)
     if manifest_match is not None:
         return manifest_match
+
+    # ── One keystroke said plainly: before URL and app-launch claims ──────
+    if key_command(t):
+        return IntentResult(intent="computer_task", response=t, params={"goal": t})
 
     # ── URL navigation — before "open" app check ─────────────────────────
     # open_browser = webbrowser.open() — just opens the tab.

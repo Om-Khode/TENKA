@@ -134,7 +134,7 @@ APP_FACTS: dict[str, AppFacts] = {
         title_names=("Opera",),
     ),
     "safari": AppFacts(exe="safari.exe"),
-    "vivaldi": AppFacts(title_names=("Vivaldi",)),
+    "vivaldi": AppFacts(exe="vivaldi.exe", title_names=("Vivaldi",)),
     "calculator": AppFacts(
         key_names={"+": "add", "-": "subtract", "*": "multiply", "/": "divide"},
     ),
