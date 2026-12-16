@@ -15,8 +15,9 @@ from ctypes import wintypes
 from dataclasses import dataclass
 
 from ..core.abort import abort
+from ..core.known_apps import APP_FACTS, get_apps_by_category
 from .activity_watcher import _own_process
-from .foreground import _cloaked, _text, bring_to_front, waiting_dialog
+from .foreground import _cloaked, _process_name, _text, bring_to_front, waiting_dialog
 from .outcome import waiting_note
 
 logger = logging.getLogger("quick_keys")
@@ -26,6 +27,10 @@ _WS_EX_TOPMOST = 0x00000008
 _WS_EX_TOOLWINDOW = 0x00000080
 # The desktop itself: a Windows mechanism, present on every machine.
 _DESKTOP_CLASSES = frozenset({"Progman", "WorkerW", "Shell_TrayWnd"})
+
+# Tabs mean the browser, wherever the person is: other programs give these keys
+# their own meanings, or none. Which programs are browsers is KNOWN_APPS data.
+_TAB_KEYS = frozenset({"ctrl+t", "ctrl+w", "ctrl+tab", "ctrl+shift+tab"})
 
 _KEY_NAMES = {
     "pagedown": "Page Down", "pageup": "Page Up", "left": "Left Arrow",
@@ -44,6 +49,7 @@ class Window:
     cloaked: bool = False
     topmost: bool = False
     tool: bool = False
+    exe: str = ""
 
 
 _FLAGS = ("own", "minimized", "cloaked", "topmost", "tool")
@@ -52,6 +58,18 @@ _FLAGS = ("own", "minimized", "cloaked", "topmost", "tool")
 def _usable(w: Window) -> bool:
     return (w.visible and not w.own and not w.minimized and not w.cloaked
             and not w.tool and bool(w.title) and w.cls not in _DESKTOP_CLASSES)
+
+
+def _browser_exes() -> "frozenset[str]":
+    return frozenset(APP_FACTS[n].exe for n in get_apps_by_category("browser")
+                     if n in APP_FACTS and APP_FACTS[n].exe)
+
+
+def _exe(user32, hwnd) -> str:
+    try:
+        return (_process_name(user32, hwnd) or "").lower()
+    except Exception:  # gone, or not ours to inspect
+        return ""
 
 
 def pick_target(windows: "list[Window]", foreground: int) -> "Window | None":
@@ -99,6 +117,7 @@ def list_windows(user32=None) -> "tuple[list[Window], int]":
                 cloaked=bool(_cloaked(hwnd)),
                 topmost=bool(style & _WS_EX_TOPMOST),
                 tool=bool(style & _WS_EX_TOOLWINDOW),
+                exe=_exe(user32, hwnd),
             ))
     return windows, user32.GetForegroundWindow()
 
@@ -130,13 +149,16 @@ def _failed(reason: str, reply: str) -> str:
 async def run(keys: str) -> str:
     """Focus the person's window and press `keys` once."""
     windows, foreground = list_windows()
-    target = pick_target(windows, foreground)
+    wanted = _browser_exes() if keys in _TAB_KEYS else None
+    target = pick_target(
+        [w for w in windows if wanted is None or w.exe in wanted], foreground)
     if target is None:
         # Class and flags only: a title is the person's own content.
         logger.info("[keys] no window for %s among %d: %s", keys, len(windows), "; ".join(
             f"{w.cls}[{' '.join(f for f in _FLAGS if getattr(w, f)) or 'untitled' * (not w.title)}]"
             for w in windows[:30]))
-        return _failed("no window", "I couldn't find a window to send that to.")
+        kind = "a window to send that to" if wanted is None else "a browser window"
+        return _failed("no window", f"I couldn't find {kind}.")
     if not await bring_to_front(target.hwnd):
         return _failed("no focus", "Sorry, I couldn't bring that window to the front.")
     if _aborted():

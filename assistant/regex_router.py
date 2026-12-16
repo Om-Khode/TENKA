@@ -120,8 +120,8 @@ _OF_PAGE = r"(?:\s+of\s+(?:this|the)\s+page)?"
 _KEY_PHRASES: "tuple[tuple[str, str], ...]" = (
     (r"(?:scroll(?:\s+the\s+page)?\s+down|page\s+down)" + _PAGE_TAIL, "pagedown"),
     (r"(?:scroll(?:\s+the\s+page)?\s+up|page\s+up)" + _PAGE_TAIL, "pageup"),
-    (r"(?:scroll|go)\s+to\s+(?:the\s+)?top" + _OF_PAGE, "ctrl+home"),
-    (r"(?:scroll|go)\s+to\s+(?:the\s+)?bottom" + _OF_PAGE, "ctrl+end"),
+    (r"(?:scroll|go)\s+(?:to\s+)?(?:the\s+)?top" + _OF_PAGE, "ctrl+home"),
+    (r"(?:scroll|go)\s+(?:to\s+)?(?:the\s+)?bottom" + _OF_PAGE, "ctrl+end"),
     (r"(?:(?:switch|go)\s+to\s+(?:the\s+)?)?next\s+tab", "ctrl+tab"),
     (r"(?:(?:switch|go)\s+to\s+(?:the\s+)?)?previous\s+tab", "ctrl+shift+tab"),
     (r"(?:open\s+)?(?:a\s+)?new\s+tab", "ctrl+t"),

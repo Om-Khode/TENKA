@@ -27,6 +27,8 @@ ACCEPTED = [
     ("scroll up", "pageup"),
     ("scroll the page up", "pageup"),
     ("scroll to the top", "ctrl+home"),
+    ("scroll top", "ctrl+home"),
+    ("scroll bottom", "ctrl+end"),
     ("go to the bottom of the page", "ctrl+end"),
     ("next tab", "ctrl+tab"),
     ("switch to the previous tab", "ctrl+shift+tab"),
@@ -139,7 +141,7 @@ def send(keys="pagedown", target=True, focused=True, aborted=False, dialog=None,
         calls.append(("press", k))
         return "Failed: zz" if sent != "ok" else f"Pressed key: {k}"
 
-    windows = ([win(7)] if target else [], 7)
+    windows = ([win(7, exe="firefox.exe")] if target else [], 7)
     with patch.object(qk, "list_windows", lambda: windows), \
             patch.object(qk, "bring_to_front", focus), \
             patch.object(qk, "_press", press), \
@@ -267,7 +269,8 @@ def windows_seen(console):
 
     with patch.object(qk, "_console_window", lambda: console), \
             patch.object(qk, "_own_process", lambda pid: False), \
-            patch.object(qk, "_cloaked", lambda h: 0):
+            patch.object(qk, "_cloaked", lambda h: 0), \
+            patch.object(qk, "_exe", lambda u, h: ""):
         windows, _ = qk.list_windows(User32())
     return {w.hwnd: w.own for w in windows}
 
@@ -278,3 +281,61 @@ def test_a_terminal_inside_an_editor_does_not_make_the_editor_ours():
 
 def test_a_console_window_of_her_own_is_never_a_target():
     assert windows_seen(console=333) == {222: False, 333: True}
+
+
+# ─── Tab commands belong to the browser ──────────────────────────────────────
+
+TAB_KEYS = ["ctrl+t", "ctrl+w", "ctrl+tab", "ctrl+shift+tab"]
+
+
+def target_of(keys, windows, foreground):
+    focused = []
+
+    async def focus(hwnd):
+        focused.append(hwnd)
+        return True
+
+    with patch.object(qk, "list_windows", lambda: (windows, foreground)), \
+            patch.object(qk, "bring_to_front", focus), \
+            patch.object(qk, "_press", lambda k: "ok"), \
+            patch.object(qk, "waiting_dialog", lambda: None):
+        reply = asyncio.run(qk.run(keys))
+    return reply, focused
+
+
+EDITOR, BROWSER = win(1, exe="zzeditor.exe"), win(2, exe="firefox.exe")
+
+
+@pytest.mark.parametrize("keys", TAB_KEYS)
+def test_a_tab_command_goes_to_the_browser_even_behind_another_window(keys):
+    assert target_of(keys, [EDITOR, BROWSER], foreground=1)[1] == [2]
+
+
+@pytest.mark.parametrize("keys", ["pagedown", "enter", "ctrl+home", "alt+left", "ctrl+="])
+def test_every_other_command_stays_with_the_window_in_front(keys):
+    assert target_of(keys, [EDITOR, BROWSER], foreground=1)[1] == [1]
+
+
+def test_the_browser_in_front_wins_over_one_higher_in_the_list():
+    other = win(3, exe="chrome.exe")
+    assert target_of("ctrl+t", [other, BROWSER], foreground=2)[1] == [2]
+
+
+def test_a_tab_command_with_no_browser_presses_nothing_and_says_so():
+    reply, focused = target_of("ctrl+t", [EDITOR], foreground=1)
+    assert focused == [] and reply == "I couldn't find a browser window."
+
+
+def test_which_programs_are_browsers_is_data():
+    from assistant.core.known_apps import APP_FACTS, KNOWN_APPS, AppEntry, AppFacts
+    odd = win(4, exe="zzsurf.exe")
+    with patch.dict(KNOWN_APPS, {"zzsurf": AppEntry("browser", [])}), \
+            patch.dict(APP_FACTS, {"zzsurf": AppFacts(exe="zzsurf.exe")}):
+        assert target_of("ctrl+t", [EDITOR, odd], foreground=1)[1] == [4]
+    assert target_of("ctrl+t", [EDITOR, odd], foreground=1)[1] == []
+
+
+def test_every_listed_browser_says_which_program_it_is():
+    from assistant.core.known_apps import APP_FACTS, get_apps_by_category
+    browsers = get_apps_by_category("browser")
+    assert browsers and all(APP_FACTS[n].exe for n in browsers)
