@@ -306,6 +306,10 @@ async def seek(seconds: int, *, sessions_provider=None, current_provider=None,
     if not moved:
         return TransportResult("That player wouldn't move.")
     logger.info("[media-control] seek %+ds: %.0f -> %.0f", seconds, position, goal)
+    if position + seconds > end:
+        return TransportResult("Skipped to the end.")
+    if position + seconds < start:
+        return TransportResult("Rewound to the start.")
     amount = f"{abs(seconds)} second{'' if abs(seconds) == 1 else 's'}"
     return TransportResult(f"{'Rewound' if seconds < 0 else 'Skipped ahead'} {amount}.")
 

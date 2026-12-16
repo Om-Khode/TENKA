@@ -214,3 +214,19 @@ def test_a_fresh_report_beats_what_was_remembered():
     p.timeline.position = secs(300)
     seek(-5, p, after=5)
     assert p.moved == [95.0, 295.0]
+
+
+# Seen live: "skip ahead 30 mins" on a three minute song said it had skipped
+# 1800 seconds.
+
+
+def test_a_move_past_the_end_says_it_went_to_the_end():
+    assert seek(1800, Player(position=100)).reply == "Skipped to the end."
+
+
+def test_a_move_past_the_start_says_it_went_to_the_start():
+    assert seek(-60, Player(position=3)).reply == "Rewound to the start."
+
+
+def test_a_move_that_lands_exactly_on_the_end_keeps_the_amount():
+    assert seek(30, Player(position=570)).reply == "Skipped ahead 30 seconds."
