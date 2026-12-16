@@ -1076,3 +1076,6 @@ search box, and the reply said it had been typed into Notepad.
 starts with it falls through to the form-intent fallback, which picks any open browser.
 
 **Shape of a fix:** also read a leading "in <app>" / "on <app>" when the app table knows the name.
+
+**Status:** fixed for "in <app> …", not yet live-tested. "on <app> …" at the start is left alone,
+since "on" as often names a website.
