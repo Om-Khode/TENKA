@@ -488,9 +488,9 @@ async def _bypass(tool: str, step_goal: str, goal: str, params: dict,
         _from_planner=True,
     )
 
-    parsed = _ver.parse_verify_failed(result or "")
-    if parsed:
-        return _ver.format_failure_for_user(parsed)
+    if _ver.parse_verify_failed(result or ""):
+        from ..automation import outcome as _outcome
+        return _outcome.failed_reply(result)
 
     # A tool whose result lists what it did is reported from that list, not from
     # the request it was given: the request names things the list may not (KI-60).

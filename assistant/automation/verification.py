@@ -756,6 +756,16 @@ _VERIFY_FAILED_RE = re.compile(
 )
 
 
+def target_note(params: dict) -> str:
+    """" [what the step was aimed at]" for a failure line. Never a typed or
+    filled value, which may be private."""
+    for key in ("selector", "name", "key", "url"):
+        target = " ".join(str(params.get(key) or "").split())
+        if target:
+            return f" [{target}]"
+    return ""
+
+
 def parse_verify_failed(text: str) -> Optional[dict]:
     """Parse the structured verify_failed prefix out of a step's output.
     Returns {"step": int, "tier": str, "observation": str} or None.
