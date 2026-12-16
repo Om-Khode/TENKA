@@ -2907,6 +2907,8 @@ async def _run_computer_task_inner(
     except Exception as e:
         logger.warning(f"[AGENT] initial TODO generation crashed (fail-open): {e}")
 
+    rejected_done_claims = 0  # consecutive `done: true` plans the screen refused
+
     for step_i in range(MAX_LOOPS):
         # Rotate through descriptive labels so the status has character
         # instead of reading "loop 3" / "step".
@@ -3019,6 +3021,46 @@ async def _run_computer_task_inner(
 
         logger.info(f"[AGENT] Plan: {thinking}")
         logger.info(f"[AGENT] Actions: {len(actions)}")
+
+        # KI-75: a plan with nothing left to do and `done: true` is a claim that
+        # the goal is met. No batch runs, so no TODO can ever close and the
+        # TODO path below would loop to the step limit. The claim is not taken
+        # on the planner's word: the verifier has to agree.
+        if not actions and plan.get("done") is True:
+            verification = await _verify_goal(goal, llm_func)
+            if verification.get("achieved", False):
+                result_text = _append_abandoned_suffix(
+                    verification.get("result", "") or summary or f"Completed: {goal}"
+                )
+                logger.info(f"[AGENT] [OK] Plan says done, verifier agrees: {result_text}")
+                if tts_func:
+                    await tts_func(result_text)
+                if bridge_func:
+                    await bridge_func("play_animation", name="wave")
+                return result_text
+
+            rejected_done_claims += 1
+            remaining_context = verification.get("remaining", "")
+            logger.warning(
+                f"[AGENT] plan says done but verifier does not "
+                f"({rejected_done_claims}): {remaining_context}"
+            )
+            if rejected_done_claims < 2:
+                continue
+
+            # Same claim twice with nothing to do: more loops would only repeat
+            # it. Neither a success nor a failure is known, so say exactly that.
+            msg = "I think that's done, but I couldn't confirm it."
+            try:
+                from ... import telemetry as _telemetry
+                _telemetry.mark_action_uncertain("VisionDoneUnconfirmed",
+                                                 (remaining_context or goal)[:160])
+            except Exception as e:
+                logger.debug(f"[AGENT] uncertain marking failed (non-critical): {e}")
+            if tts_func:
+                await tts_func(msg)
+            return msg
+        rejected_done_claims = 0
 
         # Step 5 & 6: Execute actions
         if actions:
