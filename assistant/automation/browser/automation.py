@@ -511,7 +511,8 @@ async def run_browser_steps(steps: List[Dict], *, _from_planner: bool = False, h
                     pre = await verification.pre_check(verify_step, page=page)
 
             if pre.outcome is Outcome.FAILED and pre.confidence >= config.VERIFY_MIN_CONFIDENCE:
-                msg = f"verify_failed (pre): step {i+1} {action} — {pre.observation}"
+                msg = (f"verify_failed (pre): step {i+1} {action}"
+                       f"{verification.target_note(params)} — {pre.observation}")
                 logger.warning(f"[BROWSER] {msg}")
                 results.append(msg)
                 return f"VERIFY_FAILED|step={i+1}|tier=pre_check|obs={pre.observation}\n" + "\n".join(results)
@@ -633,7 +634,8 @@ async def run_browser_steps(steps: List[Dict], *, _from_planner: bool = False, h
                     f"unconfirmed: step {i+1} {action} — {post.observation}"
                 )
             if post.outcome is Outcome.FAILED and post.confidence >= config.VERIFY_MIN_CONFIDENCE:
-                msg = f"verify_failed (post): step {i+1} {action} — {post.observation}"
+                msg = (f"verify_failed (post): step {i+1} {action}"
+                       f"{verification.target_note(params)} — {post.observation}")
                 logger.warning(f"[BROWSER] {msg}")
 
                 # Try generic recovery before halting. The overlay_appeared

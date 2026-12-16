@@ -1149,7 +1149,8 @@ async def _run_app_steps(steps: List[Dict]) -> str:
             # ── Tier 0: pre-check (target reachable, focus context sane) ──
             pre = await verification.pre_check(verify_step, active_window=active_window)
             if pre.outcome is Outcome.FAILED and pre.confidence >= config.VERIFY_MIN_CONFIDENCE:
-                msg = f"verify_failed (pre): step {i+1} {action} — {pre.observation}"
+                msg = (f"verify_failed (pre): step {i+1} {action}"
+                       f"{verification.target_note(params)} — {pre.observation}")
                 logger.warning(f"[APP] {msg}")
                 results.append(msg)
                 return f"VERIFY_FAILED|step={i+1}|tier=pre_check|obs={pre.observation}\n" + "\n".join(results)
@@ -1237,6 +1238,8 @@ async def _run_app_steps(steps: List[Dict]) -> str:
                 reason = (foreground.FOCUS_FAILED_WORDS
                           if last == foreground.FOCUS_ERROR
                           else last.splitlines()[0][:200])
+                results.append(f"verify_failed (run): step {i+1} {action}"
+                               f"{verification.target_note(params)} — {reason}")
                 return (f"VERIFY_FAILED|step={i+1}|tier=post_verify|"
                         f"obs={reason}\n" + "\n".join(results))
 
@@ -1265,7 +1268,8 @@ async def _run_app_steps(steps: List[Dict]) -> str:
                     f"unconfirmed: step {i+1} {action} — {post.observation}"
                 )
             if post.outcome is Outcome.FAILED and post.confidence >= config.VERIFY_MIN_CONFIDENCE:
-                msg = f"verify_failed (post): step {i+1} {action} — {post.observation}"
+                msg = (f"verify_failed (post): step {i+1} {action}"
+                       f"{verification.target_note(params)} — {post.observation}")
                 logger.warning(f"[APP] {msg}")
                 results.append(msg)
                 return f"VERIFY_FAILED|step={i+1}|tier={post.tier}|obs={post.observation}\n" + "\n".join(results)
