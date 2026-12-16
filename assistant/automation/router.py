@@ -1572,6 +1572,17 @@ def _extract_leading_app(goal: str) -> tuple[Optional[str], str]:
     return candidate, m.group(2).strip()
 
 
+def _other_names(app: str) -> "list[str]":
+    """The other names the app table knows `app` by. Whole words only when
+    matched: a short canonical name sits inside unrelated titles."""
+    from ..core.known_apps import KNOWN_APPS, resolve_app
+    found = resolve_app(app)
+    if not found:
+        return []
+    canonical = found[0]
+    return [n for n in KNOWN_APPS[canonical].aliases if n != app]
+
+
 async def _resolve_target_window(target_app: str) -> Optional[str]:
     """Find or open `target_app`; return its window title or None.
 
@@ -1583,6 +1594,8 @@ async def _resolve_target_window(target_app: str) -> Optional[str]:
     from . import native as app_automation
 
     needle = target_app.lower()
+    # A window carries an app's full name, whichever of its names was said.
+    others = _other_names(needle)
 
     def _matches(title: str) -> bool:
         # The app's own part of the title, as `_detect_running_app` reads it:
@@ -1591,7 +1604,8 @@ async def _resolve_target_window(target_app: str) -> Optional[str]:
         hay = title.lower()
         if " - " not in needle:
             hay = hay.rsplit(" - ", 1)[-1]
-        return needle in hay
+        return needle in hay or any(
+            re.search(r"\b" + re.escape(name) + r"\b", hay) for name in others)
 
     try:
         for w in screen.get_open_windows():
