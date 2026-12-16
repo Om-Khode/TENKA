@@ -79,7 +79,7 @@ These are the three-tier automation system plus the supporting tools. Tier escal
 | Intent | What it does |
 | --- | --- |
 | `planner` | Multi-step goals — "book movie tickets for Saturday" — decomposed into a step graph and executed. Composes the other tools below. |
-| `code_executor` | Writes and runs Python for anything solvable with code: music control, weather, system info, math, messaging, calendar, work on your files. Runs in a Windows sandbox (see below). Plain transport commands (pause, play, next, previous, stop, "pause <known app>") skip the script and go straight to the Windows media sessions. |
+| `code_executor` | Writes and runs Python for anything solvable with code: music control, weather, system info, math, messaging, calendar, work on your files. Runs in a Windows sandbox (see below). Rewind and forward by seconds move the player through Windows, with no script. Plain transport commands (pause, play, next, previous, stop, "pause <known app>") skip the script and go straight to the Windows media sessions. |
 | `browser_action` (via planner) | Playwright-driven website automation — fill forms, click buttons, scrape pages. Used internally by the planner. |
 | `app_action` (via planner) | Terminator-driven native Windows app automation — click buttons, type text, read UI elements via Accessibility Tree. Faster than `computer_task` when an app exposes good UIA. |
 | `computer_task` | Vision-loop fallback for desktop UI when no cheaper tier applies. A few LLM-vision calls per task. One plain key command (scroll down, next tab, go back, press enter) is pressed directly, with no vision loop. The front window's named buttons and fields are read from Windows and clicked by number. |
