@@ -56,6 +56,18 @@ async def handle_computer_task(params: dict, llm_response: str, bridge=None,
                 await bridge.send_keyboard(False)
             return personality_say("need_query")
 
+        # One standard keystroke needs no screenshot and no model.
+        from ..regex_router import key_command
+        keys = key_command(goal)
+        if keys:
+            from ..automation import quick_keys
+            result = await quick_keys.run(keys)
+            if bridge:
+                await bridge.send_thought("done", result)
+                await bridge.send_keyboard(False)
+                await tts.speak(result, bridge)   # main.py leaves this intent to us
+            return result
+
         action_keywords = ["disable", "enable", "turn on", "turn off", "stop", "start", "connect", "disconnect", "restart"]
         goal_lower = goal.lower()
 
