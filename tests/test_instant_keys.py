@@ -235,3 +235,46 @@ def test_the_reply_is_spoken(keys_reply):
     with patch.object(qk, "run", fake_keys), patch.object(tts, "speak", fake_speak):
         asyncio.run(da_handlers.handle_computer_task({"goal": "scroll down"}, "", bridge=Bridge()))
     assert spoken == [keys_reply]
+
+
+# ─── Which window is TENKA's own console ─────────────────────────────────────
+
+
+def windows_seen(console):
+    """`list_windows` over two fake windows: an editor (222) and a console
+    window (333). `console` is what Windows hands back as TENKA's console."""
+    class User32:
+        def EnumWindows(self, callback, _):
+            for h in (222, 333):
+                callback(h, 0)
+            return 1
+
+        def GetAncestor(self, hwnd, _flag):
+            return 222 if hwnd == 111 else hwnd     # 111: a terminal's hidden stand-in
+
+        def GetWindowThreadProcessId(self, hwnd, pid):
+            pid._obj.value = hwnd
+            return 1
+
+        def GetWindowTextW(self, hwnd, buffer, _n):
+            buffer.value = "zz"
+
+        GetClassNameW = GetWindowTextW
+        IsWindowVisible = lambda self, h: True
+        IsIconic = lambda self, h: False
+        GetWindowLongW = lambda self, h, i: 0
+        GetForegroundWindow = lambda self: 222
+
+    with patch.object(qk, "_console_window", lambda: console), \
+            patch.object(qk, "_own_process", lambda pid: False), \
+            patch.object(qk, "_cloaked", lambda h: 0):
+        windows, _ = qk.list_windows(User32())
+    return {w.hwnd: w.own for w in windows}
+
+
+def test_a_terminal_inside_an_editor_does_not_make_the_editor_ours():
+    assert windows_seen(console=111) == {222: False, 333: False}
+
+
+def test_a_console_window_of_her_own_is_never_a_target():
+    assert windows_seen(console=333) == {222: False, 333: True}

@@ -21,7 +21,6 @@ from .outcome import waiting_note
 
 logger = logging.getLogger("quick_keys")
 
-_GA_ROOTOWNER = 3
 _GWL_EXSTYLE = -20
 _WS_EX_TOPMOST = 0x00000008
 _WS_EX_TOOLWINDOW = 0x00000080
@@ -65,12 +64,17 @@ def pick_target(windows: "list[Window]", foreground: int) -> "Window | None":
     return next((w for w in windows if _usable(w) and not w.topmost), None)
 
 
+def _console_window() -> int:
+    return ctypes.windll.kernel32.GetConsoleWindow() or 0
+
+
 def list_windows(user32=None) -> "tuple[list[Window], int]":
     """Top-level windows from the front backwards, and the foreground handle."""
     user32 = user32 or ctypes.windll.user32
-    # TENKA's console is not a child of hers, so it is found through Windows.
-    console = ctypes.windll.kernel32.GetConsoleWindow()
-    console_root = user32.GetAncestor(console, _GA_ROOTOWNER) if console else 0
+    # A console window of her own is not a child of hers, so Windows is asked.
+    # Only that window: inside an editor or a terminal app this is a hidden
+    # stand-in, and the window hosting it is the person's, not TENKA's.
+    console = _console_window()
     own: dict[int, bool] = {}
     handles: list[int] = []
     # EnumWindows, not a GetWindow walk: a window closing mid-walk (a tab just
@@ -90,7 +94,7 @@ def list_windows(user32=None) -> "tuple[list[Window], int]":
                 hwnd=hwnd,
                 title=_text(user32.GetWindowTextW, hwnd),
                 cls=_text(user32.GetClassNameW, hwnd),
-                own=own[pid.value] or hwnd in (console, console_root),
+                own=own[pid.value] or hwnd == console,
                 minimized=bool(user32.IsIconic(hwnd)),
                 cloaked=bool(_cloaked(hwnd)),
                 topmost=bool(style & _WS_EX_TOPMOST),
