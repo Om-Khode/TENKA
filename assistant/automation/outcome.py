@@ -205,27 +205,83 @@ def plain_words(done: list[str], doubts: list[str]) -> str:
     return said
 
 
-# Where the step runners say which step ended a run.
-_FAILED_AT = re.compile(r"^verify_failed \((pre|post)\): step \d+ ")
+# Where the step runners say which step ended a run, and what it was aimed at.
+_FAILED_AT = re.compile(
+    r"^verify_failed \((pre|post)\): step \d+ (\w+)(?: \[(.*?)\])? — ")
 _CRASHED = "Error running steps:"
 _SPOKEN_STEPS = 3          # a failed run names at most this many finished steps
 _SPOKEN_CHARS = 60
 
+# Each step action in words: with its target, and without one.
+_WANTED: dict[str, tuple[str, str]] = {
+    "click": ("click {}", "click the button"),
+    "type": ("type into {}", "type the text"),
+    "fill": ("fill in {}", "fill in the field"),
+    "press": ("press {}", "press the key"),
+    "open": ("open {}", "open the app"),
+    "close": ("close {}", "close the window"),
+    "focus": ("switch to {}", "switch to the window"),
+    "navigate": ("open {}", "open the page"),
+    "select": ("choose from {}", "choose the option"),
+    "extract": ("read {}", "read the screen"),
+}
+# A selector written for a machine, which is noise when spoken.
+_MACHINE_TARGET = re.compile(r"[#\[\]<>=]|::|^\.|^//")
+# What the checks report, in plain words. A reason not listed is said as written.
+# The values a check compared are left out: they may be private.
+_REASONS: tuple[tuple[re.Pattern, str], ...] = tuple(
+    (re.compile(pattern, re.I), plain) for pattern, plain in (
+        (r"^focus drift: active window is ['\"](.*?)['\"], expected .*", r"'\1' was in front instead"),
+        (r"^active window is ['\"](.*?)['\"], expected .*", r"'\1' stayed in front"),
+        (r"^target .* not visible before \w+$", "it is not visible"),
+        (r"^target .* disabled before \w+$", "it is greyed out"),
+        (r"^no window matching .* after open$", "no window for it appeared"),
+        (r"^window .* still present after close$", "its window is still open"),
+        (r"^no active window after focus.*", "no window came to the front"),
+        (r"^(?:element|field .*?) reads .*, typed .*", "the box doesn't show what I typed"),
+        (r"^password field is empty.*", "the password box is still empty"),
+        (r"^could not read .*", "I couldn't read it back"),
+        (r"^URL is .*", "the page ended up at a different address"),
+        (r"^page has no URL.*", "no page loaded"),
+        (r"^error:\s*", ""),
+    ))
 
-def _steps_before_failure(body: str) -> list[str]:
-    """The lines for the steps that finished, without the one that failed."""
+
+def _plain_reason(observation: str) -> str:
+    why = observation.strip()
+    for pattern, plain in _REASONS:
+        if pattern.match(why):
+            why = pattern.sub(plain, why, count=1)
+            break
+    return why.rstrip(".")
+
+
+def _wanted(action: str, target: str) -> str:
+    """What the failed step was trying to do."""
+    name = re.sub(r"^(?:name|role|automationid|text):", "", (target or "").strip())
+    with_target, without = _WANTED.get(
+        action, (f"do the {action} step on {{}}", f"do the {action} step"))
+    if not name or _MACHINE_TARGET.search(name):
+        return without
+    return with_target.format(name[:_SPOKEN_CHARS])
+
+
+def _split_at_failure(body: str) -> "tuple[list[str], re.Match | None]":
+    """The lines for the steps that finished, and the marker for the failed one."""
     lines = [line for line in body.splitlines() if line.strip()]
     for i, line in enumerate(lines):
         at = _FAILED_AT.match(line)
         if at:
             # Checked after running, the step's own line comes first. It ran,
             # but it did not take, so it is not something done.
-            return lines[:max(i - 1, 0)] if at.group(1) == "post" else lines[:i]
-    return lines[:-1]      # no marker: the last line is the error itself
+            end = max(i - 1, 0) if at.group(1) == "post" else i
+            return lines[:end], at
+    return lines[:-1], None      # no marker: the last line is the error itself
 
 
 def failed_reply(result: str) -> str | None:
-    """What a failed run did and where it stopped, or None if it did not fail.
+    """What a failed run could not do, why, and what it did first. None if it
+    did not fail.
 
     No model: given the request and one observation, a model said text had never
     been typed after a run that typed it (KI-69)."""
@@ -234,23 +290,28 @@ def failed_reply(result: str) -> str | None:
     head, _, body = (result or "").partition("\n")
     failed = verification.parse_verify_failed(head)
     if failed:
-        lines = _steps_before_failure(body)
-        why = failed["observation"].rstrip(".")
-        stop = (f"{why}." if why == verification.FOCUS_FAILED_WORDS.rstrip(".")
-                else f"step {failed['step']} didn't take: {why}.")
+        lines, at = _split_at_failure(body)
+        why = _plain_reason(failed["observation"])
+        if why == verification.FOCUS_FAILED_WORDS.rstrip("."):
+            said = f"{why}."
+        elif not at:
+            said = f"It stopped at step {failed['step']}: {why}."
+        elif at.group(1) == "pre":
+            said = f"I couldn't {_wanted(at.group(2), at.group(3))}: {why}."
+        else:
+            said = (f"I tried to {_wanted(at.group(2), at.group(3))}, "
+                    f"but it didn't work: {why}.")
     elif head.startswith(_CRASHED):
         lines = body.removeprefix("Completed: ").splitlines()
-        stop = f"it stopped: {head[len(_CRASHED):].strip().rstrip('.')}."
+        said = f"It stopped partway: {head[len(_CRASHED):].strip().rstrip('.')}."
     else:
         return None
     done, doubts = read_result("\n".join(lines))
     done = [d[:_SPOKEN_CHARS].rstrip(".") for d in done]
-    if not done:
-        said = stop[0].upper() + stop[1:]
-    else:
-        start = ("Done: " if len(done) <= _SPOKEN_STEPS
-                 else f"Done {len(done)} steps, ending: ")
-        said = f"{start}{'; '.join(done[-_SPOKEN_STEPS:])}. Then {stop}"
+    if done:
+        start = (" Before that I did: " if len(done) <= _SPOKEN_STEPS
+                 else f" Before that, {len(done)} steps worked, the last: ")
+        said += f"{start}{'; '.join(done[-_SPOKEN_STEPS:])}."
     if doubts:
         said += f" I couldn't confirm: {doubts[0].rstrip('.')}."
     return said

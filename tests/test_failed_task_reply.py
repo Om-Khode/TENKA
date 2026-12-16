@@ -27,48 +27,81 @@ FAILED_AFTER = (
     "Typed text into focus\n"
     "Pressed key: ctrl+s\n"
     "Clicked name:Export\n"
-    "verify_failed (post): step 3 click — no dialog appeared"
+    "verify_failed (post): step 3 click [name:Export] — no dialog appeared"
 )
 FAILED_BEFORE = (
-    "VERIFY_FAILED|step=2|tier=pre_check|obs=the window lost focus\n"
+    "VERIFY_FAILED|step=2|tier=pre_check|obs=focus drift: active window is 'Mail', expected 'Pad'\n"
     "Typed text into focus\n"
-    "verify_failed (pre): step 2 press — the window lost focus"
+    "verify_failed (pre): step 2 press [enter] — focus drift: active window is 'Mail', expected 'Pad'"
 )
+
+
+def failed(phase, action, obs, target=""):
+    note = f" [{target}]" if target else ""
+    return (f"VERIFY_FAILED|step=1|tier=x|obs={obs}\n" + ("Did it\n" if phase == "post" else "")
+            + f"verify_failed ({phase}): step 1 {action}{note} — {obs}")
 
 
 # ─── The sentence ────────────────────────────────────────────────────────────
 
 
-def test_what_was_done_is_said_and_the_step_that_failed_is_not_among_it():
+def test_it_leads_with_what_failed_and_then_what_was_done():
     assert outcome.failed_reply(FAILED_AFTER) == (
-        "Done: typed text into the window in front; pressed ctrl+s. "
-        "Then step 3 didn't take: no dialog appeared.")
+        "I tried to click Export, but it didn't work: no dialog appeared. "
+        "Before that I did: typed text into the window in front; pressed ctrl+s.")
 
 
-def test_a_step_that_never_ran_removes_nothing():
+def test_a_step_that_never_ran_is_something_it_could_not_do():
     assert outcome.failed_reply(FAILED_BEFORE) == (
-        "Done: typed text into the window in front. "
-        "Then step 2 didn't take: the window lost focus.")
+        "I couldn't press enter: 'Mail' was in front instead. "
+        "Before that I did: typed text into the window in front.")
+
+
+@pytest.mark.parametrize("phase,action,target,obs,said", [
+    ("pre", "click", "#go", "target '#go' not visible before click",
+     "I couldn't click the button: it is not visible."),
+    ("pre", "fill", "name:Email", "target 'name:Email' disabled before fill",
+     "I couldn't fill in Email: it is greyed out."),
+    ("post", "open", "Pad", "no window matching 'Pad' after open",
+     "I tried to open Pad, but it didn't work: no window for it appeared."),
+    ("post", "close", "Pad", "window 'Pad' still present after close",
+     "I tried to close Pad, but it didn't work: its window is still open."),
+    ("post", "type", "name:Search", "element reads 'abc', typed 'my secret'",
+     "I tried to type into Search, but it didn't work: "
+     "the box doesn't show what I typed."),
+    ("post", "fill", "input[name='q']", "field \"input[name='q']\" reads '', typed 'zz'",
+     "I tried to fill in the field, but it didn't work: "
+     "the box doesn't show what I typed."),
+    ("post", "navigate", "https://a.example", "URL is 'b.example', expected 'a.example'",
+     "I tried to open https://a.example, but it didn't work: "
+     "the page ended up at a different address."),
+    ("pre", "type", "", "the field went away",
+     "I couldn't type the text: the field went away."),
+    ("pre", "wobble", "", "no", "I couldn't do the wobble step: no."),
+])
+def test_the_failure_is_said_in_plain_words(phase, action, target, obs, said):
+    assert outcome.failed_reply(failed(phase, action, obs, target)) == said
+
+
+def test_a_window_that_would_not_come_forward_is_said_once():
+    words = "I couldn't bring that window to the front"
+    result = f"VERIFY_FAILED|step=1|tier=post_verify|obs={words}\nError: could not"
+    assert outcome.failed_reply(result) == words + "."
 
 
 def test_a_step_that_errored_is_not_counted_as_done():
-    result = ("VERIFY_FAILED|step=2|tier=post_verify|obs=Error pressing key f5: no\n"
-              "Typed text into focus\nError pressing key f5: no")
-    assert outcome.failed_reply(result).startswith(
-        "Done: typed text into the window in front. Then step 2 didn't take")
-
-
-def test_nothing_done_is_said_as_that():
-    result = ("VERIFY_FAILED|step=1|tier=post_verify|obs=no dialog appeared\n"
-              "Clicked name:Export\nverify_failed (post): step 1 click — no dialog appeared")
-    assert outcome.failed_reply(result) == "Step 1 didn't take: no dialog appeared."
+    result = ("VERIFY_FAILED|step=2|tier=post_verify|obs=Error: no such key\n"
+              "Typed text into focus\nError: no such key")
+    assert outcome.failed_reply(result) == (
+        "It stopped at step 2: no such key. "
+        "Before that I did: typed text into the window in front.")
 
 
 def test_a_crash_keeps_what_was_completed():
     result = "Error running steps: boom\nCompleted: Typed text into focus\nPressed key: tab"
     assert outcome.failed_reply(result) == (
-        "Done: typed text into the window in front; pressed tab. "
-        "Then it stopped: boom.")
+        "It stopped partway: boom. "
+        "Before that I did: typed text into the window in front; pressed tab.")
 
 
 def test_an_unconfirmed_step_is_still_disclosed():
@@ -81,11 +114,31 @@ def test_an_unconfirmed_step_is_still_disclosed():
 
 def test_a_long_run_stays_short_enough_to_say():
     steps = "\n".join(f"Pressed key: f{n}" for n in range(1, 8))
-    result = ("VERIFY_FAILED|step=8|tier=pre_check|obs=gone\n" + steps +
-              "\nClicked " + "x" * 400 + "\nverify_failed (pre): step 9 click — gone")
+    result = ("VERIFY_FAILED|step=9|tier=pre_check|obs=gone\n" + steps +
+              "\nClicked " + "x" * 400 + "\nverify_failed (pre): step 9 click ["
+              + "y" * 400 + "] — gone")
     said = outcome.failed_reply(result)
-    assert said.startswith("Done 8 steps, ending: pressed f6; pressed f7; clicked xxx")
-    assert len(said) < 250
+    assert "Before that, 8 steps worked, the last: pressed f6; pressed f7; clicked xxx" in said
+    assert len(said) < 300
+
+
+# ─── The runners say what the step was aimed at ──────────────────────────────
+
+
+def test_the_step_runner_names_the_target_and_never_the_typed_text(monkeypatch):
+    from assistant.automation import foreground, native, verification
+    from assistant.core.verdict import Outcome
+
+    async def refuse(step, **kw):
+        return verification.VerifyResult(
+            outcome=Outcome.FAILED, tier="pre_check", observation="gone", confidence=1.0)
+
+    monkeypatch.setattr(native, "is_available", lambda: True)
+    monkeypatch.setattr(verification, "pre_check", refuse)
+    monkeypatch.setattr(foreground, "waiting_dialog", lambda: None)
+    result = asyncio.run(asyncio.wait_for(native.run_app_steps(
+        [{"action": "wait", "params": {"selector": "name:Export", "text": "secret"}}]), 20))
+    assert "step 1 wait [name:Export] — gone" in result and "secret" not in result
 
 
 @pytest.mark.parametrize("result", [
@@ -151,3 +204,16 @@ def test_a_page_result_is_still_summarised_as_a_page():
     reply, asked = run(da_handlers.handle_computer_task, "zz the qq",
                        "Extracted Text: the page", backend="browser")
     assert len(asked) == 1 and "this list is complete" not in asked[0]
+
+
+def test_a_one_step_plan_reports_a_failure_the_same_way():
+    from assistant import actions
+    from assistant.brain import plan_runner
+
+    async def execute(*a, **kw):
+        return FAILED_AFTER
+
+    with patch.object(actions, "execute", execute):
+        reply = asyncio.run(asyncio.wait_for(
+            plan_runner._bypass("app_action", "zz", "zz", {}, "", None), 20))
+    assert reply == outcome.failed_reply(FAILED_AFTER)
