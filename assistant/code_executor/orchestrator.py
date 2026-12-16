@@ -162,6 +162,22 @@ async def _generate_code(gen_prompt: str, llm_func, kind: str) -> str | None:
 
 # ─── Main Entry Point ────────────────────────────────────────────────────────
 
+def _plain_refusal(result: str) -> str:
+    """The command check answers in terms of the command it refused, which may
+    be the first word of a model's explanation. Say what it means instead."""
+    if not result.startswith("Blocked:"):
+        return result
+    logger.info(f"[CODE] system command refused — {result}")
+    try:
+        from .. import telemetry
+        telemetry.mark_action_failure("SystemCommandRefused", result)
+    except Exception as e:
+        logger.debug(f"[CODE] failure marking failed: {e}")
+    if "banned" in result:
+        return "Sorry, I couldn't run that: the command is banned for safety."
+    return "Sorry, I couldn't do that with a safe system command."
+
+
 async def execute_code_task(goal: str, llm_func, tts_func=None,
                             _from_planner: bool = False,
                             preference_hints: str = "",
@@ -228,7 +244,7 @@ async def _execute_code_task(goal: str, llm_func, tts_func=None,
         if private_context:
             return PRIVATE_REFUSAL
         from ..automation.system_commands import run_system_command
-        return await run_system_command(goal, llm_func)
+        return _plain_refusal(await run_system_command(goal, llm_func))
 
     _routed = requires
     requires = add_messaging_package(requires, slug)
