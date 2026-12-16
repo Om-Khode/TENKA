@@ -171,3 +171,39 @@ def test_an_underscore_and_a_space_are_the_same(on_screen, searched):
     words = line(*on_screen)
     assert wo.find([words], searched) == [
         ((words[0].x0 + words[-1].x1) // 2, 16)]
+
+
+# ─── Text that is the words beats text that merely contains them ─────────────
+
+
+def test_an_exact_phrase_wins_over_a_sentence_above_it():
+    question, button = line("Save", "your", "changes?", y=40), line("Save", y=500)
+    assert wo.find([question, button], "save") == [(16, 506)]
+
+
+@pytest.mark.parametrize("label", ["Save...", "Save:", "save"])
+def test_trailing_punctuation_does_not_spoil_exactness(label):
+    words = line(label, y=500)
+    assert wo.find([line("Save", "all", y=40), words], "Save") == [
+        ((words[0].x0 + words[0].x1) // 2, 506)]
+
+
+def test_without_an_exact_phrase_every_match_is_kept():
+    assert len(wo.find([line("Save", "all", y=40), line("Save", "as", y=500)], "save")) == 2
+
+
+def test_two_exact_phrases_stay_top_first():
+    found = wo.find([line("Save", y=500), line("Save", "all", y=20), line("Save", y=200)], "save")
+    assert [y for _, y in found] == [206, 506]
+
+
+def test_the_other_reader_prefers_an_exact_match_too():
+    class Two(Easy):
+        def readtext(self, array, detail=1):
+            box = lambda y: [[0, y], [40, y], [40, y + 10], [0, y + 10]]
+            return [(box(0), "fallback reader", 0.99), (box(300), "Fallback", 0.99)]
+
+    with patch.object(screen, "capture_screenshot", lambda *a: Image.new("RGB", (20, 20))), \
+         patch.object(screen, "_get_ocr_reader", lambda: Two()), \
+         patch.object(wo, "read_lines", lambda img: []):
+        assert screen.find_text_on_screen("fallback") == [(20, 305)]

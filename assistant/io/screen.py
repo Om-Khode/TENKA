@@ -253,7 +253,7 @@ def find_text_on_screen(text: str) -> list[tuple[int, int]] | None:
         results = reader.readtext(img_array, detail=1)
 
         search_lower = text.lower()
-        matches = []
+        matches, exact = [], []
         # For short search terms (<=5 chars), require word-boundary matching
         # to avoid "play" matching "Playlist", "display", etc.
         import re as _re
@@ -292,13 +292,15 @@ def find_text_on_screen(text: str) -> list[tuple[int, int]] | None:
                 x_center = int((bbox[0][0] + bbox[2][0]) / 2)
                 y_center = int((bbox[0][1] + bbox[2][1]) / 2)
                 matches.append((x_center, y_center))
+                if windows_ocr.is_exactly(detected_text, text):
+                    exact.append((x_center, y_center))
                 logger.info(
                     f"[SCREEN] Found \"{detected_text}\" at ({x_center}, {y_center}) "
                     f"confidence={confidence:.2f}"
                 )
 
         if matches:
-            return matches
+            return exact or matches
 
         logger.info(f"[SCREEN] Text \"{text}\" not found on screen")
         return None

@@ -109,18 +109,27 @@ def phrases(lines: "list[list[Word]]") -> "list[Word]":
     return [_join(run) for run in _runs(lines)]
 
 
+def is_exactly(on_screen: str, text: str) -> bool:
+    """`on_screen` is `text` and nothing more, give or take a label's trailing
+    dots or colon."""
+    def plain(value):
+        return " ".join(value.replace("_", " ").split()).lower().rstrip(" .,:;\u2026")
+    return plain(on_screen) == plain(text)
+
+
 def find(lines: "list[list[Word]]", text: str) -> "list[tuple[int, int]]":
     """Centres of the words that read `text`, top to bottom. A short term must be
     whole words, or "play" would match "Playlist".
 
-    An underscore counts as a space: Windows usually reads it as one."""
+    An underscore counts as a space: Windows usually reads it as one. Where some
+    phrase is exactly the text, ones that only contain it are left out."""
     wanted = " ".join(text.replace("_", " ").split()).lower()
     if not wanted:
         return []
     pattern = re.escape(wanted)
     if len(wanted) <= 5:
         pattern = rf"(?<!\w){pattern}(?!\w)"
-    matches = []
+    matches, exact = [], []
     for run in _runs(lines):
         block = _join(run).text.replace("_", " ")     # same length, so spans hold
         # A quoted call on screen is a log or source code, not something to press.
@@ -135,4 +144,6 @@ def find(lines: "list[list[Word]]", text: str) -> "list[tuple[int, int]]":
             if covered:
                 box = _join(covered)
                 matches.append(((box.x0 + box.x1) // 2, (box.y0 + box.y1) // 2))
-    return sorted(matches, key=lambda m: (m[1], m[0]))
+                if is_exactly(block, wanted):
+                    exact.append(matches[-1])
+    return sorted(exact or matches, key=lambda m: (m[1], m[0]))
