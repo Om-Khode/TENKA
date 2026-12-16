@@ -961,7 +961,7 @@ Full entry: [TENKA_Known_Issues_Archive.md](./TENKA_Known_Issues_Archive.md) (se
 
 **Root cause:** the failure path, `computer_task` and `browser_action` still ask a model to summarise from the goal and a partial or single observation, not from the list of what happened (the shape KI-60 removed for successful app tasks).
 
-**Status:** fixed for failed runs, not yet live-tested. `outcome.failed_reply` writes them in
+**Status:** fixed for failed runs, live-tested 2026-12-16. `outcome.failed_reply` writes them in
 code, with no model: the steps that finished, then the step that stopped and why. A native run
 that worked inside `computer_task` or the GUI handoff is now reported from its step list too.
 The doubled dialog mention was not reproduced and is still open. A vision-loop fallback keeps
@@ -1061,3 +1061,18 @@ its own done-claim check (KI-75).
 **Root cause:** `automation/vision/verifier.py` imports `winrt.windows.media.control`, but `requirements.txt` lists only `winrt-Windows.Foundation`. The other media modules (`automation/media_control.py`, `automation/event_sources/media.py`) use `winsdk`, which is installed.
 
 **Status:** fixed 2026-12-16, not yet live-tested. The verifier reads `winsdk` and the unused `winrt` line is gone. The media session now only confirms the song a "play" goal named; it no longer rules a goal as failed, which the old code would have done once the import worked.
+
+---
+
+## KI-77: An app named at the start of a request is missed, and the text goes to the browser
+
+**Priority:** Medium
+**Discovered:** 2026-12-16, live test
+
+**Symptom:** "in notepad type hello" with Notepad closed typed `hello` into a video site's
+search box, and the reply said it had been typed into Notepad.
+
+**Root cause:** `detect_backend` reads a named app only at the end of a request. A request that
+starts with it falls through to the form-intent fallback, which picks any open browser.
+
+**Shape of a fix:** also read a leading "in <app>" / "on <app>" when the app table knows the name.

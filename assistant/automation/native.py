@@ -1238,6 +1238,8 @@ async def _run_app_steps(steps: List[Dict]) -> str:
                 reason = (foreground.FOCUS_FAILED_WORDS
                           if last == foreground.FOCUS_ERROR
                           else last.splitlines()[0][:200])
+                results.append(f"verify_failed (run): step {i+1} {action}"
+                               f"{verification.target_note(params)} — {reason}")
                 return (f"VERIFY_FAILED|step={i+1}|tier=post_verify|"
                         f"obs={reason}\n" + "\n".join(results))
 

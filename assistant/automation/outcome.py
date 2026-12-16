@@ -207,7 +207,7 @@ def plain_words(done: list[str], doubts: list[str]) -> str:
 
 # Where the step runners say which step ended a run, and what it was aimed at.
 _FAILED_AT = re.compile(
-    r"^verify_failed \((pre|post)\): step \d+ (\w+)(?: \[(.*?)\])? — ")
+    r"^verify_failed \((pre|post|run)\): step \d+ (\w+)(?: \[(.*?)\])? — ")
 _CRASHED = "Error running steps:"
 _SPOKEN_STEPS = 3          # a failed run names at most this many finished steps
 _SPOKEN_CHARS = 60
@@ -243,6 +243,8 @@ _REASONS: tuple[tuple[re.Pattern, str], ...] = tuple(
         (r"^could not read .*", "I couldn't read it back"),
         (r"^URL is .*", "the page ended up at a different address"),
         (r"^page has no URL.*", "no page loaded"),
+        (r"^not found: .*? in window ['\"]\*?(.*?)['\"]$", r"I couldn't find it in '\1'"),
+        (r"^not found: .*", "I couldn't find it"),
         (r"^error:\s*", ""),
     ))
 
@@ -272,9 +274,9 @@ def _split_at_failure(body: str) -> "tuple[list[str], re.Match | None]":
     for i, line in enumerate(lines):
         at = _FAILED_AT.match(line)
         if at:
-            # Checked after running, the step's own line comes first. It ran,
-            # but it did not take, so it is not something done.
-            end = max(i - 1, 0) if at.group(1) == "post" else i
+            # Unless it never ran, the step's own line comes first. It did not
+            # take, so it is not something done.
+            end = i if at.group(1) == "pre" else max(i - 1, 0)
             return lines[:end], at
     return lines[:-1], None      # no marker: the last line is the error itself
 
@@ -296,7 +298,7 @@ def failed_reply(result: str) -> str | None:
             said = f"{why}."
         elif not at:
             said = f"It stopped at step {failed['step']}: {why}."
-        elif at.group(1) == "pre":
+        elif at.group(1) != "post":
             said = f"I couldn't {_wanted(at.group(2), at.group(3))}: {why}."
         else:
             said = (f"I tried to {_wanted(at.group(2), at.group(3))}, "

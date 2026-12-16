@@ -217,3 +217,43 @@ def test_a_one_step_plan_reports_a_failure_the_same_way():
         reply = asyncio.run(asyncio.wait_for(
             plan_runner._bypass("app_action", "zz", "zz", {}, "", None), 20))
     assert reply == outcome.failed_reply(FAILED_AFTER)
+
+
+# ─── A step that reports its own error ───────────────────────────────────────
+# Seen live: "It stopped at step 2: Not found: name:Publish in window '*hello -
+# Notepad'."
+
+
+def test_a_control_that_is_not_there_is_named(monkeypatch):
+    from assistant.automation import foreground, native, verification
+
+    async def passes(step, **kw):
+        return verification.VerifyResult.skip("not under test")
+
+    async def missing(selector, window=None):
+        return f"Not found: {selector} in window '*hello - Pad'"
+
+    async def focused(name):
+        return "Focused window: " + name
+
+    async def fine(step, **kw):
+        return verification.VerifyResult.ok_()
+
+    monkeypatch.setattr(native, "is_available", lambda: True)
+    monkeypatch.setattr(native, "focus_window", focused)
+    monkeypatch.setattr(native, "click_element", missing)
+    monkeypatch.setattr(verification, "pre_check", passes)
+    monkeypatch.setattr(verification, "post_verify", fine)
+    monkeypatch.setattr(foreground, "waiting_dialog", lambda: None)
+    result = asyncio.run(asyncio.wait_for(native.run_app_steps(
+        [{"action": "focus", "params": {"name": "Pad"}},
+         {"action": "click", "params": {"selector": "name:Publish"}}]), 20))
+    assert outcome.failed_reply(result) == (
+        "I couldn't click Publish: I couldn't find it in 'hello - Pad'.")
+
+
+def test_a_missing_control_with_no_window_named():
+    result = ("VERIFY_FAILED|step=1|tier=post_verify|obs=Not found: name:Go\n"
+              "Not found: name:Go\n"
+              "verify_failed (run): step 1 click [name:Go] — Not found: name:Go")
+    assert outcome.failed_reply(result) == "I couldn't click Go: I couldn't find it."
