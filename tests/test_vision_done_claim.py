@@ -91,9 +91,29 @@ def test_two_rejected_claims_in_a_row_stop_the_loop_and_say_it_is_unconfirmed(mo
         reply, prompts, _ = drive(monkeypatch, [CLAIM], [NO])
     finally:
         telemetry.reset_current_tracker(token)
-    assert reply == "I think that's done, but I couldn't confirm it."
+    assert reply == "I couldn't confirm that worked: the zzbutton is still showing."
     assert len(prompts) == 2
     assert tracker.action_outcome == "uncertain"
+
+
+# Seen live: asked to click a button that did not exist, it said "I think
+# that's done" while the screen check said there was no such button.
+
+
+@pytest.mark.parametrize("remaining,said", [
+    ("Pad has no 'Publish' button. The user needs to say what to do.",
+     "I couldn't confirm that worked: Pad has no 'Publish' button."),
+    ("", "I couldn't confirm that worked."),
+    (None, "I couldn't confirm that worked."),
+])
+def test_the_reply_says_what_the_screen_check_saw(monkeypatch, remaining, said):
+    reply, _, _ = drive(monkeypatch, [CLAIM], [{**NO, "remaining": remaining}])
+    assert reply == said
+
+
+def test_a_long_reason_is_cut_short(monkeypatch):
+    reply, _, _ = drive(monkeypatch, [CLAIM], [{**NO, "remaining": "zz " * 200}])
+    assert len(reply) < 200
 
 
 def test_what_the_screen_says_is_missing_reaches_the_next_plan(monkeypatch):
@@ -103,7 +123,7 @@ def test_what_the_screen_says_is_missing_reaches_the_next_plan(monkeypatch):
 
 def test_a_plan_with_actions_between_two_claims_starts_the_count_again(monkeypatch):
     reply, prompts, _ = drive(monkeypatch, [CLAIM, ACT, CLAIM, CLAIM], [NO])
-    assert reply == "I think that's done, but I couldn't confirm it."
+    assert reply == "I couldn't confirm that worked: the zzbutton is still showing."
     assert len(prompts) == 4
 
 
