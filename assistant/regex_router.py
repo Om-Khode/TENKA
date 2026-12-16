@@ -137,6 +137,16 @@ _TRANSPORT_RE = re.compile(
     r"(?:\s+please)?$",
     re.I,
 )
+# "make sure this video is paused": asks for a state, not a press. Windows knows
+# whether something is playing, so this needs no screen and no model, and asking
+# twice changes nothing. Only media nouns: "the download" is not the player.
+_TRANSPORT_ENSURE_RE = re.compile(
+    r"^(?:(?:hey\s+)?(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?)"
+    r"(?:make\s+sure|ensure)\s+(?:that\s+)?"
+    r"(?:(?:" + _TRANSPORT_DET + r"\s+)?" + _TRANSPORT_NOUN + r"\s+is|(?:it|this|that)\s+is|it's)"
+    r"\s+(?P<state>paused|playing)$",
+    re.I,
+)
 _TRANSPORT_CONJ = re.compile(r"\b(and|then|also|after|before|while)\b", re.I)
 # Words that make the text after "on/in/from" something other than an app name:
 # a determiner, a time or place, or a trailing adverb. Plain English, no brands.
@@ -188,6 +198,9 @@ def transport_command(text: str) -> "tuple[str, str] | None":
     """
     t = re.sub(r"\s+", " ", (text or "").strip().rstrip(".!?, ")).strip()
     t = re.sub(r"\s+please$", "", t, flags=re.I)   # a courtesy word is not an app name
+    m = _TRANSPORT_ENSURE_RE.match(t)
+    if m:
+        return ("pause" if m.group("state").lower() == "paused" else "play"), ""
     m = _TRANSPORT_RE.match(t)
     if not m:
         return _bare_app_command(t)
