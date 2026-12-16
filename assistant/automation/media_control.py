@@ -177,14 +177,59 @@ _CONTROL = {
     "play": "is_play_enabled", "stop": "is_stop_enabled", "next": "is_next_enabled",
     "previous": "is_previous_enabled", "toggle": "is_play_pause_toggle_enabled",
 }
+# Spoken as written: plain sentences, built from what Windows reported.
 _DONE = {
-    "play": "playing", "toggle": "toggled playback", "stop": "stopped",
-    "next": "skipped to the next track", "previous": "went back to the previous track",
+    "play": "Playing.", "toggle": "Toggled.", "stop": "Stopped.",
+    "next": "Skipped to the next track.", "previous": "Went back to the previous track.",
 }
 _CANT = {
     "play": "play", "toggle": "pause or resume", "stop": "stop",
     "next": "skip to the next track", "previous": "go back to the previous track",
 }
+
+
+# "previous" restarts a track that has played for a few seconds, on players that
+# behave that way, and a second press inside that window is not humanly possible
+# by voice. So it is done by observation: call once, watch the title, and call
+# once more only if the title did not change. A slow title is polled for, because
+# calling again on a lag would skip two tracks.
+_SETTLE_SECS = 0.3
+_POLLS = 4
+
+
+async def _title(session) -> str:
+    try:
+        props = await session.try_get_media_properties_async()
+        return (props.title or "").strip()
+    except Exception:
+        return ""
+
+
+async def _title_changed(session, before: str) -> bool:
+    for _ in range(_POLLS):
+        await asyncio.sleep(_SETTLE_SECS)
+        now = await _title(session)
+        if now and now != before:
+            return True
+    return False
+
+
+async def _go_back(session) -> "tuple[bool, str]":
+    """`previous` with the restart case handled. Returns (accepted, reply)."""
+    before = await _title(session)
+    if not await session.try_skip_previous_async():
+        return False, f"That player wouldn't {_CANT['previous']}."
+    if not before or await _title_changed(session, before):
+        return True, _DONE["previous"]          # unreadable title: one call, as asked
+    logger.info("[media-control] previous: title unchanged, calling once more")
+    try:
+        again = await session.try_skip_previous_async()
+    except Exception as e:
+        logger.debug("[media-control] second previous failed: %s", e)
+        again = False
+    if again and await _title_changed(session, before):
+        return True, _DONE["previous"]
+    return True, "Restarted the current track."
 
 
 async def _winrt_current():
@@ -225,12 +270,12 @@ def _pick(candidates: list, sessions: list, current, app: str):
 async def _pause_one(session) -> str:
     try:
         if _status(session) != _PLAYING:
-            return "pause: nothing was playing"
+            return "Nothing was playing."
         if await session.try_pause_async():
-            return "paused 1 media session"
+            return "Paused."
     except Exception as e:
         logger.debug("[media-control] pause failed: %s", e)
-    return "that player refused to pause"
+    return "That player wouldn't pause."
 
 
 async def transport(verb: str, app: str = "", *, sessions_provider=None,
@@ -272,6 +317,8 @@ async def _transport(verb: str, app: str = "", *, sessions_provider=None,
                   if not app or app in (s.source_app_user_model_id or "").lower()
                   or app in _display_name(s.source_app_user_model_id or "", names)]
     where = f" for {app!r}" if app else ""
+    no_player = (f"I can't find a {app} player. "
+                 "In a browser, drop the name and just say the command.")
 
     if verb == "pause":
         done = attempted = 0
@@ -284,29 +331,34 @@ async def _transport(verb: str, app: str = "", *, sessions_provider=None,
             except Exception as e:
                 logger.debug("[media-control] pause failed: %s", e)
         if done:
-            reply = f"paused {done} media session{'s' if done != 1 else ''}"
+            reply = "Paused." if done == 1 else f"Paused {done} players."
         elif attempted:
-            reply = "that player refused to pause"     # it was playing; it said no
+            reply = "That player wouldn't pause."      # it was playing; it said no
+        elif app and not candidates:
+            reply = no_player
         else:
-            reply = f"pause: nothing was playing{where}"
+            reply = f"Nothing was playing{' in ' + app if app else ''}."
     else:
         current = await current_provider() if current_provider else await _winrt_current()
         target = _pick(candidates, sessions, current, app)
         if target is None:
-            reply = f"no {app} player found"
+            reply = no_player
         elif verb == "play" and _status(target) == _PLAYING:
-            reply = "already playing"
+            reply = "It's already playing."
         elif not _offers(target, verb):
             if verb == "stop":
                 reply = await _pause_one(target)       # what "stop the video" means in practice
             else:
-                reply = f"that player can't {_CANT[verb]}"
+                reply = f"That player can't {_CANT[verb]}."
         else:
             try:
-                ok = await getattr(target, _CALL[verb])()
+                if verb == "previous":
+                    ok, reply = await _go_back(target)
+                else:
+                    ok = await getattr(target, _CALL[verb])()
+                    reply = _DONE[verb] if ok else f"That player wouldn't {_CANT[verb]}."
             except Exception as e:
                 logger.debug("[media-control] %s failed: %s", verb, e)
-                ok = False
-            reply = _DONE[verb] if ok else f"that player refused to {_CANT[verb]}"
+                reply = f"That player wouldn't {_CANT[verb]}."
     logger.info("[media-control] transport %s%s | %s", verb, where, reply)
     return TransportResult(reply)

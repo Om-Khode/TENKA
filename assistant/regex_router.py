@@ -8,6 +8,7 @@ Covers ~40-50% of daily commands with zero API cost.
 
 import re
 from . import config
+from .core.known_apps import resolve_app
 from .intent import IntentResult
 
 # ─── Phrase Sets ─────────────────────────────────────────────────────────────
@@ -150,8 +151,32 @@ _TRANSPORT_APP_REJECT = frozenset({
     "seconds", "hour", "hours", "one", "two", "three", "four", "five", "six", "seven",
     "eight", "nine", "ten", "phone", "room",
 })
+# "pause spotify": a verb and an app word, no preposition. Only for the verbs that
+# cannot mean something else ("stop <app>" may mean quit, "play <app>" may mean
+# open or start something), and only when the word resolves through KNOWN_APPS at
+# runtime: a new app is a data row, never code, and "pause download" or "pause
+# timer" stay with the old route.
+_TRANSPORT_BARE_RE = re.compile(
+    r"^(?:(?:hey\s+)?(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?)"
+    r"(?P<verb>pause|resume|unpause)\s+(?:the\s+)?"
+    r"(?P<words>[a-z0-9][a-z0-9.+_-]*(?:\s+[a-z0-9.+_-]+){0,2})$",
+    re.I,
+)
+_TRANSPORT_BARE_TAIL = frozenset({"music", "player", "app", "playback", "media", "audio", "video"})
 _TRANSPORT_VERB = {"pause": "pause", "resume": "play", "play": "play", "next": "next",
                    "prev": "previous", "stop": "stop"}
+
+
+def _bare_app_command(t: str) -> "tuple[str, str] | None":
+    m = _TRANSPORT_BARE_RE.match(t)
+    if not m:
+        return None
+    words = m.group("words").lower().split()
+    for k in (2, 1):                      # a two-word name first ("<word> <word>")
+        if len(words) >= k and set(words[k:]) <= _TRANSPORT_BARE_TAIL \
+                and resolve_app(" ".join(words[:k])):
+            return ("pause" if m.group("verb").lower() == "pause" else "play"), " ".join(words[:k])
+    return None
 
 
 def transport_command(text: str) -> "tuple[str, str] | None":
@@ -165,7 +190,7 @@ def transport_command(text: str) -> "tuple[str, str] | None":
     t = re.sub(r"\s+please$", "", t, flags=re.I)   # a courtesy word is not an app name
     m = _TRANSPORT_RE.match(t)
     if not m:
-        return None
+        return _bare_app_command(t)
     app = (m.group("app") or "").lower()
     if app and (_TRANSPORT_CONJ.search(app)
                 or any(w in _TRANSPORT_APP_REJECT or w.isdigit() for w in app.split())):

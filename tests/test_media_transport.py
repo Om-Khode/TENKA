@@ -248,3 +248,55 @@ def test_an_exception_from_transport_falls_through_instead_of_breaking_the_turn(
     t = AsyncMock(side_effect=OSError("com error"))
     out, task, _ = _handle("pause", transport=t)
     assert t.await_count == 1 and task.await_count == 1 and out == "script result"
+
+
+# ─── The bare app form: "pause <app>", resolved through KNOWN_APPS at runtime ─
+
+BARE_ACCEPTED = [
+    ("pause spotify", ("pause", "spotify")),
+    ("resume spotify", ("play", "spotify")),
+    ("unpause spotify", ("play", "spotify")),
+    ("pause the spotify app", ("pause", "spotify")),
+    ("pause spotify media", ("pause", "spotify")),
+    ("pause youtube music", ("pause", "youtube music")),
+    ("pause firefox", ("pause", "firefox")),
+    ("can you pause firefox please", ("pause", "firefox")),
+]
+
+BARE_REJECTED = [
+    "pause zzplayer",        # not a known app: the old route decides
+    "pause download",
+    "pause timer",
+    "pause recording",
+    "play spotify",          # ambiguous: open it? resume it? play something?
+    "stop spotify",          # could mean quit
+    "next spotify",
+    "pause spotify and play next",
+]
+
+
+@pytest.mark.parametrize("text,expected", BARE_ACCEPTED)
+def test_a_known_app_named_without_a_preposition_is_recognised(text, expected):
+    assert rr.transport_command(text) == expected
+
+
+@pytest.mark.parametrize("text", BARE_REJECTED)
+def test_an_unknown_word_or_an_ambiguous_verb_is_left_to_the_old_route(text):
+    assert rr.transport_command(text) is None
+
+
+def test_a_new_known_apps_row_is_all_it_takes_for_a_new_app():
+    """THE rule: behaviour is data. Nothing in the parser names an app."""
+    from unittest.mock import patch
+    from assistant.core.known_apps import KNOWN_APPS, AppEntry
+    assert rr.transport_command("pause zzplayer") is None
+    with patch.dict(KNOWN_APPS, {"zzplayer": AppEntry("music_app", [])}):
+        assert rr.transport_command("pause zzplayer") == ("pause", "zzplayer")
+    assert rr.transport_command("pause zzplayer") is None
+
+
+def test_pre_route_and_the_guard_follow_the_bare_form():
+    r = rr.pre_route("pause spotify")
+    assert r is not None and r.intent == "code_executor"
+    assert _correct("computer_task", "pause spotify").intent == "code_executor"
+    assert _correct("computer_task", "pause timer").intent == "computer_task"
