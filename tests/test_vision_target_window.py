@@ -191,3 +191,31 @@ def test_an_open_file_gets_a_new_tab_only_when_text_is_coming(
     monkeypatch.setattr(agent._task_state, "writes_text", agent._writes_text(goal))
     assert agent.open_application("notepad") == "Focused"
     assert mouse.did == keys
+
+
+# Seen live: the run closed the app it was asked to work in, and was then free
+# to click in the app behind it.
+
+
+@pytest.mark.parametrize("open_at_start", [True, False])
+def test_an_app_that_was_open_and_has_gone_does_not_free_the_clicks(
+        monkeypatch, mouse, open_at_start):
+    windows(monkeypatch, [PAD], open_now=[PAD, EDITOR] if open_at_start else [EDITOR])
+    target_window.set_goal("in notepad click the Publish button")
+    if not open_at_start:
+        windows(monkeypatch, [PAD])
+        act(monkeypatch, "mouse_click")          # it opened, and was used
+        mouse.did.clear()
+    windows(monkeypatch, [EDITOR], open_now=[EDITOR])
+    result = act(monkeypatch, "mouse_click")
+    assert mouse.did == []
+    assert agent._action_failed(result) and "no longer open" in result
+
+
+def test_the_next_run_starts_fresh(monkeypatch, mouse):
+    windows(monkeypatch, [PAD])
+    target_window.set_goal("in notepad click OK")
+    windows(monkeypatch, [EDITOR], open_now=[EDITOR])
+    target_window.set_goal("in notepad type hello")
+    act(monkeypatch, "mouse_click")
+    assert mouse.did == ["click"]

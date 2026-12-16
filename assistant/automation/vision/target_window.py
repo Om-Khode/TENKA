@@ -6,8 +6,8 @@ of text in another.
 
 Generic: which app is meant comes from the request and the app table. Its
 dialogs and menus count, being the same program or a window it owns. Where the
-windows cannot be read, or the app has none open yet, clicks are allowed as
-before.
+windows cannot be read, or the app has not been open yet, clicks are allowed as
+before. Once it has been, closing it does not free them.
 """
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ _GA_ROOT, _GW_OWNER = 2, 4
 _APP_LAST_RE = re.compile(r"\bin\s+(?:the\s+)?(\S+)\s*[.!?]?\s*$", re.IGNORECASE)
 
 _target: str | None = None
+_seen_open = False        # the target has had a window during this run
 
 
 def target_for(goal: str) -> str | None:
@@ -45,10 +46,19 @@ def target_for(goal: str) -> str | None:
 
 
 def set_goal(goal: str) -> None:
-    global _target
+    global _target, _seen_open
     _target = target_for(goal)
+    _seen_open = False
     if _target:
         logger.info(f"[AGENT] clicks are kept inside: {_target}")
+        try:
+            _seen_open = _is_open(_target)
+        except Exception as e:
+            logger.debug(f"[AGENT] could not list windows: {e}")
+
+
+def _is_open(app: str) -> bool:
+    return any(_is_app(w, app) for w in _open_windows())
 
 
 def clear() -> None:
@@ -123,19 +133,28 @@ def _open_windows() -> list[tuple[str, str]]:
 
 
 def _refusal(read_chain) -> str | None:
+    global _seen_open
     if not _target:
         return None
     try:
         chain = read_chain()
-        if not chain or any(_is_app(w, _target) for w in chain):
+        if not chain:
             return None
-        if not any(_is_app(w, _target) for w in _open_windows()):
+        if any(_is_app(w, _target) for w in chain):
+            _seen_open = True
+            return None
+        still_open = _is_open(_target)
+        if not still_open and not _seen_open:
             return None      # not open yet: opening it may take clicks elsewhere
+        _seen_open = True
     except Exception as e:
         logger.warning(f"[AGENT] could not tell which window that is: {e}")
         return None
     where = chain[0][0] or chain[0][1]
     logger.warning(f"[AGENT] click refused: '{where}' is not {_target}")
+    if not still_open:
+        return (f"Failed: not clicked. {_target} is no longer open, and that is in "
+                f"'{where}'. Open it again, or report that it was closed.")
     return (f"Failed: not clicked. That is in '{where}', not in {_target}. Use "
             f"focus_application(\"{_target}\"), or report that it is not in {_target}.")
 
