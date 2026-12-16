@@ -216,6 +216,13 @@ def test_the_next_run_starts_fresh(monkeypatch, mouse):
     windows(monkeypatch, [PAD])
     target_window.set_goal("in notepad click OK")
     windows(monkeypatch, [EDITOR], open_now=[EDITOR])
+
+    def unreadable():
+        raise OSError("zz")
+
+    # Even where the windows cannot be listed as the run starts.
+    monkeypatch.setattr(target_window, "_open_windows", unreadable)
     target_window.set_goal("in notepad type hello")
+    windows(monkeypatch, [EDITOR], open_now=[EDITOR])
     act(monkeypatch, "mouse_click")
     assert mouse.did == ["click"]
