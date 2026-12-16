@@ -391,7 +391,7 @@ def test_replies_are_plain_sentences_not_log_lines():
         assert go(verb, s, current=s).reply == want
     p = FakeSession("a.exe", PAUSED)
     assert go("play", p, current=p).reply == "Playing."
-    assert go("pause", FakeSession("a.exe", PAUSED), app="zz").reply.startswith("Nothing was playing")
+    assert go("pause", FakeSession("a.exe", PAUSED), app="a.exe").reply.startswith("Nothing was playing")
 
 
 # ─── previous: go back a track by observation, not by assuming a threshold ───
