@@ -121,6 +121,7 @@ def test_no_suitable_window_is_none():
 
 def test_the_real_window_list_can_be_read():
     windows, _ = qk.list_windows()
+    assert windows, "walked nothing"
     assert all(isinstance(w, qk.Window) for w in windows)
 
 
@@ -166,6 +167,14 @@ def test_a_failure_reads_as_one_to_the_planner(kwargs):
     assert _step_failed(send(**kwargs)[0])
 
 
+def test_finding_no_window_logs_why_each_one_was_passed_over(caplog):
+    with caplog.at_level("INFO", logger="quick_keys"), \
+            patch.object(qk, "list_windows", lambda: ([win(1, own=True, title="secret")], 1)):
+        asyncio.run(qk.run("f5"))
+    assert "own" in caplog.text and "zzclass" in caplog.text
+    assert "secret" not in caplog.text          # titles stay out of the log
+
+
 def test_a_dialog_left_open_is_reported():
     from assistant.automation import outcome
     reply, _ = send("ctrl+w", dialog="Save changes?")
@@ -201,3 +210,28 @@ def test_a_key_command_never_reaches_the_vision_loop():
 def test_a_longer_goal_still_reaches_the_vision_loop():
     _, seen = handle("scroll down and click login")
     assert seen == [("vision", "scroll down and click login")]
+
+
+@pytest.mark.parametrize("keys_reply", ["Pressed Page Down.",
+                                        "I couldn't find a window to send that to."])
+def test_the_reply_is_spoken(keys_reply):
+    """main.py leaves computer_task replies to the handler to speak."""
+    from assistant.actions import da_handlers
+    from assistant.io.audio import tts
+    spoken = []
+
+    class Bridge:
+        def __getattr__(self, name):
+            async def noop(*a, **k):
+                return None
+            return noop
+
+    async def fake_keys(keys):
+        return keys_reply
+
+    async def fake_speak(text, bridge=None, *a, **k):
+        spoken.append(text)
+
+    with patch.object(qk, "run", fake_keys), patch.object(tts, "speak", fake_speak):
+        asyncio.run(da_handlers.handle_computer_task({"goal": "scroll down"}, "", bridge=Bridge()))
+    assert spoken == [keys_reply]

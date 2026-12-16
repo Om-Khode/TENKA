@@ -21,7 +21,6 @@ from .outcome import waiting_note
 
 logger = logging.getLogger("quick_keys")
 
-_GW_HWNDNEXT = 2
 _GA_ROOTOWNER = 3
 _GWL_EXSTYLE = -20
 _WS_EX_TOPMOST = 0x00000008
@@ -48,6 +47,9 @@ class Window:
     tool: bool = False
 
 
+_FLAGS = ("own", "minimized", "cloaked", "topmost", "tool")
+
+
 def _usable(w: Window) -> bool:
     return (w.visible and not w.own and not w.minimized and not w.cloaked
             and not w.tool and bool(w.title) and w.cls not in _DESKTOP_CLASSES)
@@ -70,9 +72,14 @@ def list_windows(user32=None) -> "tuple[list[Window], int]":
     console = ctypes.windll.kernel32.GetConsoleWindow()
     console_root = user32.GetAncestor(console, _GA_ROOTOWNER) if console else 0
     own: dict[int, bool] = {}
+    handles: list[int] = []
+    # EnumWindows, not a GetWindow walk: a window closing mid-walk (a tab just
+    # shut) ends that walk early and hides everything behind it.
+    collect = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)(
+        lambda hwnd, _: handles.append(hwnd) or True)
+    user32.EnumWindows(collect, 0)
     windows: list[Window] = []
-    hwnd = user32.GetTopWindow(None)
-    while hwnd and len(windows) < 500:
+    for hwnd in handles:
         if user32.IsWindowVisible(hwnd):
             pid = wintypes.DWORD(0)
             user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
@@ -89,7 +96,6 @@ def list_windows(user32=None) -> "tuple[list[Window], int]":
                 topmost=bool(style & _WS_EX_TOPMOST),
                 tool=bool(style & _WS_EX_TOOLWINDOW),
             ))
-        hwnd = user32.GetWindow(hwnd, _GW_HWNDNEXT)
     return windows, user32.GetForegroundWindow()
 
 
@@ -119,8 +125,13 @@ def _failed(reason: str, reply: str) -> str:
 
 async def run(keys: str) -> str:
     """Focus the person's window and press `keys` once."""
-    target = pick_target(*list_windows())
+    windows, foreground = list_windows()
+    target = pick_target(windows, foreground)
     if target is None:
+        # Class and flags only: a title is the person's own content.
+        logger.info("[keys] no window for %s among %d: %s", keys, len(windows), "; ".join(
+            f"{w.cls}[{' '.join(f for f in _FLAGS if getattr(w, f)) or 'untitled' * (not w.title)}]"
+            for w in windows[:30]))
         return _failed("no window", "I couldn't find a window to send that to.")
     if not await bring_to_front(target.hwnd):
         return _failed("no focus", "Sorry, I couldn't bring that window to the front.")

@@ -65,6 +65,7 @@ async def handle_computer_task(params: dict, llm_response: str, bridge=None,
             if bridge:
                 await bridge.send_thought("done", result)
                 await bridge.send_keyboard(False)
+                await tts.speak(result, bridge)   # main.py leaves this intent to us
             return result
 
         action_keywords = ["disable", "enable", "turn on", "turn off", "stop", "start", "connect", "disconnect", "restart"]
