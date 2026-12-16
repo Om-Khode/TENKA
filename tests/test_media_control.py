@@ -466,3 +466,12 @@ def test_next_is_never_observed_or_repeated(_no_settle):
     s = FakeSession("a.exe", PLAYING)
     go("next", s, current=s)
     assert s.calls == ["next"]
+
+
+def test_pause_of_an_app_with_no_session_says_so_rather_than_nothing_playing():
+    """A browser session has no name of its own: "nothing was playing in <site>"
+    is a claim about a player this module never found."""
+    s = FakeSession("a.exe", PLAYING)
+    out = go("pause", s, app="zzsite", current=s)
+    assert out.reply.startswith("I can't find a zzsite player.")
+    assert s.calls == [] and not out.blind

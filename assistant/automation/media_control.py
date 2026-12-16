@@ -221,6 +221,7 @@ async def _go_back(session) -> "tuple[bool, str]":
         return False, f"That player wouldn't {_CANT['previous']}."
     if not before or await _title_changed(session, before):
         return True, _DONE["previous"]          # unreadable title: one call, as asked
+    logger.info("[media-control] previous: title unchanged, calling once more")
     try:
         again = await session.try_skip_previous_async()
     except Exception as e:
@@ -316,6 +317,8 @@ async def _transport(verb: str, app: str = "", *, sessions_provider=None,
                   if not app or app in (s.source_app_user_model_id or "").lower()
                   or app in _display_name(s.source_app_user_model_id or "", names)]
     where = f" for {app!r}" if app else ""
+    no_player = (f"I can't find a {app} player. "
+                 "In a browser, drop the name and just say the command.")
 
     if verb == "pause":
         done = attempted = 0
@@ -331,14 +334,15 @@ async def _transport(verb: str, app: str = "", *, sessions_provider=None,
             reply = "Paused." if done == 1 else f"Paused {done} players."
         elif attempted:
             reply = "That player wouldn't pause."      # it was playing; it said no
+        elif app and not candidates:
+            reply = no_player
         else:
             reply = f"Nothing was playing{' in ' + app if app else ''}."
     else:
         current = await current_provider() if current_provider else await _winrt_current()
         target = _pick(candidates, sessions, current, app)
         if target is None:
-            reply = (f"I can't find a {app} player. "
-                     "In a browser, drop the name and just say the command.")
+            reply = no_player
         elif verb == "play" and _status(target) == _PLAYING:
             reply = "It's already playing."
         elif not _offers(target, verb):
