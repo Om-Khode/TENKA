@@ -194,3 +194,68 @@ def test_the_check_is_skipped_only_for_a_confirmed_press(monkeypatch):
     agent._task_state.reset()
     _, checks, _ = drive(monkeypatch, Driver([raw("Mute")]), pick("Mute"))
     assert len(checks) == 1 and checks[0]["action"] == "click"
+
+
+# ─── A click the planner aimed by sight, at a control that is listed ──────────
+# Seen live: it named the control's number in its reasoning, then clicked a
+# screen position anyway, and toggled the same switch four times.
+
+
+def aimed(monkeypatch, driver, *actions):
+    listed(monkeypatch, driver)
+    return agent._use_named_controls(list(actions))
+
+
+@pytest.mark.parametrize("action", [
+    {"type": "vision_guided_click", "x": 1, "y": 2, "text": "autoplay is ON"},
+    {"type": "find_and_click_text", "params": {"text": "Autoplay is on"}},
+    {"type": "mouse_click", "target_description": "Autoplay is on", "x_pct": 0.1},
+])
+def test_a_click_on_a_listed_name_presses_that_control(monkeypatch, action):
+    out = aimed(monkeypatch, Driver([raw("Autoplay is on")]), action,
+                {"type": "screenshot_and_continue"})
+    element = agent._task_state.elements.elements[0]
+    assert out == [click(element.id, "Autoplay is on"), {"type": "screenshot_and_continue"}]
+
+
+@pytest.mark.parametrize("action", [
+    {"type": "vision_guided_click", "text": "Autoplay"},                    # part of it
+    {"type": "vision_guided_click", "text": "Autoplay is on", "double": True},
+    {"type": "find_and_double_click_text", "text": "Autoplay is on"},
+    {"type": "mouse_click", "x_pct": 0.5},                                  # names nothing
+    {"type": "keyboard_type", "text": "Autoplay is on"},
+])
+def test_anything_less_certain_is_left_as_planned(monkeypatch, action):
+    assert aimed(monkeypatch, Driver([raw("Autoplay is on")]), action) == [action]
+
+
+def test_two_controls_of_one_name_are_left_to_sight(monkeypatch):
+    action = {"type": "vision_guided_click", "text": "Go"}
+    d = Driver([raw("Go", handle="a"), raw("Go", handle="b")])
+    assert aimed(monkeypatch, d, action) == [action]
+
+
+def test_only_the_click_that_opens_the_batch_is_redirected(monkeypatch):
+    # After another action the screen may hold a newer control of the same name.
+    later = [{"type": "keyboard_press", "key": "enter"},
+             {"type": "vision_guided_click", "text": "Save"}]
+    assert aimed(monkeypatch, Driver([raw("Save")]), *later) == later
+    out = aimed(monkeypatch, Driver([raw("Save")]), {"type": "wait", "seconds": 1}, later[1])
+    assert out[1]["type"] == "click_element"
+
+
+def test_without_a_list_nothing_changes():
+    action = {"type": "vision_guided_click", "text": "Save"}
+    agent._task_state.elements = None
+    assert agent._use_named_controls([action]) == [action]
+
+
+def test_the_loop_presses_instead_of_clicking_by_sight(monkeypatch):
+    clicked = []
+    monkeypatch.setitem(agent.ACTION_MAP, "vision_guided_click",
+                        lambda p: clicked.append(p) or "Clicked")
+    d = Driver([raw("Mute")])
+    by_sight = lambda prompt: {"thinking": "n", "actions": [
+        {"type": "vision_guided_click", "x": 1, "y": 2, "text": "Mute"}]}
+    _, _, focused = drive(monkeypatch, d, by_sight)
+    assert d.acted == ["Mute"] and clicked == [] and focused == [7]

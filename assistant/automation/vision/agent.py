@@ -1403,6 +1403,34 @@ def click_element(element_id, name=None) -> str:
     return result.text
 
 
+_SIGHTED_CLICKS = ("vision_guided_click", "find_and_click_text", "mouse_click")
+
+
+def _use_named_controls(actions: list[dict]) -> list[dict]:
+    """Press a listed control where the planner aimed a click at it by sight.
+
+    Offered the number, it still tends to click a position. Only the click that
+    opens the batch is redirected, since a later one may mean something that
+    was not on screen when the list was read."""
+    from ..ui_elements import find_exact
+    snap = _task_state.elements
+    if not snap:
+        return actions
+    for i, action in enumerate(actions):
+        kind = action.get("type") or action.get("action") or ""
+        if kind == "wait":
+            continue
+        double = action.get("double") or (action.get("params") or {}).get("double")
+        if kind in _SIGHTED_CLICKS and not double:
+            element = find_exact(snap, str(_action_target_text(action) or ""))
+            if element:
+                logger.info(f"[AGENT] {kind} names listed control #{element.id} — pressing it")
+                press = {"type": "click_element", "id": element.id, "name": element.name}
+                return actions[:i] + [press] + actions[i + 1:]
+        break
+    return actions
+
+
 def _presses_confirmed(actions: list[dict]) -> bool:
     """True when all this batch did was press controls, and Windows reported
     each one's state changing. Then there is nothing left to look at."""
@@ -3151,6 +3179,7 @@ async def _run_computer_task_inner(
             # (Down×N with no Enter). No-op when the batch isn't an arrow-key
             # navigation OR when no dropdown context is detected.
             actions = _inject_dropdown_commit_if_needed(actions)
+            actions = _use_named_controls(actions)
             # A press does not move focus, and what follows it may be typing.
             if _task_state.elements and any(
                     (a.get("type") or a.get("action")) == "click_element" for a in actions):

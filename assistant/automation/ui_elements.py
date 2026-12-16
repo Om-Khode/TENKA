@@ -170,6 +170,13 @@ def find(snap: Snapshot, text: str) -> "Element | None":
     return found
 
 
+def find_exact(snap: Snapshot, text: str) -> "Element | None":
+    """The only control whose whole name is `text`."""
+    wanted = _clean(text).casefold()
+    found = [e for e in snap.elements if e.name.casefold() == wanted]
+    return found[0] if wanted and len(found) == 1 else None
+
+
 def _match(elements, wanted: str) -> "Element | None":
     exact = [e for e in elements if e.name.casefold() == wanted]
     if exact:
