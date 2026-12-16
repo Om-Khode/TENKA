@@ -205,6 +205,57 @@ def plain_words(done: list[str], doubts: list[str]) -> str:
     return said
 
 
+# Where the step runners say which step ended a run.
+_FAILED_AT = re.compile(r"^verify_failed \((pre|post)\): step \d+ ")
+_CRASHED = "Error running steps:"
+_SPOKEN_STEPS = 3          # a failed run names at most this many finished steps
+_SPOKEN_CHARS = 60
+
+
+def _steps_before_failure(body: str) -> list[str]:
+    """The lines for the steps that finished, without the one that failed."""
+    lines = [line for line in body.splitlines() if line.strip()]
+    for i, line in enumerate(lines):
+        at = _FAILED_AT.match(line)
+        if at:
+            # Checked after running, the step's own line comes first. It ran,
+            # but it did not take, so it is not something done.
+            return lines[:max(i - 1, 0)] if at.group(1) == "post" else lines[:i]
+    return lines[:-1]      # no marker: the last line is the error itself
+
+
+def failed_reply(result: str) -> str | None:
+    """What a failed run did and where it stopped, or None if it did not fail.
+
+    No model: given the request and one observation, a model said text had never
+    been typed after a run that typed it (KI-69)."""
+    from . import verification
+
+    head, _, body = (result or "").partition("\n")
+    failed = verification.parse_verify_failed(head)
+    if failed:
+        lines = _steps_before_failure(body)
+        why = failed["observation"].rstrip(".")
+        stop = (f"{why}." if why == verification.FOCUS_FAILED_WORDS.rstrip(".")
+                else f"step {failed['step']} didn't take: {why}.")
+    elif head.startswith(_CRASHED):
+        lines = body.removeprefix("Completed: ").splitlines()
+        stop = f"it stopped: {head[len(_CRASHED):].strip().rstrip('.')}."
+    else:
+        return None
+    done, doubts = read_result("\n".join(lines))
+    done = [d[:_SPOKEN_CHARS].rstrip(".") for d in done]
+    if not done:
+        said = stop[0].upper() + stop[1:]
+    else:
+        start = ("Done: " if len(done) <= _SPOKEN_STEPS
+                 else f"Done {len(done)} steps, ending: ")
+        said = f"{start}{'; '.join(done[-_SPOKEN_STEPS:])}. Then {stop}"
+    if doubts:
+        said += f" I couldn't confirm: {doubts[0].rstrip('.')}."
+    return said
+
+
 async def say_outcome(goal: str, result: str, ask=None) -> str | None:
     """One spoken report of an app task, or None when there is nothing to report."""
     done, doubts = read_result(result)

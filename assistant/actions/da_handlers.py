@@ -22,6 +22,30 @@ async def _llm_text(prompt, **kwargs):
     return result.text
 
 
+async def _report_run(goal: str, result: str, backend: str) -> str:
+    """The spoken report of a run that did not fail. App steps are a list of
+    what was done and are reported from it (KI-60); a page's result is the
+    information asked for, and is summarised."""
+    if backend == "native":
+        from ..automation import outcome as _outcome
+        return await _outcome.say_outcome(goal, result) or result
+    from ..llm.contracts import ask_for_synthesis
+    try:
+        synth = await ask_for_synthesis(
+            f'User asked: "{goal}"\n'
+            f'Automation result:\n{result}\n\n'
+            f'Give a concise spoken response (1-2 sentences). '
+            f'Report the result naturally. If there is extracted data, include it. '
+            f'Do NOT describe the steps taken — just the outcome.',
+            max_tokens=200,
+        )
+        if synth and synth != "__LLM_UNAVAILABLE__":
+            return synth
+    except Exception as synth_err:
+        logger.debug(f"[ACTIONS] Synthesis failed, using raw: {synth_err}")
+    return result
+
+
 def _numeric_loopback(uri: str) -> str:
     """`localhost` as 127.0.0.1: the form RFC 8252 asks for, and the only one
     some providers accept."""
@@ -92,7 +116,6 @@ async def handle_computer_task(params: dict, llm_response: str, bridge=None,
         try:
             from ..automation import router as desktop_automation
             from .. import llm as _da_llm
-            from ..llm.contracts import ask_for_synthesis
 
             # A forced CDP re-probe stood here, bypassing the cache so a
             # browser opened since startup would be noticed. The extension tier
@@ -119,41 +142,12 @@ async def handle_computer_task(params: dict, llm_response: str, bridge=None,
                             f"[ACTIONS] {da_backend} automation verify_failed "
                             f"(tier={_verify_failure['tier']}) — {_verify_failure['observation']}"
                         )
-                        try:
-                            synth = await ask_for_synthesis(
-                                f'User asked: "{goal}"\n'
-                                f'I tried, but verification caught a problem at step '
-                                f'{_verify_failure["step"]}: {_verify_failure["observation"]}\n\n'
-                                f'Tell the user honestly that it didn\'t actually work, in 1-2 sentences. '
-                                f'Be specific about what you observed. Do NOT pretend the action succeeded.',
-                                max_tokens=200,
-                            )
-                            if synth and synth != "__LLM_UNAVAILABLE__":
-                                da_result = synth
-                            else:
-                                da_result = (
-                                    f"That didn't actually take — {_verify_failure['observation']}"
-                                )
-                        except Exception as synth_err:
-                            logger.debug(f"[ACTIONS] Verify-failure synthesis failed: {synth_err}")
-                            da_result = (
-                                f"That didn't actually take — {_verify_failure['observation']}"
-                            )
+                        # A plan reads the raw result to see that the step failed.
+                        if not _from_planner:
+                            da_result = _outcome.failed_reply(da_result)
                     else:
                         logger.info(f"[ACTIONS] {da_backend} automation succeeded")
-                        try:
-                            synth = await ask_for_synthesis(
-                                f'User asked: "{goal}"\n'
-                                f'Automation result:\n{da_result}\n\n'
-                                f'Give a concise spoken response (1-2 sentences). '
-                                f'Report the result naturally. If there is extracted data, include it. '
-                                f'Do NOT describe the steps taken — just the outcome.',
-                                max_tokens=200,
-                            )
-                            if synth and synth != "__LLM_UNAVAILABLE__":
-                                da_result = synth
-                        except Exception as synth_err:
-                            logger.debug(f"[ACTIONS] Synthesis failed, using raw: {synth_err}")
+                        da_result = await _report_run(goal, da_result, da_backend)
 
                     if bridge:
                         await bridge.send_thought("done", da_result)
@@ -398,7 +392,6 @@ async def handle_code_executor(params: dict, llm_response: str, bridge=None,
         import assistant.actions as _act
         from .. import code_executor
         from .. import llm as llm_module
-        from ..llm.contracts import ask_for_synthesis
         from ..pending import try_arm
         from ..io.audio import tts
         from ..code_executor import GUI_HANDOFF_SIGNAL
@@ -537,17 +530,11 @@ async def handle_code_executor(params: dict, llm_response: str, bridge=None,
                         llm_func=_llm_text,
                     )
                     if da_result != "__FALLBACK__":
-                        try:
-                            synth = await ask_for_synthesis(
-                                f'User asked: "{goal}"\n'
-                                f'Automation result:\n{da_result}\n\n'
-                                f'Concise spoken response (1-2 sentences). Report the outcome.',
-                                max_tokens=200,
-                            )
-                            if synth and synth != "__LLM_UNAVAILABLE__":
-                                da_result = synth
-                        except Exception:
-                            pass
+                        from ..automation import outcome as _outcome
+                        if _outcome.failed_reply(da_result) is None:
+                            da_result = await _report_run(goal, da_result, da_backend)
+                        elif not _from_planner:
+                            da_result = _outcome.failed_reply(da_result)
                         return da_result
                     logger.info("[ACTIONS] GUI handoff: fallback to vision loop")
             except Exception as da_err:
@@ -630,21 +617,8 @@ async def handle_browser_action(params: dict, llm_response: str, bridge=None,
                     f"[ACTIONS] browser_action verify_failed "
                     f"(tier={_vf['tier']}) — {_vf['observation']}"
                 )
-                try:
-                    synth = await ask_for_synthesis(
-                        f'User asked: "{goal}"\n'
-                        f'I tried, but verification caught a problem at step '
-                        f'{_vf["step"]}: {_vf["observation"]}\n\n'
-                        f'Tell the user honestly that it didn\'t actually work, in 1-2 sentences. '
-                        f'Be specific about what you observed. Do NOT pretend the action succeeded.',
-                        max_tokens=200,
-                    )
-                    if synth and synth != "__LLM_UNAVAILABLE__":
-                        result = synth
-                    else:
-                        result = f"That didn't work — {_vf['observation']}"
-                except Exception:
-                    result = f"That didn't work — {_vf['observation']}"
+                from ..automation import outcome as _outcome
+                result = _outcome.failed_reply(result)
             else:
                 try:
                     synth = await ask_for_synthesis(
@@ -696,7 +670,6 @@ async def handle_app_action(params: dict, llm_response: str, bridge=None,
 
         from ..automation import router as desktop_automation
         from .. import llm as llm_module
-        from ..llm.contracts import ask_for_synthesis
 
         goal = params.get("goal", "")
         if not goal:
@@ -722,21 +695,8 @@ async def handle_app_action(params: dict, llm_response: str, bridge=None,
                     f"[ACTIONS] app_action verify_failed "
                     f"(tier={_vf['tier']}) — {_vf['observation']}"
                 )
-                try:
-                    synth = await ask_for_synthesis(
-                        f'User asked: "{goal}"\n'
-                        f'I tried, but verification caught a problem at step '
-                        f'{_vf["step"]}: {_vf["observation"]}\n\n'
-                        f'Tell the user honestly that it didn\'t actually work, in 1-2 sentences. '
-                        f'Be specific about what you observed. Do NOT pretend the action succeeded.',
-                        max_tokens=200,
-                    )
-                    if synth and synth != "__LLM_UNAVAILABLE__":
-                        result = synth
-                    else:
-                        result = f"That didn't work — {_vf['observation']}"
-                except Exception:
-                    result = f"That didn't work — {_vf['observation']}"
+                from ..automation import outcome as _outcome
+                result = _outcome.failed_reply(result)
             else:
                 # From what the steps did, not from the request (KI-60).
                 from ..automation import outcome as _outcome

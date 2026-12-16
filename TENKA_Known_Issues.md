@@ -961,7 +961,11 @@ Full entry: [TENKA_Known_Issues_Archive.md](./TENKA_Known_Issues_Archive.md) (se
 
 **Root cause:** the failure path, `computer_task` and `browser_action` still ask a model to summarise from the goal and a partial or single observation, not from the list of what happened (the shape KI-60 removed for successful app tasks).
 
-**Shape of a fix:** build these replies with `automation/outcome.py` as well.
+**Status:** fixed for failed runs, not yet live-tested. `outcome.failed_reply` writes them in
+code, with no model: the steps that finished, then the step that stopped and why. A native run
+that worked inside `computer_task` or the GUI handoff is now reported from its step list too.
+The doubled dialog mention was not reproduced and is still open. A vision-loop fallback keeps
+its own done-claim check (KI-75).
 
 ---
 
