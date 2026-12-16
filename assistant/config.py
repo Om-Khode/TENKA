@@ -1255,6 +1255,9 @@ def reload_runtime_settings(only: "set[str] | None" = None) -> None:
     DROPDOWN_COMMIT_GUARD_ENABLED = new_values.get(
         "dropdown_commit_guard_enabled", DROPDOWN_COMMIT_GUARD_ENABLED)
     DYNAMIC_BUDGET_ENABLED = new_values.get("dynamic_budget_enabled", DYNAMIC_BUDGET_ENABLED)
+    global VISION_ELEMENT_LIST_ENABLED
+    VISION_ELEMENT_LIST_ENABLED = new_values.get(
+        "vision_element_list_enabled", VISION_ELEMENT_LIST_ENABLED)
 # ─── Attachments ─────────────────────────────────────────────────────────────
 # Characters of an attached file sent with a question.
 ATTACHMENT_CHAR_BUDGET: int = int(os.getenv("ATTACHMENT_CHAR_BUDGET", "100000"))
