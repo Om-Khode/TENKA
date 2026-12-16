@@ -69,6 +69,7 @@ import subprocess
 import sys
 from typing import Callable, Optional
 
+from . import target_window
 from .todo_classifier import _make_todo_dict
 from .verifier import (
     _is_yes_answer,
@@ -153,6 +154,9 @@ class _TaskState:
         # against `current_batch_idx - window` to decide if engagement is
         # still hot.
         self.batch_idx: int = 0
+        self.elements = None          # named controls the planner was shown
+        self.press_confirmed: list = []
+        self.writes_text: bool = True
 
     def reset(self):
         """Clear all state — called at the start of each task."""
@@ -167,6 +171,7 @@ class _TaskState:
         self.batch_idx = 0
         self.elements = None          # named controls the planner was shown
         self.press_confirmed = []     # this batch's presses: new state read back?
+        self.writes_text = True        # may this run put text into a document?
 
     # ── cache helpers ──
     def cache_result(self, action_name: str, result: str):
@@ -424,6 +429,9 @@ def mouse_click(x: int, y: int) -> str:
     if SAFE_MODE:
         logger.info(f"[AGENT] ACTION: mouse_click({x}, {y})")
     try:
+        refused = target_window.refusal(x, y)
+        if refused:
+            return refused
         pyautogui.click(x, y)
         return f"Clicked at ({x}, {y})"
     except Exception as e:
@@ -436,6 +444,9 @@ def mouse_double_click(x: int, y: int) -> str:
     if SAFE_MODE:
         logger.info(f"[AGENT] ACTION: mouse_double_click({x}, {y})")
     try:
+        refused = target_window.refusal(x, y)
+        if refused:
+            return refused
         pyautogui.doubleClick(x, y)
         return f"Double-clicked at ({x}, {y})"
     except Exception as e:
@@ -450,6 +461,9 @@ def mouse_right_click(x: int, y: int) -> str:
     try:
         global _agent_typing
         _agent_typing = True
+        refused = target_window.refusal(x, y)
+        if refused:
+            return refused
         pyautogui.rightClick(x, y)
         _agent_typing = False
         return f"Right-clicked at ({x}, {y})"
@@ -714,6 +728,16 @@ def wait(seconds: float) -> str:
     return f"Waited {capped} seconds"
 
 
+# Words that mean text is about to be put somewhere. "press enter" is a key.
+_WRITES_TEXT_RE = re.compile(
+    r"\b(type|write|paste|compose|draft|jot)\b|"
+    r"(?<!press )(?<!hit )\benter\b(?!\s+(?:key|button))", re.IGNORECASE)
+
+
+def _writes_text(goal: str) -> bool:
+    return bool(_WRITES_TEXT_RE.search(goal))
+
+
 def _should_open_new_file(app_name: str, window_title: str) -> bool:
     """
     Determine whether to open a new file (Ctrl+N) when a text editor is focused.
@@ -743,7 +767,7 @@ def _should_open_new_file(app_name: str, window_title: str) -> bool:
     # e.g. "notes.txt - Notepad" → "notes.txt"
     # e.g. "Untitled - Notepad"  → "Untitled"
     filename = title
-    for ed in TEXT_EDITORS:
+    for ed in text_editors:
         suffix = f" - {ed}"
         if filename.lower().endswith(suffix):
             filename = filename[:-len(suffix)].strip()
@@ -797,7 +821,7 @@ def open_application(name: str) -> str:
         result = focus_application(name)
         from ...io import screen as _screen
         active = _screen.get_active_window()
-        if _should_open_new_file(name, active):
+        if _task_state.writes_text and _should_open_new_file(name, active):
             logger.info(f"[AGENT] '{active}' has existing content — opening new file to preserve it")
             global _agent_typing
             _agent_typing = True
@@ -822,7 +846,7 @@ def open_application(name: str) -> str:
         from ...io import screen
         # Post-open: if window has unsaved/existing content, open a fresh file
         active = screen.get_active_window()
-        if _should_open_new_file(name, active):
+        if _task_state.writes_text and _should_open_new_file(name, active):
             logger.info(f"[AGENT] '{active}' has existing content — opening new file to preserve it")
             _agent_typing = True
             pyautogui.hotkey("ctrl", "n")
@@ -989,6 +1013,9 @@ def find_and_click_text(text: str) -> str:
             return msg
 
         x, y = _pick_best_match(matches)
+        refused = target_window.refusal(x, y)
+        if refused:
+            return refused
         pyautogui.click(x, y)
         return f"Found and clicked \"{text}\" at ({x}, {y})"
     except Exception as e:
@@ -1021,6 +1048,9 @@ def find_and_double_click_text(text: str) -> str:
             return msg
 
         x, y = _pick_best_match(matches)
+        refused = target_window.refusal(x, y)
+        if refused:
+            return refused
         pyautogui.doubleClick(x, y)
         return f"Found and double-clicked \"{text}\" at ({x}, {y})"
     except Exception as e:
@@ -1181,6 +1211,9 @@ def vision_guided_click(x: int, y: int, text: str, double: bool = False) -> str:
             f"→ ({snapped_x},{snapped_y}) via {locate_source}"
         )
     try:
+        refused = target_window.refusal(snapped_x, snapped_y)
+        if refused:
+            return refused
         if double:
             pyautogui.doubleClick(snapped_x, snapped_y)
         else:
@@ -1395,6 +1428,9 @@ def click_element(element_id, name=None) -> str:
     except ValueError:
         number = 0        # never an id, so it is refused like any unknown one
     logger.info(f"[AGENT] ACTION: click_element(#{number}, \"{name}\")")
+    refused = target_window.refusal_for_window(snap.hwnd)
+    if refused:
+        return refused
     result = ui_elements.call_on_ui_thread(ui_elements.press, snap, number, name)
     if result is None:
         return f"Failed: no answer while pressing '{name}'"
@@ -2936,6 +2972,7 @@ async def run_computer_task(
     try:
         return await _run_computer_task_inner(goal, llm_func, tts_func, bridge_func)
     finally:
+        target_window.clear()
         # Restore terminal window after task completes
         try:
             for w in cmd_windows:
@@ -2978,6 +3015,8 @@ async def _run_computer_task_inner(
     # never called from outside run_computer_task, so this is safe.
 
     logger.info(f"[AGENT] Starting computer task: \"{goal}\"")
+    target_window.set_goal(goal)
+    _task_state.writes_text = _writes_text(goal)
 
     if tts_func:
         await tts_func(f"Working on it: {goal}")
