@@ -973,6 +973,14 @@ DYNAMIC_BUDGET_ENABLED = _runtime_setting(
                 "→ abort). Off = MAX_LOOPS=8 fixed, no stuck detection.",
 )
 
+# ─── Named Controls ────
+VISION_ELEMENT_LIST_ENABLED = _runtime_setting(
+    "vision_element_list_enabled", True, cast=bool,
+    description="Read the front window's buttons, links and fields from Windows "
+                "and press them by name or number. Off = find things on screen by "
+                "looking only.",
+)
+
 # ─── Dialog-Engagement Gate ────
 # Suppresses the overlay-dismiss action when the agent has recently
 # engaged with the modal element (typed into a field, clicked into it, etc.).

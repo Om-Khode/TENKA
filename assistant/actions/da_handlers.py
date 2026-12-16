@@ -272,6 +272,14 @@ async def handle_find_and_click(params: dict, llm_response: str, bridge=None,
         if not text:
             return personality_say("need_query")
 
+        from ..automation import ui_elements
+
+        # A control Windows can name is pressed directly; reading the screen is
+        # for text that is not one, or for two controls with the same name.
+        reply = await ui_elements.press_named(text)
+        if reply is not None:
+            return reply
+
         import pyautogui
 
         matches = screen.find_text_on_screen(text)

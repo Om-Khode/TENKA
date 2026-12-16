@@ -14,20 +14,31 @@ list, and callers carry on as they did without one.
 """
 from __future__ import annotations
 
+import asyncio
 import ctypes
 import itertools
 import logging
 import re
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from ctypes import wintypes
+
+from .. import config
+from ..core.abort import abort
+from .foreground import bring_to_front, waiting_dialog
+from .outcome import waiting_note
 
 logger = logging.getLogger("ui_elements")
 
 LIMIT = 150            # controls in one list
 _NAME_CHARS = 60
 _HIT_SECS = 1.0        # most time spent checking controls flagged off-screen
+_WAIT_SECS = 8.0       # most time one call into another program may take
+# What people call a control when they name its kind: "the submit button".
+_SPOKEN_KINDS = {"button": "button", "link": "link", "tab": "tab",
+                 "menu": "menu item", "checkbox": "checkbox"}
 CHANGED = "ELEMENT_CHANGED:"
 
 _ids = itertools.count(1)
@@ -147,15 +158,24 @@ def render(snap: Snapshot) -> str:
 
 def find(snap: Snapshot, text: str) -> "Element | None":
     """The one control `text` names: by its whole name, else by whole words in
-    it. Two or more candidates are not guessed between."""
-    wanted = _clean(text).casefold()
+    it, else as "<name> <kind>". Two or more candidates are not guessed between."""
+    wanted = _clean(text).casefold().removeprefix("the ")
     if not wanted:
         return None
-    exact = [e for e in snap.elements if e.name.casefold() == wanted]
+    name, _, last = wanted.rpartition(" ")
+    kind = _SPOKEN_KINDS.get(last)
+    found = _match(snap.elements, wanted)
+    if found is None and name and kind:
+        found = _match([e for e in snap.elements if e.kind == kind], name)
+    return found
+
+
+def _match(elements, wanted: str) -> "Element | None":
+    exact = [e for e in elements if e.name.casefold() == wanted]
     if exact:
         return exact[0] if len(exact) == 1 else None
     words = re.compile(rf"(?<!\w){re.escape(wanted)}(?!\w)")
-    partial = [e for e in snap.elements if words.search(e.name.casefold())]
+    partial = [e for e in elements if words.search(e.name.casefold())]
     return partial[0] if len(partial) == 1 else None
 
 
@@ -186,6 +206,63 @@ def press(snap: Snapshot, element_id: int, name: str, driver=None) -> PressResul
     return PressResult(True, f"Pressed the {label}")
 
 
+# ─── Doing it ────────────────────────────────────────────────────────────────
+
+# The controls read in one call are only usable on the thread that read them.
+_thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ui_elements")
+
+
+async def on_ui_thread(fn, *args, timeout: float = _WAIT_SECS, default=None):
+    """Run `fn` on the one thread that talks to other programs. A program that
+    never answers costs that thread, so it is left behind and replaced."""
+    global _thread
+    loop = asyncio.get_running_loop()
+    try:
+        return await asyncio.wait_for(loop.run_in_executor(_thread, fn, *args), timeout)
+    except asyncio.TimeoutError:
+        logger.warning(f"[elements] no answer within {timeout}s")
+        _thread.shutdown(wait=False)
+        _thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ui_elements")
+        return default
+
+
+async def press_named(text: str) -> "str | None":
+    """Press the control the person named in the window they are using.
+
+    None means this could not do it and nothing was pressed, so the caller may
+    look for the text on screen instead."""
+    if not (config.VISION_ELEMENT_LIST_ENABLED and text):
+        return None
+    from .quick_keys import front_window
+    window = front_window()
+    if window is None:
+        return None
+    snap = await on_ui_thread(snapshot, window.hwnd, default=Snapshot(window.hwnd))
+    element = find(snap, text)
+    if element is None or not await bring_to_front(window.hwnd):
+        return None
+    if abort.is_aborted():
+        return "Stopped before clicking anything."
+    label = f"{element.kind} '{element.name}'"
+    result = await on_ui_thread(press, snap, element.id, element.name)
+    if result is not None and result.text.startswith(CHANGED):
+        return None
+    if result is None or not result.ok:
+        # It may have gone through, so a second attempt could undo it.
+        try:
+            from .. import telemetry
+            telemetry.mark_action_failure("ElementPressFailed", label)
+        except Exception as e:
+            logger.debug(f"[elements] failure marking failed: {e}")
+        return f"Sorry, I couldn't press the {label}."
+    reply = f"{result.text}."
+    title = waiting_dialog()
+    if title:
+        reply = f"{result.text}, but {waiting_note(title)}."
+    logger.info(f"[elements] pressed by name -> {result.text.split(chr(39))[0].strip()}")
+    return reply
+
+
 # ─── UI Automation ───────────────────────────────────────────────────────────
 
 _KINDS = {50000: "button", 50002: "checkbox", 50003: "combo", 50004: "edit",
@@ -203,7 +280,10 @@ class _UIA:
     def __init__(self) -> None:
         import comtypes
         import comtypes.client
-        comtypes.CoInitialize()
+        try:
+            comtypes.CoInitialize()
+        except OSError:       # this thread already has the other COM model
+            pass
         comtypes.client.GetModule("UIAutomationCore.dll")
         from comtypes.gen import UIAutomationClient as api
         self.api = api
