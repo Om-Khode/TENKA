@@ -63,6 +63,7 @@ the deleted check becomes defensible again and the test is where it is noticed.
 
 import json
 import logging
+import re
 import time
 import subprocess
 import sys
@@ -2838,6 +2839,16 @@ def _mark_agent_failure(error_class: str, reason: str = "") -> None:
         logger.debug(f"[AGENT] failure marking failed (non-critical): {e}")
 
 
+def _unconfirmed_reply(remaining) -> str:
+    """The reply when the planner says done and the screen check does not: what
+    the check saw, in its own first sentence, so the user knows what is missing."""
+    seen = " ".join(str(remaining or "").split())
+    seen = re.split(r"(?<=[.!?])\s", seen, maxsplit=1)[0][:150].rstrip(" .")
+    if not seen:
+        return "I couldn't confirm that worked."
+    return f"I couldn't confirm that worked: {seen}."
+
+
 def _append_abandoned_suffix(success_text: str) -> str:
     """
     Fix A: append "(couldn't visually confirm: <fields>)" to a success
@@ -3160,8 +3171,9 @@ async def _run_computer_task_inner(
                 continue
 
             # Same claim twice with nothing to do: more loops would only repeat
-            # it. Neither a success nor a failure is known, so say exactly that.
-            msg = "I think that's done, but I couldn't confirm it."
+            # it. The planner and the screen check disagree, so say it is not
+            # confirmed and what the check saw.
+            msg = _unconfirmed_reply(remaining_context)
             try:
                 from ... import telemetry as _telemetry
                 _telemetry.mark_action_uncertain("VisionDoneUnconfirmed",

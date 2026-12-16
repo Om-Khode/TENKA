@@ -1079,3 +1079,29 @@ starts with it falls through to the form-intent fallback, which picks any open b
 
 **Status:** fixed for "in <app> …", live-tested 2026-12-16. "on <app> …" at the start is left alone,
 since "on" as often names a website.
+
+---
+
+## KI-78: Bringing an open text editor forward crashes in the vision loop
+
+**Priority:** Medium
+**Discovered:** 2026-12-16, live test
+
+**Symptom:** the log shows `Action 'open_application' error: name 'TEXT_EDITORS' is not defined` when the vision loop focuses an editor that is already open with no unsaved marker.
+
+**Root cause:** `_should_open_new_file` in `automation/vision/agent.py` loops over `TEXT_EDITORS`, which is not defined; the list it built a few lines up is `text_editors`.
+
+**Shape of a fix:** use `text_editors`. Decide first whether the rule behind it is wanted: for a file with saved content it opens a new tab, which has never run, and a "click X" goal would then act on the wrong document.
+
+---
+
+## KI-79: The vision loop clicks in a window the request did not name
+
+**Priority:** Medium
+**Discovered:** 2026-12-16, live test
+
+**Symptom:** asked to click a button in one app that did not have it, the loop clicked a line of text in a different app behind it.
+
+**Root cause:** the loop keeps no target window. The app named in the request is in the goal text only, and a click is allowed anywhere on the screen.
+
+**Shape of a fix:** pin the named app's window for the run, and refuse a click that falls outside it or its dialogs.
