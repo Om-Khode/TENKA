@@ -237,6 +237,36 @@ _SEEK_SLACK = 5.0          # a reported position may overshoot the end by this m
 _TICKS = 10_000_000        # Windows counts playback position in 100 ns
 
 
+# A browser reports no position at all for a while after being moved, so where it
+# was sent is remembered, per player: app id -> (title, position, end, when).
+_REMEMBER_SECS = 600.0
+_last_seek: "dict[str, tuple[str, float, float, datetime]]" = {}
+
+
+async def _where(session, info, line, now) -> "tuple[float, float, float] | None":
+    """(position, start, end) in seconds, or None where it cannot be known."""
+    playing = _status(session) == _PLAYING
+    rate = info.playback_rate or 1.0
+    end = (line.max_seek_time or line.end_time).total_seconds()
+    if end > 0:
+        position = line.position.total_seconds()
+        if playing:
+            position += max(0.0, (now - line.last_updated_time).total_seconds()) * rate
+        if position > end + _SEEK_SLACK:
+            return None
+        return position, line.min_seek_time.total_seconds(), end
+    remembered = _last_seek.get(session.source_app_user_model_id or "")
+    if not remembered:
+        return None
+    title, position, end, when = remembered
+    if (now - when).total_seconds() > _REMEMBER_SECS or await _title(session) != title:
+        return None
+    # A paused player has only played up to the moment it last reported.
+    until = now if playing else max(when, line.last_updated_time)
+    position += max(0.0, (until - when).total_seconds()) * rate
+    return min(position, end), 0.0, end
+
+
 async def seek(seconds: int, *, sessions_provider=None, current_provider=None,
                now=None) -> TransportResult:
     """Move what is playing by `seconds`, negative for back.
@@ -257,16 +287,19 @@ async def seek(seconds: int, *, sessions_provider=None, current_provider=None,
         if not info.controls.is_playback_position_enabled:
             return TransportResult("That player can't skip around.")
         line = target.get_timeline_properties()
-        position = line.position.total_seconds()
-        end = (line.max_seek_time or line.end_time).total_seconds()
-        if _status(target) == _PLAYING:
-            age = ((now or datetime.now(timezone.utc)) - line.last_updated_time).total_seconds()
-            position += max(0.0, age) * (info.playback_rate or 1.0)
-        if end <= 0 or position > end + _SEEK_SLACK:
-            logger.info("[media-control] seek: position %.0f of %.0f", position, end)
+        now = now or datetime.now(timezone.utc)
+        logger.info("[media-control] seek: reported %.0f of %.0f, %.0fs ago, status %s",
+                    line.position.total_seconds(), line.end_time.total_seconds(),
+                    (now - line.last_updated_time).total_seconds(), _status(target))
+        found = await _where(target, info, line, now)
+        if found is None:
             return TransportResult("I can't tell where that is up to, so I didn't move it.")
-        goal = min(max(position + seconds, line.min_seek_time.total_seconds()), end)
+        position, start, end = found
+        goal = min(max(position + seconds, start), end)
         moved = await target.try_change_playback_position_async(int(goal * _TICKS))
+        if moved:
+            _last_seek[target.source_app_user_model_id or ""] = (
+                await _title(target), goal, end, now)
     except Exception as e:
         logger.warning("[media-control] seek failed: %s", e)
         moved = False

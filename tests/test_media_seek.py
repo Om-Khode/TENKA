@@ -38,6 +38,17 @@ class Player:
             position=secs(position), end_time=secs(end), max_seek_time=secs(end),
             min_seek_time=secs(0), last_updated_time=NOW - secs(age))
 
+    title = "a film"
+
+    async def try_get_media_properties_async(self):
+        return SimpleNamespace(title=self.title)
+
+    def blank(self, age=0.0):
+        """What a browser reports for a while after being moved."""
+        self.timeline = SimpleNamespace(
+            position=secs(0), end_time=secs(0), max_seek_time=secs(0),
+            min_seek_time=secs(0), last_updated_time=NOW - secs(age))
+
     def get_playback_info(self):
         return self.info
 
@@ -49,7 +60,14 @@ class Player:
         return self.accepts
 
 
-def seek(amount, *players):
+@pytest.fixture(autouse=True)
+def forget():
+    mc._last_seek.clear()
+    yield
+    mc._last_seek.clear()
+
+
+def seek(amount, *players, after=0):
     async def sessions():
         return list(players)
 
@@ -57,7 +75,8 @@ def seek(amount, *players):
         return players[0] if players else None
 
     return asyncio.run(asyncio.wait_for(
-        mc.seek(amount, sessions_provider=sessions, current_provider=current, now=NOW), 20))
+        mc.seek(amount, sessions_provider=sessions, current_provider=current,
+        now=NOW + secs(after)), 20))
 
 
 # ─── Moving ──────────────────────────────────────────────────────────────────
@@ -151,3 +170,47 @@ def test_the_handler_seeks_without_writing_a_script():
         reply = asyncio.run(asyncio.wait_for(da_handlers.handle_code_executor(
             {"goal": "rewind this video 5sec"}, "", _from_planner=True), 20))
     assert reply == "Rewound 5 seconds." and asked == [-5]
+
+
+# ─── After it has been moved ─────────────────────────────────────────────────
+# Seen live: every "I can't tell where that is up to" came within a minute of a
+# seek that had worked.
+
+
+def test_a_second_move_works_from_where_the_first_one_went():
+    p = Player(position=100, status=PLAYING)
+    seek(-5, p)                      # to 95
+    p.blank(age=0)
+    assert seek(-5, p, after=20).reply == "Rewound 5 seconds."
+    assert p.moved == [95.0, 110.0]  # 95 + 20 played - 5
+
+
+def test_time_spent_paused_is_not_counted():
+    p = Player(position=100, status=PAUSED)
+    seek(-5, p)
+    p.blank(age=0)
+    seek(-5, p, after=40)
+    assert p.moved == [95.0, 90.0]
+
+
+def test_a_different_video_is_not_moved_from_the_old_one():
+    p = Player(position=100)
+    seek(-5, p)
+    p.blank()
+    p.title = "another film"
+    assert "didn't move it" in seek(-5, p, after=5).reply and p.moved == [95.0]
+
+
+def test_an_old_move_is_forgotten():
+    p = Player(position=100)
+    seek(-5, p)
+    p.blank()
+    assert "didn't move it" in seek(-5, p, after=mc._REMEMBER_SECS + 1).reply
+
+
+def test_a_fresh_report_beats_what_was_remembered():
+    p = Player(position=100)
+    seek(-5, p)
+    p.timeline.position = secs(300)
+    seek(-5, p, after=5)
+    assert p.moved == [95.0, 295.0]
