@@ -4,11 +4,16 @@ screen.py — Screen reading module for the TENKA Voice Assistant.
 Provides OCR, window detection, and screen description capabilities
 for use by the computer agent and action handlers.
 
-Dependencies: mss, easyocr, pygetwindow, Pillow
+Dependencies: mss, winsdk, easyocr, pygetwindow, Pillow
+
+Text is read by the reader built into Windows; EasyOCR is the fallback, loaded
+only when that one cannot run or finds nothing.
 """
 
 import logging
 from typing import Optional
+
+from . import windows_ocr
 
 logger = logging.getLogger("screen")
 
@@ -140,6 +145,12 @@ def ocr_screen(region: Optional[tuple[int, int, int, int]] = None) -> str:
         if img is None:
             return ""
 
+        lines = windows_ocr.read_lines(img)
+        if lines:
+            text = " ".join(p.text for p in windows_ocr.phrases(lines)).strip()
+            logger.info(f"[SCREEN] OCR result ({len(text)} chars): \"{text[:120]}...\"")
+            return text
+
         reader = _get_ocr_reader()
         img_array = np.array(img)
         results = reader.readtext(img_array, detail=0)
@@ -231,12 +242,18 @@ def find_text_on_screen(text: str) -> list[tuple[int, int]] | None:
         if img is None:
             return None
 
+        lines = windows_ocr.read_lines(img)
+        matches = windows_ocr.find(lines, text) if lines else []
+        if matches:
+            logger.info(f"[SCREEN] Found \"{text}\" at {matches}")
+            return matches
+
         reader = _get_ocr_reader()
         img_array = np.array(img)
         results = reader.readtext(img_array, detail=1)
 
         search_lower = text.lower()
-        matches = []
+        matches, exact = [], []
         # For short search terms (<=5 chars), require word-boundary matching
         # to avoid "play" matching "Playlist", "display", etc.
         import re as _re
@@ -275,13 +292,15 @@ def find_text_on_screen(text: str) -> list[tuple[int, int]] | None:
                 x_center = int((bbox[0][0] + bbox[2][0]) / 2)
                 y_center = int((bbox[0][1] + bbox[2][1]) / 2)
                 matches.append((x_center, y_center))
+                if windows_ocr.is_exactly(detected_text, text):
+                    exact.append((x_center, y_center))
                 logger.info(
                     f"[SCREEN] Found \"{detected_text}\" at ({x_center}, {y_center}) "
                     f"confidence={confidence:.2f}"
                 )
 
         if matches:
-            return matches
+            return exact or matches
 
         logger.info(f"[SCREEN] Text \"{text}\" not found on screen")
         return None
@@ -308,6 +327,12 @@ def list_ocr_blocks(min_confidence: float = 0.6) -> list[dict] | None:
         img = capture_screenshot()
         if img is None:
             return None
+
+        lines = windows_ocr.read_lines(img)
+        if lines:
+            return [{"text": p.text, "x": (p.x0 + p.x1) // 2,
+                     "y": (p.y0 + p.y1) // 2, "confidence": 1.0}
+                    for p in windows_ocr.phrases(lines)]
 
         reader = _get_ocr_reader()
         img_array = np.array(img)

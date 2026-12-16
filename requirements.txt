@@ -34,7 +34,7 @@ PySide6-Essentials>=6.5
 
 # Screen reading & OCR
 mss                  # Fast cross-platform screenshots
-easyocr              # OCR engine (downloads model on first run, ~100 MB)
+easyocr              # OCR fallback; Windows reads the screen first (downloads ~100 MB)
 pygetwindow          # Window title detection (Windows)
 comtypes             # Windows UI Automation (Reading browser tabs)
 Pillow               # Image manipulation
