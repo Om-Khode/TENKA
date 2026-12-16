@@ -707,6 +707,7 @@ _CA_ACTION_NORMALIZE = {
     "vision_guided_click": "click",
     "find_and_click_text": "click",
     "find_and_double_click_text": "click",
+    "click_element": "click",
 }
 
 

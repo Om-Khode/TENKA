@@ -973,6 +973,14 @@ DYNAMIC_BUDGET_ENABLED = _runtime_setting(
                 "→ abort). Off = MAX_LOOPS=8 fixed, no stuck detection.",
 )
 
+# ─── Named Controls ────
+VISION_ELEMENT_LIST_ENABLED = _runtime_setting(
+    "vision_element_list_enabled", True, cast=bool,
+    description="Read the front window's buttons, links and fields from Windows "
+                "and press them by name or number. Off = find things on screen by "
+                "looking only.",
+)
+
 # ─── Dialog-Engagement Gate ────
 # Suppresses the overlay-dismiss action when the agent has recently
 # engaged with the modal element (typed into a field, clicked into it, etc.).
@@ -1247,6 +1255,9 @@ def reload_runtime_settings(only: "set[str] | None" = None) -> None:
     DROPDOWN_COMMIT_GUARD_ENABLED = new_values.get(
         "dropdown_commit_guard_enabled", DROPDOWN_COMMIT_GUARD_ENABLED)
     DYNAMIC_BUDGET_ENABLED = new_values.get("dynamic_budget_enabled", DYNAMIC_BUDGET_ENABLED)
+    global VISION_ELEMENT_LIST_ENABLED
+    VISION_ELEMENT_LIST_ENABLED = new_values.get(
+        "vision_element_list_enabled", VISION_ELEMENT_LIST_ENABLED)
 # ─── Attachments ─────────────────────────────────────────────────────────────
 # Characters of an attached file sent with a question.
 ATTACHMENT_CHAR_BUDGET: int = int(os.getenv("ATTACHMENT_CHAR_BUDGET", "100000"))

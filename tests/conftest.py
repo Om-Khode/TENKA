@@ -33,6 +33,10 @@ def _isolate_environment() -> None:
     # With the home folder redirected, pip would put its cache in the repo.
     os.environ.setdefault("PIP_CACHE_DIR", str(REAL_HOME / "AppData" / "Local" / "pip" / "cache"))
 
+    # Reading controls would reach the real windows, and pressing one would act
+    # on them. A test that wants the feature turns it on and fakes the driver.
+    os.environ["VISION_ELEMENT_LIST_ENABLED"] = "0"
+
     home = tempfile.mkdtemp(prefix="tenka-test-home-")
     atexit.register(shutil.rmtree, home, ignore_errors=True)
     os.environ["USERPROFILE"] = home

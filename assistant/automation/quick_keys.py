@@ -122,6 +122,11 @@ def list_windows(user32=None) -> "tuple[list[Window], int]":
     return windows, user32.GetForegroundWindow()
 
 
+def front_window() -> "Window | None":
+    """The window the person is using."""
+    return pick_target(*list_windows())
+
+
 def _press(keys: str) -> str:
     # The vision agent's presser, so TENKA's own typing is marked as hers.
     from .vision.agent import keyboard_press
