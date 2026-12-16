@@ -294,6 +294,11 @@ _TIME_SENSITIVE_RE = re.compile(
 )
 
 
+# "double click X", said as the request itself.
+_DOUBLE_CLICK_RE = re.compile(
+    r"^\s*(?:please\s+)?double[\s-]?click\s+(?:on\s+)?", re.I)
+
+
 def _post_correct_intent(result: IntentResult, text: str) -> IntentResult:
     """Regex-based post-correction for 8b classifier misroutes."""
     original = result.intent
@@ -364,5 +369,18 @@ def _post_correct_intent(result: IntentResult, text: str) -> IntentResult:
             result.params = {"goal": text_lower}
             if original != result.intent:
                 logger.info(f"[INTENT] Post-corrected {original} → code_executor (transport command)")
+
+    # Guard 7: a double click is something done on the screen. A file name sends
+    # it to file handling, and only the target survives classification anyway.
+    said = _DOUBLE_CLICK_RE.match(text)
+    if (said and result.intent in ("find_and_click", "file_task", "unknown")
+            and not re.search(r"\b(and|then)\b", text, re.I)):
+        target = text[said.end():].strip().rstrip(".!?")
+        if result.intent == "find_and_click":
+            target = _DOUBLE_CLICK_RE.sub("", str(result.params.get("text", "")))
+        result.intent = "find_and_click"
+        result.params = {"text": target, "double": True}
+        if original != result.intent:
+            logger.info(f"[INTENT] Post-corrected {original} → find_and_click (double click)")
 
     return result

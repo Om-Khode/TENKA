@@ -276,9 +276,13 @@ async def handle_find_and_click(params: dict, llm_response: str, bridge=None,
 
         # A control Windows can name is pressed directly; reading the screen is
         # for text that is not one, or for two controls with the same name.
-        reply = await ui_elements.press_named(text)
-        if reply is not None:
-            return reply
+        # A control pressed through Windows is pressed once, so a double click
+        # goes to the mouse.
+        double = bool(params.get("double"))
+        if not double:
+            reply = await ui_elements.press_named(text)
+            if reply is not None:
+                return reply
 
         import pyautogui
 
@@ -293,8 +297,9 @@ async def handle_find_and_click(params: dict, llm_response: str, bridge=None,
         x, y = matches[0]
         status.set(StatusPhase.CLICKING, detail=text[:40], cursor_follows=True, tier="native")
         try:
-            pyautogui.click(x, y)
-            return f'Found and clicked on "{text}" at position ({x}, {y}).'
+            (pyautogui.doubleClick if double else pyautogui.click)(x, y)
+            did = "double-clicked" if double else "clicked on"
+            return f'Found and {did} "{text}" at position ({x}, {y}).'
         except Exception as e:
             logger.error(f"Click failed: {e}")
             return f'I found "{text}" at ({x}, {y}) but couldn\'t click on it: {e}'
