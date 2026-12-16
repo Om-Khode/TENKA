@@ -233,7 +233,8 @@ assistant/
   io/                        # External boundaries. NEVER imports actions/ or main.py.
     unity_bridge.py          # Length-prefixed JSON over TCP (7777/7778)
     messaging_bridge.py      # HTTP server (7780)
-    screen.py                # Screen capture (mss) + OCR
+    screen.py                # Screen capture (mss) + OCR (Windows reader, EasyOCR fallback)
+    windows_ocr.py           # Read text with the OCR built into Windows
     camera.py                # Camera / face recognition interface
     chat_input.py            # Terminal chat input
     esc_monitor.py           # Universal abort key listener
