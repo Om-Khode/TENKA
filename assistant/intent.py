@@ -294,6 +294,11 @@ _TIME_SENSITIVE_RE = re.compile(
 )
 
 
+# "double click X", said as the request itself.
+_DOUBLE_CLICK_RE = re.compile(
+    r"^\s*(?:please\s+)?double[\s-]?click\s+(?:on\s+)?", re.I)
+
+
 def _post_correct_intent(result: IntentResult, text: str) -> IntentResult:
     """Regex-based post-correction for 8b classifier misroutes."""
     original = result.intent
@@ -364,5 +369,10 @@ def _post_correct_intent(result: IntentResult, text: str) -> IntentResult:
             result.params = {"goal": text_lower}
             if original != result.intent:
                 logger.info(f"[INTENT] Post-corrected {original} → code_executor (transport command)")
+
+    # Guard 7: only the target survives classification, so "double" is kept here.
+    if result.intent == "find_and_click" and _DOUBLE_CLICK_RE.match(text):
+        target = _DOUBLE_CLICK_RE.sub("", str(result.params.get("text", "")))
+        result.params = {**result.params, "text": target, "double": True}
 
     return result
