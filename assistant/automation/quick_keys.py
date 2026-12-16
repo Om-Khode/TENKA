@@ -1,0 +1,137 @@
+"""quick_keys.py — press a standard key command in the window the person is using.
+
+"scroll down" or "next tab" is one keystroke that Windows and browsers already
+agree on, so it needs no screenshot and no model. `regex_router.key_command`
+says which keys; this decides which window gets them and presses once.
+
+The reply says what was pressed. Input being sent is all that is known here, so
+no effect is claimed.
+"""
+from __future__ import annotations
+
+import ctypes
+import logging
+from ctypes import wintypes
+from dataclasses import dataclass
+
+from ..core.abort import abort
+from .activity_watcher import _own_process
+from .foreground import _cloaked, _text, bring_to_front, waiting_dialog
+from .outcome import waiting_note
+
+logger = logging.getLogger("quick_keys")
+
+_GW_HWNDNEXT = 2
+_GA_ROOTOWNER = 3
+_GWL_EXSTYLE = -20
+_WS_EX_TOPMOST = 0x00000008
+_WS_EX_TOOLWINDOW = 0x00000080
+# The desktop itself: a Windows mechanism, present on every machine.
+_DESKTOP_CLASSES = frozenset({"Progman", "WorkerW", "Shell_TrayWnd"})
+
+_KEY_NAMES = {
+    "pagedown": "Page Down", "pageup": "Page Up", "left": "Left Arrow",
+    "right": "Right Arrow", "f5": "F5", "=": "Plus", "-": "Minus",
+}
+
+
+@dataclass(frozen=True)
+class Window:
+    hwnd: int
+    title: str = ""
+    cls: str = ""
+    own: bool = False
+    visible: bool = True
+    minimized: bool = False
+    cloaked: bool = False
+    topmost: bool = False
+    tool: bool = False
+
+
+def _usable(w: Window) -> bool:
+    return (w.visible and not w.own and not w.minimized and not w.cloaked
+            and not w.tool and bool(w.title) and w.cls not in _DESKTOP_CLASSES)
+
+
+def pick_target(windows: "list[Window]", foreground: int) -> "Window | None":
+    """The window in front, unless it is TENKA's own (the notch has focus while
+    the person types to her); then the highest ordinary window under it.
+    Always-on-top windows are overlays unless the person is in one."""
+    for w in windows:
+        if w.hwnd == foreground and _usable(w):
+            return w
+    return next((w for w in windows if _usable(w) and not w.topmost), None)
+
+
+def list_windows(user32=None) -> "tuple[list[Window], int]":
+    """Top-level windows from the front backwards, and the foreground handle."""
+    user32 = user32 or ctypes.windll.user32
+    # TENKA's console is not a child of hers, so it is found through Windows.
+    console = ctypes.windll.kernel32.GetConsoleWindow()
+    console_root = user32.GetAncestor(console, _GA_ROOTOWNER) if console else 0
+    own: dict[int, bool] = {}
+    windows: list[Window] = []
+    hwnd = user32.GetTopWindow(None)
+    while hwnd and len(windows) < 500:
+        if user32.IsWindowVisible(hwnd):
+            pid = wintypes.DWORD(0)
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value not in own:
+                own[pid.value] = _own_process(pid.value)
+            style = user32.GetWindowLongW(hwnd, _GWL_EXSTYLE)
+            windows.append(Window(
+                hwnd=hwnd,
+                title=_text(user32.GetWindowTextW, hwnd),
+                cls=_text(user32.GetClassNameW, hwnd),
+                own=own[pid.value] or hwnd in (console, console_root),
+                minimized=bool(user32.IsIconic(hwnd)),
+                cloaked=bool(_cloaked(hwnd)),
+                topmost=bool(style & _WS_EX_TOPMOST),
+                tool=bool(style & _WS_EX_TOOLWINDOW),
+            ))
+        hwnd = user32.GetWindow(hwnd, _GW_HWNDNEXT)
+    return windows, user32.GetForegroundWindow()
+
+
+def _press(keys: str) -> str:
+    # The vision agent's presser, so TENKA's own typing is marked as hers.
+    from .vision.agent import keyboard_press
+    return keyboard_press(keys)
+
+
+def _aborted() -> bool:
+    return abort.is_aborted()
+
+
+def _label(keys: str) -> str:
+    return "+".join(_KEY_NAMES.get(k, k.title()) for k in keys.split("+"))
+
+
+def _failed(reason: str, reply: str) -> str:
+    """Mark the turn as failed, so it is not stored as one that worked."""
+    try:
+        from .. import telemetry
+        telemetry.mark_action_failure("QuickKeyFailed", reason)
+    except Exception as e:
+        logger.debug(f"[keys] failure marking failed: {e}")
+    return reply
+
+
+async def run(keys: str) -> str:
+    """Focus the person's window and press `keys` once."""
+    target = pick_target(*list_windows())
+    if target is None:
+        return _failed("no window", "I couldn't find a window to send that to.")
+    if not await bring_to_front(target.hwnd):
+        return _failed("no focus", "Sorry, I couldn't bring that window to the front.")
+    if _aborted():
+        return "Stopped before pressing anything."
+    result = _press(keys)
+    if result.startswith("Failed"):
+        return _failed(result, "Sorry, I couldn't press that key.")
+    reply = f"Pressed {_label(keys)}."
+    title = waiting_dialog()
+    if title:
+        reply = f"{reply[:-1]}, but {waiting_note(title)}."
+    logger.info(f"[keys] {keys} -> {reply}")
+    return reply

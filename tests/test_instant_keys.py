@@ -1,0 +1,203 @@
+"""test_instant_keys.py — plain key commands skip the vision loop.
+
+All-stub: no key is ever sent and no window is focused. The one test that reads
+the real window list only reads it.
+
+Run: py -3.11 -m pytest tests/test_instant_keys.py -q
+"""
+
+from __future__ import annotations
+
+import asyncio
+from unittest.mock import patch
+
+import pytest
+
+from assistant import regex_router as rr
+from assistant.automation import quick_keys as qk
+
+# ─── The phrases ─────────────────────────────────────────────────────────────
+
+ACCEPTED = [
+    ("scroll down", "pagedown"),
+    ("scroll down on this page", "pagedown"),
+    ("scroll down a bit", "pagedown"),
+    ("can you scroll down please", "pagedown"),
+    ("page down", "pagedown"),
+    ("scroll up", "pageup"),
+    ("scroll the page up", "pageup"),
+    ("scroll to the top", "ctrl+home"),
+    ("go to the bottom of the page", "ctrl+end"),
+    ("next tab", "ctrl+tab"),
+    ("switch to the previous tab", "ctrl+shift+tab"),
+    ("new tab", "ctrl+t"),
+    ("open a new tab", "ctrl+t"),
+    ("close tab", "ctrl+w"),
+    ("close this tab", "ctrl+w"),
+    ("go back", "alt+left"),
+    ("go forward", "alt+right"),
+    ("refresh the page", "f5"),
+    ("reload", "f5"),
+    ("zoom in", "ctrl+="),
+    ("zoom out", "ctrl+-"),
+    ("press enter", "enter"),
+    ("press the escape key", "escape"),
+    ("press tab", "tab"),
+    ("press spacebar", "space"),
+]
+
+REJECTED = [
+    "scroll down and click login",
+    "scroll down until you see the price",
+    "scroll down in the settings window",
+    "close the youtube tab",
+    "close all tabs",
+    "open a new tab for github",
+    "go back to the previous track",
+    "refresh my memory",
+    "press the red button",
+    "press enter and send it",
+    "don't scroll down",
+    "scroll",
+    "next",
+    "tab",
+]
+
+
+@pytest.mark.parametrize("text,keys", ACCEPTED)
+def test_a_plain_key_phrase_is_recognised(text, keys):
+    assert rr.key_command(text) == keys
+
+
+@pytest.mark.parametrize("text", REJECTED)
+def test_anything_with_more_to_it_is_left_alone(text):
+    assert rr.key_command(text) is None
+
+
+@pytest.mark.parametrize("text", ["scroll down on this page", "open a new tab", "go back"])
+def test_pre_route_sends_it_to_computer_task_without_a_model(text):
+    result = rr.pre_route(text)
+    assert result.intent == "computer_task" and result.params["goal"] == text
+
+
+def test_no_intent_was_added_and_the_capability_is_unchanged():
+    from assistant import config
+    from assistant.core.capabilities import Capability
+    from assistant.core.intent_capabilities import REQUIRED_CAPABILITY
+    assert len(config.INTENTS) == 40
+    assert REQUIRED_CAPABILITY["computer_task"] == Capability.EXECUTE
+
+
+# ─── Which window gets the keys ──────────────────────────────────────────────
+
+
+def win(hwnd, **kw):
+    return qk.Window(hwnd, **{"title": "zz", "cls": "zzclass", **kw})
+
+
+def test_the_window_in_front_is_used_when_it_is_not_ours():
+    assert qk.pick_target([win(1), win(2, topmost=True)], foreground=2).hwnd == 2
+
+
+def test_with_our_own_window_in_front_the_next_real_one_is_used():
+    windows = [
+        win(1, own=True, topmost=True),       # the notch, where it was typed
+        win(2, visible=False),
+        win(3, minimized=True),
+        win(4, cloaked=True),
+        win(5, topmost=True),                 # an overlay or the taskbar
+        win(6, tool=True),
+        win(7, title=""),
+        win(8, cls="Progman"),                # the desktop
+        win(9),
+        win(10),
+    ]
+    assert qk.pick_target(windows, foreground=1).hwnd == 9
+
+
+def test_no_suitable_window_is_none():
+    assert qk.pick_target([win(1, own=True)], foreground=1) is None
+
+
+def test_the_real_window_list_can_be_read():
+    windows, _ = qk.list_windows()
+    assert all(isinstance(w, qk.Window) for w in windows)
+
+
+# ─── Sending ─────────────────────────────────────────────────────────────────
+
+
+def send(keys="pagedown", target=True, focused=True, aborted=False, dialog=None, sent="ok"):
+    calls = []
+
+    async def focus(hwnd):
+        calls.append(("focus", hwnd))
+        return focused
+
+    def press(k):
+        calls.append(("press", k))
+        return "Failed: zz" if sent != "ok" else f"Pressed key: {k}"
+
+    windows = ([win(7)] if target else [], 7)
+    with patch.object(qk, "list_windows", lambda: windows), \
+            patch.object(qk, "bring_to_front", focus), \
+            patch.object(qk, "_press", press), \
+            patch.object(qk, "_aborted", lambda: aborted), \
+            patch.object(qk, "waiting_dialog", lambda: dialog):
+        return asyncio.run(qk.run(keys)), calls
+
+
+def test_the_keys_are_pressed_once_in_the_focused_window():
+    reply, calls = send("ctrl+shift+tab")
+    assert calls == [("focus", 7), ("press", "ctrl+shift+tab")]
+    assert reply == "Pressed Ctrl+Shift+Tab."
+
+
+@pytest.mark.parametrize("kwargs", [{"target": False}, {"focused": False}, {"aborted": True}])
+def test_nothing_is_pressed_without_a_focused_window_or_after_abort(kwargs):
+    reply, calls = send(**kwargs)
+    assert not [c for c in calls if c[0] == "press"]
+    assert not reply.startswith("Pressed")
+
+
+@pytest.mark.parametrize("kwargs", [{"target": False}, {"focused": False}, {"sent": "no"}])
+def test_a_failure_reads_as_one_to_the_planner(kwargs):
+    from assistant.actions.planner.planner import _step_failed
+    assert _step_failed(send(**kwargs)[0])
+
+
+def test_a_dialog_left_open_is_reported():
+    from assistant.automation import outcome
+    reply, _ = send("ctrl+w", dialog="Save changes?")
+    assert outcome.waiting_on(reply) == "Save changes?"
+
+
+# ─── The handler ─────────────────────────────────────────────────────────────
+
+
+def handle(goal):
+    from assistant.actions import da_handlers
+    from assistant.automation import vision
+    seen = []
+
+    async def fake_keys(keys):
+        seen.append(("keys", keys))
+        return "Pressed."
+
+    async def fake_vision(**kw):
+        seen.append(("vision", kw["goal"]))
+        return "vision"
+
+    with patch.object(qk, "run", fake_keys), \
+            patch.object(vision, "run_computer_task", fake_vision):
+        reply = asyncio.run(da_handlers.handle_computer_task({"goal": goal}, ""))
+    return reply, seen
+
+
+def test_a_key_command_never_reaches_the_vision_loop():
+    assert handle("scroll down") == ("Pressed.", [("keys", "pagedown")])
+
+
+def test_a_longer_goal_still_reaches_the_vision_loop():
+    _, seen = handle("scroll down and click login")
+    assert seen == [("vision", "scroll down and click login")]
