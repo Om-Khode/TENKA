@@ -212,17 +212,31 @@ def press(snap: Snapshot, element_id: int, name: str, driver=None) -> PressResul
 _thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ui_elements")
 
 
-async def on_ui_thread(fn, *args, timeout: float = _WAIT_SECS, default=None):
-    """Run `fn` on the one thread that talks to other programs. A program that
-    never answers costs that thread, so it is left behind and replaced."""
+def _give_up(timeout: float) -> None:
+    """A program that never answers costs the thread waiting on it, so that
+    thread is left behind and replaced."""
     global _thread
+    logger.warning(f"[elements] no answer within {timeout}s")
+    _thread.shutdown(wait=False)
+    _thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ui_elements")
+
+
+async def on_ui_thread(fn, *args, timeout: float = _WAIT_SECS, default=None):
+    """Run `fn` on the one thread that talks to other programs."""
     loop = asyncio.get_running_loop()
     try:
         return await asyncio.wait_for(loop.run_in_executor(_thread, fn, *args), timeout)
     except asyncio.TimeoutError:
-        logger.warning(f"[elements] no answer within {timeout}s")
-        _thread.shutdown(wait=False)
-        _thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ui_elements")
+        _give_up(timeout)
+        return default
+
+
+def call_on_ui_thread(fn, *args, timeout: float = _WAIT_SECS, default=None):
+    """The same, for code that is not async."""
+    try:
+        return _thread.submit(fn, *args).result(timeout)
+    except TimeoutError:
+        _give_up(timeout)
         return default
 
 

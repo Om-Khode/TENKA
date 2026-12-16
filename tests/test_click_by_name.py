@@ -42,7 +42,8 @@ def press_named(text, driver, desk=None):
     with patch.object(qk, "front_window", lambda: target), \
          patch.object(ui, "_driver", lambda: driver), \
          patch.object(ui, "bring_to_front", desk.bring), \
-         patch.object(ui, "waiting_dialog", lambda: desk.dialog):
+         patch.object(ui, "waiting_dialog", lambda: desk.dialog), \
+         patch.object(ui.config, "VISION_ELEMENT_LIST_ENABLED", True):
         return run(ui.press_named(text))
 
 
@@ -102,9 +103,17 @@ def test_abort_between_reading_and_pressing_presses_nothing():
 
 def test_the_setting_turns_it_off():
     d = Driver([raw("Submit")])
-    with patch.object(ui.config, "VISION_ELEMENT_LIST_ENABLED", False):
-        assert press_named("Submit", d) is None
+    with patch.object(ui.config, "VISION_ELEMENT_LIST_ENABLED", False), \
+         patch.object(qk, "front_window", lambda: qk.Window(7, "w")), \
+         patch.object(ui, "_driver", lambda: d):
+        assert run(ui.press_named("Submit")) is None
     assert d.acted == []
+
+
+def test_no_other_test_can_reach_a_real_control():
+    """conftest turns the feature off, so a test that only fakes the screen
+    reader never presses a button on the desktop it runs on."""
+    assert ui.config.VISION_ELEMENT_LIST_ENABLED is False
 
 
 # ─── One thread, and never stuck on it ───────────────────────────────────────

@@ -164,6 +164,8 @@ class _TaskState:
         self.confirm_fallback_count = 0
         self.confirm_abandoned_count = 0
         self.batch_idx = 0
+        self.elements = None          # named controls the planner was shown
+        self.press_confirmed = []     # this batch's presses: new state read back?
 
     # ── cache helpers ──
     def cache_result(self, action_name: str, result: str):
@@ -1348,7 +1350,67 @@ ACTION_MAP = {
     "find_and_click_text": lambda p: find_and_click_text(p["text"]),
     "find_and_double_click_text": lambda p: find_and_double_click_text(p["text"]),
     "get_browser_tabs": lambda p: get_browser_tabs(),
+    "click_element": lambda p: click_element(p.get("id"), p.get("name")),
 }
+
+
+# ─── Named controls ───────────────────────────────────────────────────────────
+# Windows names a window's buttons and fields, so the planner can click one by
+# number instead of estimating where it is.
+
+_CONTROLS_HELP = (
+    "NAMED CONTROLS of the window in front, read from Windows. To click one of "
+    'these, use {"type": "click_element", "id": <number>, "name": "<its name>"} '
+    "rather than any other click. A mark such as [on], [off] or [selected] is "
+    "its real state; no mark means the state is unknown."
+)
+
+
+async def _read_named_controls():
+    """The controls of the window the person is using, or None."""
+    if not config.VISION_ELEMENT_LIST_ENABLED:
+        return None
+    from .. import quick_keys, ui_elements
+    try:
+        window = quick_keys.front_window()
+    except Exception as e:
+        logger.warning(f"[AGENT] could not find the window in front: {type(e).__name__}: {e}")
+        return None
+    if window is None:
+        return None
+    snap = await ui_elements.on_ui_thread(ui_elements.snapshot, window.hwnd)
+    return snap if snap and snap.elements else None
+
+
+def click_element(element_id, name=None) -> str:
+    """Press listed control `element_id`, through Windows rather than the mouse."""
+    from .. import ui_elements
+    name = str(name or "")
+    snap = _task_state.elements
+    if snap is None:
+        return "Failed: there is no list of controls in this step"
+    try:
+        number = int(str(element_id).lstrip("#"))
+    except ValueError:
+        number = 0        # never an id, so it is refused like any unknown one
+    logger.info(f"[AGENT] ACTION: click_element(#{number}, \"{name}\")")
+    result = ui_elements.call_on_ui_thread(ui_elements.press, snap, number, name)
+    if result is None:
+        return f"Failed: no answer while pressing '{name}'"
+    if not result.ok:
+        return result.text if result.text.startswith("Failed") else f"Failed: {result.text}"
+    _task_state.press_confirmed.append(result.confirmed)
+    return result.text
+
+
+def _presses_confirmed(actions: list[dict]) -> bool:
+    """True when all this batch did was press controls, and Windows reported
+    each one's state changing. Then there is nothing left to look at."""
+    kinds = [a.get("type") or a.get("action") or "" for a in actions]
+    real = [k for k in kinds if k not in ("screenshot_and_continue", "wait")]
+    confirmed = _task_state.press_confirmed
+    return (bool(real) and all(k == "click_element" for k in real)
+            and len(confirmed) == len(real) and all(confirmed))
 
 
 # ─── Dropdown commit safety ───────────────────────────────────────────────────
@@ -1395,7 +1457,7 @@ def _canonical_token(s: str) -> str:
 def _action_target_text(action: dict) -> str:
     """Extract the human-readable target text from a click-shaped action."""
     for key in ("text", "target_description", "name"):
-        v = action.get(key)
+        v = action.get(key) or (action.get("params") or {}).get(key)
         if isinstance(v, str) and v.strip():
             return v
     return ""
@@ -1424,6 +1486,7 @@ def _batch_has_recent_dropdown_click(actions: list[dict]) -> bool:
         "find_and_double_click_text",
         "mouse_click",
         "mouse_double_click",
+        "click_element",
     }
     for a in actions:
         if (a.get("type") or a.get("action") or "") not in click_types:
@@ -1516,6 +1579,7 @@ def execute_all_actions(actions: list[dict]) -> list[str]:
     """
     global _search_activated_this_batch
     _search_activated_this_batch = False
+    _task_state.press_confirmed = []
 
     results = []
 
@@ -1580,6 +1644,11 @@ def execute_all_actions(actions: list[dict]) -> list[str]:
         try:
             result = handler(params)
             results.append(result)
+
+            # The rest of the batch assumed this press landed.
+            if action_name == "click_element" and result.startswith("Failed"):
+                results.append("SCREENSHOT_AND_CONTINUE")
+                break
 
             # ── Cache data-fetching results ──
             _task_state.cache_result(action_name, result)
@@ -2311,6 +2380,7 @@ _CLICK_ACTION_TYPES = {
     "find_and_double_click_text",
     "mouse_click",
     "mouse_double_click",
+    "click_element",
 }
 
 
@@ -2945,6 +3015,17 @@ async def _run_computer_task_inner(
                 f"ALL OPEN APPLICATIONS: {open_windows}",
                 label="open_windows")
             + "\n\n"
+        )
+        _task_state.elements = await _read_named_controls()
+        if _task_state.elements:
+            from ..ui_elements import render
+            vision_prompt += (
+                _CONTROLS_HELP + "\n"
+                + render_untrusted_block(render(_task_state.elements),
+                                         label="on_screen_controls")
+                + "\n\n"
+            )
+        vision_prompt += (
             f"PREVIOUS ACTIONS TAKEN:\n{_format_action_history(action_history)}\n\n"
             f"LAST EXECUTION RESULTS:\n{last_results_str}\n\n"
         )
@@ -3070,6 +3151,11 @@ async def _run_computer_task_inner(
             # (Down×N with no Enter). No-op when the batch isn't an arrow-key
             # navigation OR when no dropdown context is detected.
             actions = _inject_dropdown_commit_if_needed(actions)
+            # A press does not move focus, and what follows it may be typing.
+            if _task_state.elements and any(
+                    (a.get("type") or a.get("action")) == "click_element" for a in actions):
+                from .. import ui_elements
+                await ui_elements.bring_to_front(_task_state.elements.hwnd)
             results = execute_all_actions(actions)
             logger.info(f"[AGENT] Execution results: {results}")
             action_history.extend(results)
@@ -3124,7 +3210,9 @@ async def _run_computer_task_inner(
             # loop's planner can route around any noticed issue.
             from ... import config as _cfg
             from .. import recovery as _rec
-            if getattr(_cfg, "RECOVERY_CHECKPOINT_ENABLED", True):
+            if _presses_confirmed(actions):
+                logger.info("[AGENT] Windows reported each press took effect — no checkpoint")
+            elif getattr(_cfg, "RECOVERY_CHECKPOINT_ENABLED", True):
                 last_real_action = next(
                     (a for a in reversed(actions)
                      if (a.get("type") or a.get("action") or "") != "screenshot_and_continue"),
