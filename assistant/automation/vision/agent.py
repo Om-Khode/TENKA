@@ -3020,13 +3020,15 @@ async def _run_computer_task_inner(
         summary = plan.get("summary", "")
 
         logger.info(f"[AGENT] Plan: {thinking}")
-        logger.info(f"[AGENT] Actions: {len(actions)}")
+        logger.info(f"[AGENT] Actions: {len(actions)} done={plan.get('done')!r}")
 
         # KI-75: a plan with nothing left to do and `done: true` is a claim that
         # the goal is met. No batch runs, so no TODO can ever close and the
         # TODO path below would loop to the step limit. The claim is not taken
         # on the planner's word: the verifier has to agree.
-        if not actions and plan.get("done") is True:
+        acts = [a for a in actions
+                if (a.get("type") or a.get("action")) != "screenshot_and_continue"]
+        if not acts and plan.get("done") is True:
             verification = await _verify_goal(goal, llm_func)
             if verification.get("achieved", False):
                 result_text = _append_abandoned_suffix(

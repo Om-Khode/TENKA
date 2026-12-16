@@ -124,6 +124,15 @@ def test_a_claim_that_still_has_actions_runs_them_instead(monkeypatch):
     assert len(verifies) == 1                       # only the final verification
 
 
+def test_a_claim_whose_only_action_is_another_screenshot_is_still_a_claim(monkeypatch):
+    """`screenshot_and_continue` changes nothing on screen, and the verifier
+    takes its own fresh screenshot anyway."""
+    plan = {"thinking": "let me confirm", "done": True,
+            "actions": [{"type": "screenshot_and_continue"}]}
+    reply, prompts, _ = drive(monkeypatch, [plan], [YES])
+    assert reply == "It is paused." and len(prompts) == 1
+
+
 # ─── The media check ─────────────────────────────────────────────────────────
 
 
