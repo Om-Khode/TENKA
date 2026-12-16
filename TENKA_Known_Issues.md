@@ -1093,6 +1093,8 @@ since "on" as often names a website.
 
 **Shape of a fix:** use `text_editors`. Decide first whether the rule behind it is wanted: for a file with saved content it opens a new tab, which has never run, and a "click X" goal would then act on the wrong document.
 
+**Status:** fixed, not yet live-tested. A new tab is opened only when the goal is about to write text.
+
 ---
 
 ## KI-79: The vision loop clicks in a window the request did not name
@@ -1105,3 +1107,5 @@ since "on" as often names a website.
 **Root cause:** the loop keeps no target window. The app named in the request is in the goal text only, and a click is allowed anywhere on the screen.
 
 **Shape of a fix:** pin the named app's window for the run, and refuse a click that falls outside it or its dialogs.
+
+**Status:** fixed for requests that say "in <app>", not yet live-tested. A request that names no app, or two, clicks anywhere as before; so does one whose app has no window yet. Typing and scrolling are not covered.

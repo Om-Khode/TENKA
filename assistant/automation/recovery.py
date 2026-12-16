@@ -392,6 +392,10 @@ async def _recover_overlay(
         logger.warning(f"[recovery] overlay: pyautogui import failed: {e}")
         return False, 1
 
+    from .vision import target_window
+    if target_window.refusal(x, y):
+        return False, 1
+
     try:
         pyautogui.click(x, y)
         logger.info(f"[recovery] overlay: clicked ({x},{y}) for target {bbox_target!r}")
