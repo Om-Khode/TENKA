@@ -370,9 +370,17 @@ def _post_correct_intent(result: IntentResult, text: str) -> IntentResult:
             if original != result.intent:
                 logger.info(f"[INTENT] Post-corrected {original} → code_executor (transport command)")
 
-    # Guard 7: only the target survives classification, so "double" is kept here.
-    if result.intent == "find_and_click" and _DOUBLE_CLICK_RE.match(text):
-        target = _DOUBLE_CLICK_RE.sub("", str(result.params.get("text", "")))
-        result.params = {**result.params, "text": target, "double": True}
+    # Guard 7: a double click is something done on the screen. A file name sends
+    # it to file handling, and only the target survives classification anyway.
+    said = _DOUBLE_CLICK_RE.match(text)
+    if (said and result.intent in ("find_and_click", "file_task", "unknown")
+            and not re.search(r"\b(and|then)\b", text, re.I)):
+        target = text[said.end():].strip().rstrip(".!?")
+        if result.intent == "find_and_click":
+            target = _DOUBLE_CLICK_RE.sub("", str(result.params.get("text", "")))
+        result.intent = "find_and_click"
+        result.params = {"text": target, "double": True}
+        if original != result.intent:
+            logger.info(f"[INTENT] Post-corrected {original} → find_and_click (double click)")
 
     return result

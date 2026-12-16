@@ -72,3 +72,25 @@ def test_a_single_click_is_unchanged():
     done, named, reply = click({"text": "Readme"})
     assert done == ["once"] and named == ["Readme"]
     assert reply.startswith("Found and clicked")
+
+
+# Seen live: a file name sent the request to file handling, which opened the
+# file from disk, or said it could not find it, instead of clicking it.
+
+
+@pytest.mark.parametrize("intent", ["file_task", "unknown"])
+def test_a_double_click_on_a_file_name_is_a_click_on_the_screen(intent):
+    wrong = IntentResult(intent=intent, response="", params={"goal": "double click setup.py"})
+    out = _post_correct_intent(wrong, "double click setup.py")
+    assert out.intent == "find_and_click"
+    assert out.params == {"text": "setup.py", "double": True}
+
+
+@pytest.mark.parametrize("intent,said", [
+    ("computer_task", "double click the first song on the music app"),
+    ("file_task", "double click setup.py and then delete it"),
+    ("file_task", "open setup.py"),
+])
+def test_other_requests_keep_their_route(intent, said):
+    result = IntentResult(intent=intent, response="", params={"goal": said})
+    assert _post_correct_intent(result, said).intent == intent
