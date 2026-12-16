@@ -29,6 +29,19 @@ _PLAYBACK_VERB_RE = re.compile(
 )
 
 
+_PLAY_VERB_RE = re.compile(r"\b(play|listen)\b")
+_OTHER_TRANSPORT_RE = re.compile(
+    r"\b(pause|resume|unpause|stop|skip|shuffle|repeat|queue|next|previous)\b"
+)
+
+
+def _names_something_to_play(goal: str) -> bool:
+    """True for "play <something>" goals only, the one shape where a track title
+    is evidence."""
+    g = goal.lower()
+    return bool(_PLAY_VERB_RE.search(g)) and not _OTHER_TRANSPORT_RE.search(g)
+
+
 def _is_music_playback_goal(goal: str) -> bool:
     """True only when the goal is about controlling playback (play/pause/skip…),
     not merely opening, closing, or switching an app that plays media."""
@@ -133,11 +146,13 @@ def _get_now_playing() -> dict | None:
     'app' keys, or None if nothing is playing or query fails.
     """
     try:
-        import winrt.windows.media.control as wmc
+        from winsdk.windows.media.control import (
+            GlobalSystemMediaTransportControlsSessionManager as SessionManager,
+        )
         import asyncio
 
         async def _query():
-            sessions = await wmc.GlobalSystemMediaTransportControlsSessionManager.request_async()
+            sessions = await SessionManager.request_async()
             session = sessions.get_current_session()
             if session is None:
                 return None
@@ -145,7 +160,7 @@ def _get_now_playing() -> dict | None:
             if info is None:
                 return None
             status = session.get_playback_info()
-            is_playing = str(status.playback_status) == "PlaybackStatus.PLAYING"
+            is_playing = int(status.playback_status) == 4   # Playing
             return {
                 "title": info.title or "",
                 "artist": info.artist or "",
@@ -169,7 +184,7 @@ def _get_now_playing() -> dict | None:
             logger.info(f"[AGENT] SMTC now playing: {result['artist']} - {result['title']} (playing={result['is_playing']})")
         return result
     except Exception as e:
-        logger.warning(f"[AGENT] SMTC query failed (winrt not installed?): {e}")
+        logger.warning(f"[AGENT] SMTC query failed: {e}")
         return None
 
 
@@ -198,33 +213,23 @@ async def _verify_goal(goal: str, llm_func: Callable) -> dict:
                 logger.info(f"[AGENT] [OK] Verifier: window title confirms playback: '{active_ver}'")
                 return {"achieved": True, "result": result_text, "remaining": ""}
 
-    if _is_music_playback_goal(goal):
+    # The media session can confirm that the song a goal named is loaded. It
+    # cannot refute anything (the goal's words need not appear in a title), and
+    # for pause/next/stop a matching title says nothing, so every other case is
+    # left to the screen.
+    if _names_something_to_play(goal):
         now_playing = _get_now_playing()
-        if now_playing and now_playing.get("is_playing"):
-            title = now_playing["title"].lower()
-            artist = now_playing["artist"].lower()
-            goal_lower = goal.lower()
-            goal_words = [w for w in goal_lower.split() if len(w) > 3 and w not in _MUSIC_STOPWORDS]
-            matched = sum(1 for w in goal_words if w in title or w in artist)
-            if matched >= 1:
-                result_text = f"{now_playing['artist']} - {now_playing['title']} is now playing"
-                logger.info(f"[AGENT] [OK] SMTC confirmed playing: {result_text}")
-                return {"achieved": True, "result": result_text, "remaining": ""}
-            else:
-                logger.info(f"[AGENT] SMTC says playing '{now_playing['title']}' by '{now_playing['artist']}' — does not match goal, not achieved")
-                return {"achieved": False, "result": "", "remaining": f"Wrong track playing: '{now_playing['title']}' by '{now_playing['artist']}'. Need to find and play the correct song."}
-        elif now_playing and not now_playing.get("is_playing"):
+        if now_playing:
             title = now_playing.get("title", "").lower()
             artist = now_playing.get("artist", "").lower()
             goal_words = [w for w in goal.lower().split()
                           if len(w) > 3 and w not in _MUSIC_STOPWORDS]
-            matched = sum(1 for w in goal_words if w in title or w in artist)
-            if matched >= 1:
+            if any(w in title or w in artist for w in goal_words):
                 result_text = f"{now_playing['artist']} - {now_playing['title']} is now playing"
-                logger.info(f"[AGENT] [OK] SMTC: correct song loaded (may be briefly paused): {result_text}")
+                logger.info(f"[AGENT] [OK] SMTC confirms the named song: {result_text}")
                 return {"achieved": True, "result": result_text, "remaining": ""}
-            logger.info(f"[AGENT] SMTC says wrong song paused: {now_playing['title']} by {now_playing['artist']}")
-            return {"achieved": False, "result": "", "remaining": f"Wrong song paused: '{now_playing['title']}'. Need to find and play the correct song."}
+            logger.info(f"[AGENT] SMTC title '{now_playing['title']}' does not name the goal; "
+                        "leaving it to the screen")
 
     import asyncio as _asyncio
     await _asyncio.sleep(1.2)

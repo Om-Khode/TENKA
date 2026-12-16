@@ -1041,9 +1041,9 @@ Full entry: [TENKA_Known_Issues_Archive.md](./TENKA_Known_Issues_Archive.md) (se
 
 **Symptom:** "pause this video I am watching" paused the video on the first click. The agent then planned eight more times, each plan saying the video was already paused and setting `done: true`, and the run ended about 35 s in with "I wasn't able to complete that fully". The task had succeeded; the reply said it had not.
 
-**Root cause:** not yet investigated. The plan's `done: true` did not end the loop, and the closing reply was written as a failure.
+**Root cause:** the loop never read `done`. A plan with no actions runs no batch, so no TODO could close, and the TODO path looped to the step limit.
 
-**Shape of a fix:** find why `done: true` from a plan does not terminate `vision/agent.py` when the checkpoint already agrees, and make the final reply follow the recorded outcome (`automation/outcome.py`). Related: KI-69.
+**Status:** fixed 2026-12-16, not yet live-tested. A `done: true` plan with no actions now runs the screen verifier: agreement ends the task, and two rejections in a row end it as unconfirmed.
 
 ---
 
@@ -1056,4 +1056,4 @@ Full entry: [TENKA_Known_Issues_Archive.md](./TENKA_Known_Issues_Archive.md) (se
 
 **Root cause:** `automation/vision/verifier.py` imports `winrt.windows.media.control`, but `requirements.txt` lists only `winrt-Windows.Foundation`. The other media modules (`automation/media_control.py`, `automation/event_sources/media.py`) use `winsdk`, which is installed.
 
-**Shape of a fix:** switch the verifier to `winsdk` like the others, or add the missing `winrt` package. Check the playback-status comparison at the same time, since the two bindings expose it differently.
+**Status:** fixed 2026-12-16, not yet live-tested. The verifier reads `winsdk` and the unused `winrt` line is gone. The media session now only confirms the song a "play" goal named; it no longer rules a goal as failed, which the old code would have done once the import worked.

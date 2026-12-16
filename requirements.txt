@@ -36,7 +36,6 @@ PySide6-Essentials>=6.5
 mss                  # Fast cross-platform screenshots
 easyocr              # OCR engine (downloads model on first run, ~100 MB)
 pygetwindow          # Window title detection (Windows)
-winrt-Windows.Foundation # SMTC media playback verification (Windows)
 comtypes             # Windows UI Automation (Reading browser tabs)
 Pillow               # Image manipulation
 
