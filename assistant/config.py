@@ -172,6 +172,9 @@ WHISPER_CPP_PORT = 8080
 # Recording settings
 RECORD_SAMPLE_RATE = 16000   # 16 kHz mono — standard for Whisper
 RECORD_CHANNELS = 1
+# While listening, other programs are turned down to this share of their own
+# volume. 1 leaves them alone.
+DUCK_LEVEL = min(1.0, max(0.0, float(os.getenv("DUCK_LEVEL", "0.2"))))
 MAX_RECORD_SECONDS = 15      # safety cap
 
 
