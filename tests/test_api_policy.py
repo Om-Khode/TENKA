@@ -6,9 +6,9 @@ from assistant.io.api.vault import Capability
 
 
 def test_the_policies_exist_and_only_local_is_admin():
-    assert set(POLICIES) == {"local", "tailnet", "funnel", "extension"}
+    assert set(POLICIES) == {"local", "tailnet", "funnel", "extension", "webintel"}
     assert POLICIES["local"].admin is True
-    for name in ("tailnet", "funnel", "extension"):
+    for name in ("tailnet", "funnel", "extension", "webintel"):
         assert POLICIES[name].admin is False, name
 
 
@@ -38,12 +38,12 @@ def test_observe_and_recall_are_distinct_capabilities():
     assert not hasattr(Capability, "CHAT")      # the ambiguous name is gone
 
 
-def test_only_the_extension_listener_cannot_pair():
-    """The extension's credential is minted at the keyboard, so no pairing
-    route answers on its port. Every transport a person connects over may mint
+def test_only_the_add_on_listeners_cannot_pair():
+    """An add-on's credential is minted at the keyboard, so no pairing route
+    answers on its port. Every transport a person connects over may mint
     one."""
     unpairable = {name for name, policy in POLICIES.items() if not policy.pairable}
-    assert unpairable == {"extension"}
+    assert unpairable == {"extension", "webintel"}
 
 
 def test_a_policy_without_pairable_fails_loudly():

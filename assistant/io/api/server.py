@@ -438,6 +438,8 @@ def serve(runtime: StudioRuntime, vault: TokenVault, *, host: str = _HOST,
     # only appears once somebody asks for it is a socket the extension has
     # already been failing to reach, quietly, since the browser started.
     extension_port = port_for("extension", port)
+    # The Web Intelligence add-on dials in the same way, on its own port.
+    webintel_port = port_for("webintel", port)
 
     # The digest of the vendored dom_query.js, compared against the copy the
     # extension shipped. Passed IN by the caller: `io/api` may reach `core/` and
@@ -450,7 +452,8 @@ def serve(runtime: StudioRuntime, vault: TokenVault, *, host: str = _HOST,
     # caller that forgets fails closed and loudly.
     app = create_app(runtime, vault, origins=origins, hub=hub,
                      listener_policies={port: "local",
-                                        extension_port: "extension"},
+                                        extension_port: "extension",
+                                        webintel_port: "webintel"},
                      ui_bundle=ui_bundle,
                      pair_store=pair_store, raises=raises,
                      extension_digest=extension_digest)
@@ -493,54 +496,79 @@ def serve(runtime: StudioRuntime, vault: TokenVault, *, host: str = _HOST,
             f"will use the bundled browser"
         )
 
+    # Same terms for the Web Intelligence listener, and independent of the one
+    # above: either port being taken costs only its own add-on.
+    webintel_task = None
+    webintel_sock = None
+    try:
+        webintel_sock = bind_listener(webintel_port, host)
+        webintel_task = serve_socket(app, webintel_sock, name="webintel", primary=False)
+    except BaseException as e:
+        if webintel_sock is not None:
+            webintel_sock.close()
+            webintel_sock = None
+        webintel_task = None
+        logger.warning(
+            f"[API] could not bind the Web Intelligence listener on "
+            f"{host}:{webintel_port} ({type(e).__name__}: {e}); Web "
+            f"Intelligence is unavailable"
+        )
+
     tasks = {"local": task}
     socks = {"local": sock}
     if extension_task is not None and extension_sock is not None:
         tasks["extension"] = extension_task
         socks["extension"] = extension_sock
-
-        # The extension listener dies with the primary, without anybody having
-        # to remember.
-        #
-        # `serve()` returns the primary task and nothing else, and every caller
-        # -- `main._stop_studio_daemon` included -- stops the daemon by
-        # cancelling exactly that. A second task started in here and left to
-        # outlive it would keep its socket bound after a stop, so the next
-        # `serve()` would refuse with "a daemon is already serving" and the port
-        # would still be taken. That is the orphaned-handle failure this
-        # module's docstrings warn about three separate times; the fix is not to
-        # warn a fourth.
-        #
-        # Transports are the other case and are deliberately NOT handled this
-        # way: `TransportManager` owns them, they are started on request, and
-        # `_stop_studio_daemon` stops them explicitly before cancelling the
-        # primary. This one nobody asked for, so this is where it is buried.
-        def _close_extension_socket(_done_extension, _s=extension_sock):
-            # Closed only once its server task has finished. Closing it while
-            # uvicorn still had an accept pending is what produced a
-            # `WinError 995` traceback ("the I/O operation has been aborted")
-            # on every shutdown -- harmless, and exactly the kind of noise that
-            # teaches people to skim the end of a log.
-            try:
-                _s.close()
-            except OSError:
-                pass
-
-        def _stop_extension(_done_primary, _t=extension_task):
-            if _t.done():
-                _close_extension_socket(_t)
-                return
-            _t.add_done_callback(_close_extension_socket)
-            _t.cancel()
-
-        task.add_done_callback(_stop_extension)
+        _stop_with(task, extension_task, extension_sock)
+    if webintel_task is not None and webintel_sock is not None:
+        tasks["webintel"] = webintel_task
+        socks["webintel"] = webintel_sock
+        _stop_with(task, webintel_task, webintel_sock)
 
     _listeners = StudioListeners(app=app, tasks=tasks, sockets=socks)
 
     logger.info(f"[API] Studio daemon listening on http://{host}:{port}")
     if extension_task is not None:
         logger.info(f"[API] browser extension listener on ws://{host}:{extension_port}/drover")
+    if webintel_task is not None:
+        logger.info(f"[API] Web Intelligence listener on ws://{host}:{webintel_port}/webintel")
     return task
+
+
+def _stop_with(primary: asyncio.Task, side: asyncio.Task,
+               side_sock: socket.socket) -> None:
+    """Make a boot-time side listener die with the primary.
+
+    `serve()` returns the primary task and nothing else, and every caller --
+    `main._stop_studio_daemon` included -- stops the daemon by cancelling
+    exactly that. A second task left to outlive it would keep its socket bound
+    after a stop, so the next `serve()` would refuse with "a daemon is already
+    serving" and the port would still be taken. That is the orphaned-handle
+    failure this module's docstrings warn about three separate times; the fix
+    is not to warn a fourth.
+
+    Transports are the other case and are deliberately NOT handled this way:
+    `TransportManager` owns them, they are started on request, and
+    `_stop_studio_daemon` stops them explicitly before cancelling the primary.
+    These nobody asked for, so this is where they are buried.
+    """
+    def _close_socket(_done_side):
+        # Closed only once its server task has finished. Closing it while
+        # uvicorn still had an accept pending is what produced a `WinError 995`
+        # traceback ("the I/O operation has been aborted") on every shutdown --
+        # harmless, and exactly the kind of noise that teaches people to skim
+        # the end of a log.
+        with suppress(OSError):
+            side_sock.close()
+
+    def _stop_side(_done_primary):
+        if side.done():
+            _close_socket(side)
+            return
+        side.add_done_callback(_close_socket)
+        side.cancel()
+
+    primary.add_done_callback(_stop_side)
 
 
 def shutdown(task: asyncio.Task | None, vault: TokenVault, *,

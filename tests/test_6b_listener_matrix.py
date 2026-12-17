@@ -50,9 +50,17 @@ LISTENER_PORTS: dict[str, int] = {
     # which is the point. What it does still answer (the rows gated on
     # nothing) is now written down rather than assumed.
     "extension": 8790,
+    # The Web Intelligence add-on's WebSocket. Closed like `extension`, and
+    # additionally serving no HTTP at all -- see `SOCKET_ONLY` below.
+    "webintel": 8791,
 }
 
-# The registry every app in this file is built with -- all three listeners
+# Listeners that answer no HTTP route whatsoever, the credential-free one
+# included. Written out here rather than imported from `listeners.py`, for the
+# reason this whole table is written out by hand.
+SOCKET_ONLY = frozenset({"webintel"})
+
+# The registry every app in this file is built with -- every listener
 # declared, exactly as a fully-started 6b daemon has them. Only the port a
 # given client talks to changes.
 ALL_LISTENERS: dict[int, str] = {port: name for name, port in LISTENER_PORTS.items()}
@@ -79,7 +87,9 @@ REFUSED = 403
 # it answers only on the `extension` listener and closes on every other one
 # before accepting. It is not in MATRIX because a socket has no HTTP status,
 # which is the same reason `/v1/events` is not.
-WEBSOCKET_ROUTES = frozenset({"/v1/events", "/drover"})
+# `/webintel` is the Web Intelligence add-on's socket, pinned the same way in
+# `tests/test_webintel_ws.py`.
+WEBSOCKET_ROUTES = frozenset({"/v1/events", "/drover", "/webintel"})
 
 # The Studio front-end's catch-all (`ui.py`'s `mount_ui`), recorded rather
 # than covered, because it is absent from every app in this file: these apps
@@ -285,6 +295,10 @@ def expected_status(row: Row, policy_name: str) -> int:
     capability gate had its say.
     """
     policy = POLICIES[policy_name]
+
+    # Refused before routing, so nothing about the route changes the answer.
+    if policy_name in SOCKET_ONLY:
+        return 404
 
     # A listener whose ceiling narrows a maximal device to nothing refuses at
     # authentication, with 401, before any capability gate is consulted --

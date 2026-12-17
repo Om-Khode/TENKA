@@ -65,7 +65,13 @@ LISTENER_OFFSETS: dict[str, int] = {
     # by the preflight reconciliation described above, which refuses to start
     # when a pre-existing mapping targets a port other than its own.
     "extension": 3,
+    "webintel": 4,
 }
+
+# Listeners that carry a websocket and no HTTP at all. `HostGate` refuses every
+# HTTP request on these before routing, the credential-free routes and the UI
+# pages included.
+SOCKET_ONLY_LISTENERS: frozenset[str] = frozenset({"webintel"})
 
 
 # ─── Lookups ─────────────────────────────────────────────────────────────
