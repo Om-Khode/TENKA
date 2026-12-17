@@ -136,7 +136,9 @@ def read_focused_control(
 # ─── What the user highlighted ───────────────────────────────────────────────
 
 _TEXT_AVAILABLE = 30040     # IsTextPatternAvailable
-_SEARCH_LIMIT = 40          # text controls looked at in one window
+_CONTROL_TYPE = 30003
+_DOCUMENT, _EDIT = 50030, 50004
+_SEARCH_LIMIT = 40          # documents and text boxes looked at in one window
 _GW_HWNDNEXT, _GWL_EXSTYLE, _DWMWA_CLOAKED = 2, -20, 14
 _WS_EX_TOPMOST, _WS_EX_TOOLWINDOW = 0x8, 0x80
 
@@ -202,13 +204,20 @@ def window_behind(own: Callable[[int], bool], *, windows: Callable = _windows_to
     return None
 
 
-def _elements_in(hwnd, uia):
-    """The controls of window `hwnd` that offer text."""
-    import comtypes.client
+def _elements_in(hwnd, uia, *, automation=None):
+    """The documents and text boxes of window `hwnd`. Not every control with
+    text: a web page has one for each line, and the document reports the
+    selection across all of them."""
+    if automation is None:
+        import comtypes.client
 
-    automation = comtypes.client.CreateObject(
-        uia.CUIAutomation, interface=uia.IUIAutomation)
-    condition = automation.CreatePropertyCondition(_TEXT_AVAILABLE, True)
+        automation = comtypes.client.CreateObject(
+            uia.CUIAutomation, interface=uia.IUIAutomation)
+    condition = automation.CreateAndCondition(
+        automation.CreatePropertyCondition(_TEXT_AVAILABLE, True),
+        automation.CreateOrCondition(
+            automation.CreatePropertyCondition(_CONTROL_TYPE, _DOCUMENT),
+            automation.CreatePropertyCondition(_CONTROL_TYPE, _EDIT)))
     found = automation.ElementFromHandle(hwnd).FindAll(uia.TreeScope_Subtree, condition)
     for i in range(min(found.Length, _SEARCH_LIMIT) if found else 0):
         yield found.GetElement(i)

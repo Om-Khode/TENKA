@@ -31,7 +31,7 @@ _SCREEN_PHRASES = frozenset({
 # a fast path gets no second opinion. "that" is left to the classifier, since it
 # usually means her last answer.
 _SELECTION_WHAT = (
-    r"(?:(?P<named>(?:the\s+|my\s+)?(?:selected|highlighted)"
+    r"(?:(?P<named>(?:(?:this|that|the|my)\s+)?(?:selected|highlighted)"
     r"(?:\s+(?:text|part|paragraph|line|word|sentence|code|error|message))?"
     r"|(?:the\s+|my\s+)?selection)"
     r"|this(?:\s+(?:text|part|paragraph|line|word|sentence|code|error|message))?)")
@@ -41,7 +41,7 @@ _SELECTION_RE = re.compile(
     r"\s+" + _SELECTION_WHAT +
     r"(?:\s+(?:to|into|in)\s+[a-z]+(?:\s+[a-z]+)?)?"
     r"|what\s+does\s+" + _SELECTION_WHAT.replace("<named>", "<named2>") + r"\s+mean"
-    r"|read\s+(?:me\s+)?(?P<named3>(?:the\s+|my\s+)?(?:selected\s+text|highlighted\s+text|selection))"
+    r"|read\s+(?:me\s+)?(?P<named3>(?:(?:this|that|the|my)\s+)?(?:selected\s+text|highlighted\s+text|selection))"
     r")(?:\s+(?:for\s+me|please))*$", re.IGNORECASE)
 
 

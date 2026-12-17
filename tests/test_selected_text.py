@@ -248,3 +248,52 @@ def test_a_password_field_is_not_screen_read_instead(monkeypatch):
 def test_plain_screen_reading_does_not_look_for_a_selection(monkeypatch):
     _, _, ocr = ask(monkeypatch, ("ok", "hola"), {})
     assert ocr == 1
+
+
+# ─── Seen live ───────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("said", [
+    "read this selected text", "explain this selected text",
+    "summarize this highlighted paragraph", "translate that selected text to hindi",
+])
+def test_naming_the_selection_with_this_is_still_naming_it(said):
+    got = regex_router.pre_route(said)
+    assert got is not None and got.params == {"selection": said, "named": True}
+
+
+class Automation:
+    """Enough of IUIAutomation: conditions as predicates over fake controls."""
+
+    def __init__(self, controls):
+        self.controls = controls
+
+    def CreatePropertyCondition(self, prop, value):
+        return lambda c: c[prop] == value
+
+    def CreateAndCondition(self, a, b):
+        return lambda c: a(c) and b(c)
+
+    def CreateOrCondition(self, a, b):
+        return lambda c: a(c) or b(c)
+
+    def ElementFromHandle(self, hwnd):
+        def find_all(scope, condition):
+            hits = [c for c in self.controls if condition(c)]
+            return SimpleNamespace(Length=len(hits), GetElement=hits.__getitem__)
+        return SimpleNamespace(FindAll=find_all)
+
+
+def control(name, kind, has_text=True):
+    return {30040: has_text, 30003: kind, "name": name}
+
+
+def test_a_long_page_does_not_push_its_document_out_of_reach():
+    """A web page reports every line as a text control; the selection is the
+    document's to report."""
+    labels = [control(f"line {i}", 50020) for i in range(1000)]
+    page = labels + [control("page", 50030), control("box", 50004),
+                     control("picture", 50030, has_text=False)]
+    uia = SimpleNamespace(TreeScope_Subtree=4)
+    found = focus_reader._elements_in(1, uia, automation=Automation(page))
+    assert [c["name"] for c in found] == ["page", "box"]
