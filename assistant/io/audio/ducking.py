@@ -1,7 +1,7 @@
-"""ducking.py — other programs' sound is lowered while TENKA listens.
+"""ducking.py — other programs' sound is lowered while TENKA listens or talks.
 
 Windows keeps a volume per program and remembers it after the program closes, so
-every change made here is put back: when listening ends, after a limit if it
+every change made here is put back: when the talking ends, after a limit if it
 never does, and when TENKA exits.
 
 One thread does the sound work. The controls it holds may only be used on the
@@ -19,14 +19,16 @@ from ... import config
 
 logger = logging.getLogger("ducking")
 
-_LIMIT_SECS = 60.0      # nobody holds the talk button this long
+_LIMIT_SECS = 300.0     # no one recording or reply lasts this long
+_GRACE_SECS = 0.5       # one sentence ends and the next begins
 _ACTIVE = 1             # a session that is playing right now
 
 _jobs: queue.Queue = queue.Queue()
 _worker: threading.Thread | None = None
-_timer: threading.Timer | None = None
+_timer: threading.Timer | None = None      # gives up on a talker
+_grace: threading.Timer | None = None      # the pause before restoring
 _lock = threading.Lock()
-_listening = 0                  # recordings open at once
+_holders: set = set()           # who is listening or talking now
 _lowered: list = []             # (control, was, set to) -- sound thread only
 
 
@@ -37,6 +39,8 @@ def _sessions() -> list:
 
 
 def _lower() -> None:
+    if _lowered:
+        return              # still down from a moment ago
     for session in _sessions():
         try:
             # Not her own voice, nor the system's sounds, nor what is silent.
@@ -50,9 +54,13 @@ def _lower() -> None:
             _lowered.append((control, was, control.GetMasterVolume()))
         except Exception as e:
             logger.debug(f"could not lower one program: {e}")
+    if _lowered:
+        logger.info(f"lowered {len(_lowered)} program(s)")
 
 
 def _raise() -> None:
+    if _lowered:
+        logger.info(f"restoring {len(_lowered)} program(s)")
     while _lowered:
         control, was, set_to = _lowered.pop()
         try:
@@ -93,43 +101,74 @@ def wait(timeout: float = 2.0) -> bool:
     return done.wait(timeout)
 
 
-def duck() -> None:
-    """Listening has started."""
-    global _listening, _timer
+def _wanted(reason: str) -> bool:
+    if config.DUCK_LEVEL >= 1 or config.DUCK_MODE == "off":
+        return False
+    return not (reason == "speaking" and config.DUCK_MODE == "when_you_talk")
+
+
+def _start(seconds: float, job) -> threading.Timer:
+    timer = threading.Timer(seconds, job)
+    timer.daemon = True
+    timer.start()
+    return timer
+
+
+def duck(reason: str = "listening") -> object | None:
+    """Someone has started talking: "listening" to the user, or "speaking".
+    Returns what to hand to `restore`, or None when nothing is to be lowered."""
+    global _timer, _grace
+    if not _wanted(reason):
+        return None
+    token = object()
     with _lock:
-        if config.DUCK_LEVEL >= 1:
-            return
-        _listening += 1
-        if _listening == 1:
+        if _grace:
+            _grace.cancel()
+            _grace = None
+        if not _holders:
             _post(_lower)
-            _timer = threading.Timer(_LIMIT_SECS, release_all)
-            _timer.daemon = True
-            _timer.start()
+        _holders.add(token)
+        if _timer:
+            _timer.cancel()
+        _timer = _start(_LIMIT_SECS, release_all)
+    return token
 
 
-def restore() -> None:
-    """One recording has ended; the sound comes back after the last one."""
-    global _listening
+def restore(token: object | None) -> None:
+    """One of them has finished; the sound comes back after the last one."""
+    global _grace
     with _lock:
-        if not _listening:
+        if token not in _holders:
             return
-        _listening -= 1
-        if not _listening:
-            _finish()
+        _holders.discard(token)
+        if _holders:
+            return
+        if _timer:
+            _timer.cancel()
+        if _GRACE_SECS <= 0:
+            _post(_raise)
+        else:
+            _grace = _start(_GRACE_SECS, _after_grace)
+
+
+def _after_grace() -> None:
+    global _grace
+    with _lock:
+        if not _holders:
+            _grace = None
+            _post(_raise)
 
 
 def release_all() -> None:
-    global _listening
+    """Put everything back now."""
+    global _grace
     with _lock:
-        if _listening:
-            _listening = 0
-            _finish()
-
-
-def _finish() -> None:
-    if _timer and _timer is not threading.current_thread():
-        _timer.cancel()
-    _post(_raise)
+        _holders.clear()
+        for timer in (_timer, _grace):
+            if timer and timer is not threading.current_thread():
+                timer.cancel()
+        _grace = None
+        _post(_raise)
 
 
 def _at_exit() -> None:

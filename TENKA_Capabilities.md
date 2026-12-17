@@ -24,7 +24,7 @@ If you find yourself wanting to add a new intent, read [Adding capabilities](#ad
 | `show_avatar` | Show the Unity avatar again. |
 | `shutdown` | "Shut down" / "go to sleep" — graceful exit, snapshots the session first. |
 
-While she listens, other programs' sound is turned down and comes back afterwards (`DUCK_LEVEL`).
+While you talk, and while she does, other programs' sound is turned down and comes back afterwards. The "Lower other sounds" setting picks when (or never); `DUCK_LEVEL` picks how far.
 
 ---
 

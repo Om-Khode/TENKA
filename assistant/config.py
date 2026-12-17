@@ -172,8 +172,8 @@ WHISPER_CPP_PORT = 8080
 # Recording settings
 RECORD_SAMPLE_RATE = 16000   # 16 kHz mono — standard for Whisper
 RECORD_CHANNELS = 1
-# While listening, other programs are turned down to this share of their own
-# volume. 1 leaves them alone.
+# While someone is talking, other programs are turned down to this share of
+# their own volume. 1 leaves them alone. When to do it is `duck_mode` below.
 DUCK_LEVEL = min(1.0, max(0.0, float(os.getenv("DUCK_LEVEL", "0.2"))))
 MAX_RECORD_SECONDS = 15      # safety cap
 
@@ -691,6 +691,14 @@ TTS_MUTED = _runtime_setting(
     quick=_QuickSpec("Mute voice", "Replies appear as text only.", "Voice",
                      "toggle", order=31),
 )
+DUCK_MODE: str = _runtime_setting(
+    "duck_mode", "when_either_talks", cast=str,
+    description="When to turn other programs' sound down: off, when_you_talk or "
+                "when_either_talks.",
+    quick=_QuickSpec("Lower other sounds", "Turns other apps down while talking.",
+                     "Voice", "choice",
+                     choices=("off", "when_you_talk", "when_either_talks"), order=33),
+)
 TTS_VOLUME = _runtime_setting(
     "tts_volume", 1.0, cast=float,
     description="How loud TENKA speaks (0.0-1.0).",
@@ -1158,7 +1166,7 @@ def reload_runtime_settings(only: "set[str] | None" = None) -> None:
     global LISTEN_TO_EVERYONE, FOLLOWUP_TIMER, FOLLOW_UP_LISTEN_SECONDS
     global WAKE_WORD_SENSITIVITY, WAKE_WORD_THRESHOLD, WAKE_WORD_COOLDOWN, WAKE_WORD_ENABLED
     global TTS_SPEED, VOCAL_VOICE_ENABLED, VOCAL_CASUAL_LANGUAGE
-    global TTS_MUTED, TTS_VOLUME
+    global TTS_MUTED, TTS_VOLUME, DUCK_MODE
     global SPEAKER_VERIFY_ENABLED, SPEAKER_VERIFY_THRESHOLD
     global CAMERA_ENABLED, FACE_RECOGNITION_TOLERANCE
     global PROACTIVE_ENABLED, PROACTIVE_MODE, PROACTIVE_INTERVAL_MINUTES
@@ -1189,6 +1197,7 @@ def reload_runtime_settings(only: "set[str] | None" = None) -> None:
     TTS_SPEED = new_values.get("tts_speed", TTS_SPEED)
     TTS_MUTED = new_values.get("tts_muted", TTS_MUTED)
     TTS_VOLUME = new_values.get("tts_volume", TTS_VOLUME)
+    DUCK_MODE = new_values.get("duck_mode", DUCK_MODE)
     VOCAL_VOICE_ENABLED = new_values.get("vocal_voice_enabled", VOCAL_VOICE_ENABLED)
     VOCAL_CASUAL_LANGUAGE = new_values.get("vocal_casual_language", VOCAL_CASUAL_LANGUAGE)
     SPEAKER_VERIFY_ENABLED = new_values.get("speaker_verify_enabled", SPEAKER_VERIFY_ENABLED)

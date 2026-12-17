@@ -12,6 +12,7 @@ import numpy as np
 import sounddevice as sd
 
 from ... import config
+from . import ducking
 
 _lock = threading.Lock()
 _stops = 0
@@ -90,19 +91,24 @@ def play(audio: np.ndarray, sr: int, *, since: int,
         np.multiply(outdata, _gain(), out=outdata, casting="unsafe")
         position[0] = end
 
-    stream = sd.OutputStream(
-        samplerate=sr,
-        channels=data.shape[1],
-        dtype=data.dtype,
-        callback=_callback,
-        finished_callback=finished.set,
-    )
+    # Speech nobody can hear lowers nothing.
+    ducked = ducking.duck("speaking") if _gain() > 0 else None
     try:
-        stream.start()
-        while not finished.is_set():
-            if _stopped() or _latest != mine:
-                stream.abort()
-                return
-            finished.wait(0.01)
+        stream = sd.OutputStream(
+            samplerate=sr,
+            channels=data.shape[1],
+            dtype=data.dtype,
+            callback=_callback,
+            finished_callback=finished.set,
+        )
+        try:
+            stream.start()
+            while not finished.is_set():
+                if _stopped() or _latest != mine:
+                    stream.abort()
+                    return
+                finished.wait(0.01)
+        finally:
+            stream.close()
     finally:
-        stream.close()
+        ducking.restore(ducked)
