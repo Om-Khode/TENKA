@@ -149,6 +149,10 @@ async def _tts_worker(
             if not text or not text.strip():
                 continue
 
+            if not playback.audible():
+                await audio_queue.put((sentence, None))     # shown, not said
+                continue
+
             pipeline = _pipeline
             if pipeline is None:
                 if not init_tts():
@@ -206,6 +210,11 @@ async def _audio_player(
             text, audio = item
 
             if _stop_event.is_set():
+                continue
+
+            if audio is None:
+                if bridge:
+                    await bridge.send_command("show_subtitle", text=text)
                 continue
 
             if first_chunk and bridge:

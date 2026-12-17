@@ -55,6 +55,11 @@ def _gain() -> float:
     return min(1.0, max(0.0, float(getattr(config, "TTS_VOLUME", 1.0))))
 
 
+def audible() -> bool:
+    """Whether anything played now could be heard: not muted, not at zero."""
+    return _gain() > 0
+
+
 def play(audio: np.ndarray, sr: int, *, since: int,
          cancel: Optional[threading.Event] = None) -> None:
     """Play and block. Silent if stopped after `since`, or if `cancel` is set.

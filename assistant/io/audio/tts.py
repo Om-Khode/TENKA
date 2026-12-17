@@ -459,6 +459,17 @@ async def speak(text: str, bridge=None, emotion: str = "neutral",
     except Exception:
         _status_bus = None
 
+    # Nobody can hear it: no synthesis, no talking animation, no wait for
+    # silence to finish. The reply is already on screen.
+    if not playback.audible():
+        if bridge:
+            await bridge.send_command("show_subtitle", text=text,
+                                      _log_payload=not private)
+        if _status_bus is not None:
+            try: _status_bus.set(_StatusPhase.IDLE)
+            except Exception: pass
+        return False
+
     try:
         # Ensure pipeline is ready (fallback if init_tts wasn't called)
         if _pipeline is None:
