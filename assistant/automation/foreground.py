@@ -61,6 +61,40 @@ def waiting_dialog(user32=None) -> str | None:
         return None
 
 
+# ─── Has a window gone? ──────────────────────────────────────────────────────
+
+def handle_of(title: str) -> int | None:
+    """The one window called `title`; None when there is none or no telling."""
+    try:
+        import pygetwindow as gw
+
+        found = gw.getWindowsWithTitle(title)
+        found = [w for w in found if w.title == title] or found
+        return found[0]._hWnd if len(found) == 1 else None
+    except Exception as e:
+        logger.debug(f"could not look up the window '{title}': {e}")
+        return None
+
+
+def front_handle() -> int | None:
+    try:
+        return ctypes.windll.user32.GetForegroundWindow() or None
+    except Exception as e:
+        logger.debug(f"could not read the front window: {e}")
+        return None
+
+
+def is_gone(hwnd: int, user32=None) -> bool:
+    """Destroyed, or hidden as a program closed to the tray is. A minimised
+    window is neither."""
+    try:
+        user32 = user32 or ctypes.windll.user32
+        return not (user32.IsWindow(hwnd) and user32.IsWindowVisible(hwnd))
+    except Exception as e:
+        logger.debug(f"could not ask about window {hwnd}: {e}")
+        return False
+
+
 def _plain(user32, hwnd) -> None:
     user32.SetForegroundWindow(hwnd)
 

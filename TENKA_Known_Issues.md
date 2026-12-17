@@ -1109,3 +1109,18 @@ since "on" as often names a website.
 **Shape of a fix:** pin the named app's window for the run, and refuse a click that falls outside it or its dialogs.
 
 **Status:** fixed for requests that say "in <app>". Live run 2026-12-17: a click aimed at another app was refused. The same run then closed the named app itself and clicked in the app behind it; containment now holds after the app closes. A run also no longer closes the named app unless asked (its close button and closing shortcuts; a menu's Exit entry is not covered). Live run 2026-12-17: five closing shortcuts were refused, the app stayed open and the reply named the missing button. A request that names no app, or two, clicks anywhere as before; so does one whose app has no window yet. Typing and scrolling are not covered.
+
+---
+
+## KI-80: A window closed on request is reported as a failure
+
+**Priority:** Low
+**Discovered:** 2026-12-17, live test
+
+**Symptom:** asked to close a window, it closed it and then replied that it did not work.
+
+**Root cause:** the screenshot check ran after the window was gone and read "the window is not visible" as the step having failed.
+
+**Shape of a fix:** ask Windows whether the window the step went to still exists before judging the step from a screenshot.
+
+**Status:** fixed for native click and key steps. Live run 2026-12-17: the window closed and the reply said so. The vision loop's own replies are unchanged.
