@@ -1154,7 +1154,17 @@ async def _run_app_steps(steps: List[Dict]) -> str:
                 logger.warning(f"[APP] {msg}")
                 results.append(msg)
                 return f"VERIFY_FAILED|step={i+1}|tier=pre_check|obs={pre.observation}\n" + "\n".join(results)
-            
+
+            # The window a click or a key goes to, to see afterwards whether
+            # that is what closed it.
+            watched, watched_title = None, ""
+            if action == "click":
+                watched_title = params.get("window") or ""
+                if watched_title:
+                    watched = foreground.handle_of(watched_title)
+            elif action == "press_key":
+                watched, watched_title = foreground.front_handle(), active_window or ""
+
             if action == "open":
                 res = await open_app(params.get("name"))
                 results.append(res)
@@ -1250,10 +1260,22 @@ async def _run_app_steps(steps: List[Dict]) -> str:
                 active_window = params["window"]
 
             # ── Tier 1: post-verify ──
-            post = await verification.post_verify(verify_step, active_window=active_window)
-            if post.tier == "ambiguous" and config.VERIFY_VISION_FALLBACK:
-                # Vision escalation. Currently a no-op pass-through.
-                post = await verification.vision_verify(verify_step, post, active_window=active_window)
+            # A window that has gone is the step's effect, and Windows says so
+            # itself. A screenshot without it reads as "the window is not
+            # visible", a failure. Looked at again after the check, for one
+            # that takes a moment to go.
+            post = None
+            if not (watched and foreground.is_gone(watched)):
+                post = await verification.post_verify(verify_step, active_window=active_window)
+                if post.tier == "ambiguous" and config.VERIFY_VISION_FALLBACK:
+                    # Vision escalation. Currently a no-op pass-through.
+                    post = await verification.vision_verify(verify_step, post, active_window=active_window)
+            if post is None or (watched and post.outcome is not Outcome.SUCCEEDED
+                                and foreground.is_gone(watched)):
+                named = f"The '{watched_title}' window" if watched_title else "The window"
+                results.append(f"{named} is now closed")
+                active_window = None
+                continue
             # Ran and could not decide, even after the vision tier. Not a
             # failure -- there is no evidence either way -- so the loop
             # continues. But it is not success either, and the old code read it
