@@ -39,7 +39,8 @@ from assistant.automation import focus_reader, ui_elements
 def test_a_request_about_this_text_goes_to_the_screen_reader(said, named):
     got = regex_router.pre_route(said)
     assert got is not None and got.intent == "read_screen"
-    assert got.params == {"selection": said, "named": named}
+    reading = {"read": True} if said.startswith("read ") else {}
+    assert got.params == {"selection": said, "named": named, **reading}
 
 
 @pytest.mark.parametrize("said", [
@@ -259,7 +260,8 @@ def test_plain_screen_reading_does_not_look_for_a_selection(monkeypatch):
 ])
 def test_naming_the_selection_with_this_is_still_naming_it(said):
     got = regex_router.pre_route(said)
-    assert got is not None and got.params == {"selection": said, "named": True}
+    assert got is not None
+    assert (got.params["selection"], got.params["named"]) == (said, True)
 
 
 class Automation:
@@ -297,3 +299,33 @@ def test_a_long_page_does_not_push_its_document_out_of_reach():
     uia = SimpleNamespace(TreeScope_Subtree=4)
     found = focus_reader._elements_in(1, uia, automation=Automation(page))
     assert [c["name"] for c in found] == ["page", "box"]
+
+
+# Seen live: "read this selected text" was handed to the model, which summarised
+# it, differently each time.
+
+
+@pytest.mark.parametrize("said", ["read this selected text", "read me the selection",
+                                  "can you read the highlighted text for me"])
+def test_asking_to_read_it_is_marked(said):
+    assert regex_router.pre_route(said).params["read"] is True
+
+
+@pytest.mark.parametrize("said", ["summarize the selection", "translate this"])
+def test_anything_else_is_not_reading(said):
+    assert "read" not in regex_router.pre_route(said).params
+
+
+def test_reading_gives_the_words_as_they_are_and_asks_no_model(monkeypatch):
+    words = "Iron Man first appeared in 1963.\nHe wears armour."
+    out, prompts, ocr = ask(monkeypatch, ("ok", words),
+                            {"selection": "read this selected text",
+                             "named": True, "read": True})
+    assert out == words and prompts == [] and ocr == 0
+
+
+def test_a_secret_is_not_read_aloud(monkeypatch):
+    key = "sk-proj-" + "a1B2c3D4" * 5
+    out, _, _ = ask(monkeypatch, ("ok", f"my key is {key}"),
+                    {"selection": "read the selection", "named": True, "read": True})
+    assert key not in out

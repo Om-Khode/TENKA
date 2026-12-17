@@ -207,7 +207,8 @@ async def handle_computer_task(params: dict, llm_response: str, bridge=None,
 _SELECTION_CHARS = 4000
 
 
-async def _answer_about_selection(ask: str, named: bool) -> "str | None":
+async def _answer_about_selection(ask: str, named: bool,
+                                  read: bool = False) -> "str | None":
     """Do what was asked with the highlighted text. None: there is none and the
     request did not name it, so the screen may be read instead."""
     from functools import partial
@@ -225,6 +226,8 @@ async def _answer_about_selection(ask: str, named: bool) -> "str | None":
         return "That's a password field, so I won't read it."
     if status != "ok":
         return "I can't see any selected text." if named else None
+    if read:
+        return redact_secrets(text)     # word for word: no model to reword it
 
     answer = await contracts.ask_for_synthesis(
         "The user highlighted the text below and said what to do with it. Do "
@@ -246,7 +249,8 @@ async def handle_read_screen(params: dict, llm_response: str, bridge=None) -> st
 
     if params.get("selection"):
         answer = await _answer_about_selection(params["selection"],
-                                               bool(params.get("named")))
+                                               bool(params.get("named")),
+                                               bool(params.get("read")))
         if answer is not None:
             return answer
 

@@ -712,8 +712,10 @@ def pre_route(text: str) -> IntentResult | None:
     chosen = _SELECTION_RE.match(tl_norm)
     if chosen:
         named = any(chosen.group(g) for g in ("named", "named2", "named3"))
-        return IntentResult(intent="read_screen", response=t,
-                            params={"selection": t, "named": named})
+        params = {"selection": t, "named": named}
+        if chosen.group("named3"):
+            params["read"] = True       # the words themselves, not an answer
+        return IntentResult(intent="read_screen", response=t, params=params)
 
     if tl_norm in _SCREEN_PHRASES:
         return IntentResult(intent="read_screen", response=t, params={})
