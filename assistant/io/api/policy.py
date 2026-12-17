@@ -212,6 +212,20 @@ POLICIES: dict[str, ListenerPolicy] = {
         raisable=frozenset(),
         pairable=False,
     ),
+    # The Web Intelligence add-on's WebSocket. Closed for the reasons given
+    # above for `extension`: the add-on is asked questions and never asks
+    # TENKA for anything. It also serves no HTTP at all
+    # (`listeners.SOCKET_ONLY_LISTENERS`). Its own port and token, so that
+    # neither add-on can stand in for the other.
+    "webintel": ListenerPolicy(
+        name="webintel",
+        admin=False,
+        allow_bearer=False,
+        secure_cookie=False,   # plain http on loopback; there is no TLS to require
+        ceiling=frozenset(),
+        raisable=frozenset(),
+        pairable=False,
+    ),
     # The Cloudflare quick tunnel that used to stand here (`quick`) was
     # removed in Milestone 6b, not narrowed: no device could ever
     # authenticate over it. Pairing was refused on it outright (spec §5.5--

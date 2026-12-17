@@ -31,6 +31,7 @@ from .events import (
     EventHub, build_ack_frame, build_error_frame, build_pong_frame,
     build_status_frame, visible_frame,
 )
+from .listeners import SOCKET_ONLY_LISTENERS
 from .pairing import PairCodeStore
 from .policy import effective
 from .raises import RaiseStore
@@ -144,6 +145,13 @@ class HostGate:
                     await send({"type": "http.response.start", "status": 421,
                                 "headers": [(b"content-length", b"0")]})
                     await send({"type": "http.response.body", "body": b""})
+                return
+            # A socket-only listener answers no HTTP at all, so that the
+            # credential-free routes and the UI are not there either.
+            if scope["type"] == "http" and policy_name in SOCKET_ONLY_LISTENERS:
+                await send({"type": "http.response.start", "status": 404,
+                            "headers": [(b"content-length", b"0")]})
+                await send({"type": "http.response.body", "body": b""})
                 return
         await self.app(scope, receive, send)
 
@@ -832,6 +840,23 @@ def create_app(runtime: StudioRuntime, vault: TokenVault, *,
             routine = reason in ("closed", "disconnected")
             logger.log(logging.DEBUG if routine else logging.INFO,
                        f"[DROVER] disconnected: {reason}")
+
+    # ─── the Web Intelligence add-on's socket ───────────────────────────
+    # The second add-on door, closed the same way: no capability, its own
+    # listener, its own token in the `hello` frame. The session itself lives
+    # in `webintel_ws.py`.
+    @app.websocket("/webintel")
+    async def webintel(websocket: WebSocket) -> None:
+        from .webintel_ws import serve_session
+
+        policy = policy_for_scope(websocket.scope, app.state.listener_policies)
+        if policy is None or policy.name != "webintel":
+            # Refused before `accept()`, like `/drover`. A client that has
+            # already hung up makes `close()` raise; there is nothing to report.
+            with suppress(Exception):
+                await websocket.close(code=1008)
+            return
+        await serve_session(websocket)
 
     # FastAPI's schema builder has no representation for a WebSocketRoute --
     # it is skipped entirely, sweep and all. test_api_events.py's own
