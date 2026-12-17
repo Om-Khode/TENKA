@@ -7,6 +7,16 @@ import pytest
 from unittest.mock import patch, MagicMock, AsyncMock, call
 
 
+@pytest.fixture(autouse=True)
+def not_muted(monkeypatch):
+    """The speech path skips synthesis when muted, so this machine's own mute
+    setting must not reach these tests."""
+    from assistant import config
+
+    monkeypatch.setattr(config, "TTS_MUTED", False, raising=False)
+    monkeypatch.setattr(config, "TTS_VOLUME", 1.0, raising=False)
+
+
 async def _token_stream(tokens: list[str]):
     for t in tokens:
         yield t

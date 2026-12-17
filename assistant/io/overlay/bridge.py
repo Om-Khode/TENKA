@@ -72,6 +72,8 @@ MAX_MESSAGES = 200
 DEDUPE_SECS = 30.0
 FLASH_MS = 1200            # Done / Stopped are shown this long
 VOICE_HOLD_MS = 4000       # a spoken exchange stays on screen after it ends
+READ_MS_PER_CHAR = 60      # a reply that was not spoken stays long enough to
+READ_MAX_MS = 60_000       # read: this much per character, up to this
 NOTICE_HOLD_MS = 8000      # a reminder or "done" card stays this long
 SET_DEBOUNCE_MS = 150      # a dragged slider sends at most this often
 DONE_RETRY_MS = 10000      # a Done nobody answered can be pressed again
@@ -346,6 +348,7 @@ class NotchBridge(QObject):
         self.open_url = _open_url
         self.set_clipboard = _set_clipboard
         self._voice = False             # the activity card shows a spoken exchange
+        self._unspoken = False          # no speech since its reply appeared
         self._cards: "OrderedDict[str, dict]" = OrderedDict()
         self._private: dict[str, dict] = {}
         self._notice_seq = 0
@@ -578,6 +581,8 @@ class NotchBridge(QObject):
 
     def _on_status(self, e: dict) -> None:
         self._status = str(e.get("phase", "IDLE"))
+        if self._status == "SPEAKING":
+            self._unspoken = False
         base, label = PHASES.get(self._status, _UNKNOWN_PHASE)
         self._detail = str(e.get("detail") or "")
         step = e.get("step")
@@ -637,6 +642,7 @@ class NotchBridge(QObject):
                 self._messages.remove(i)
             return
         if i < 0:
+            self._unspoken = True           # until SPEAKING says otherwise
             self._messages.append({"who": "tenka", "body": text,
                                    "reply_id": reply_id})
         else:
@@ -644,6 +650,8 @@ class NotchBridge(QObject):
             self._messages.update(i, body=text)
         self._reply = speakable(text) or text
         self._voice = True
+        if self._unspoken:
+            self._collapse_timer.stop()     # its hold is chosen afresh
         self._open_activity()
 
     def _on_notice(self, e: dict) -> None:
@@ -970,7 +978,11 @@ class NotchBridge(QObject):
         elif self._voice:
             if self._phase() in ("ready", "done", "stopped"):
                 if not self._collapse_timer.isActive():
-                    self._collapse_timer.start(VOICE_HOLD_MS)
+                    hold = VOICE_HOLD_MS
+                    if self._unspoken:
+                        hold = max(hold, min(READ_MAX_MS,
+                                             len(self._reply) * READ_MS_PER_CHAR))
+                    self._collapse_timer.start(hold)
             else:
                 self._collapse_timer.stop()
         else:
