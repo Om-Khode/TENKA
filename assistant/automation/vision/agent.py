@@ -157,6 +157,9 @@ class _TaskState:
         self.elements = None          # named controls the planner was shown
         self.press_confirmed: list = []
         self.writes_text: bool = True
+        self.clicked: list = []       # labels a click landed on
+        self.missed: list = []        # labels searched for and not found
+        self.listed: set = set()      # control names read from the named app
 
     def reset(self):
         """Clear all state — called at the start of each task."""
@@ -172,6 +175,9 @@ class _TaskState:
         self.elements = None          # named controls the planner was shown
         self.press_confirmed = []     # this batch's presses: new state read back?
         self.writes_text = True        # may this run put text into a document?
+        self.clicked = []
+        self.missed = []
+        self.listed = set()
 
     # ── cache helpers ──
     def cache_result(self, action_name: str, result: str):
@@ -627,6 +633,9 @@ def keyboard_hotkey(*keys: str, expected_window: str = None) -> str:
             )
     if SAFE_MODE:
         logger.info(f"[AGENT] ACTION: keyboard_hotkey({', '.join(keys)})")
+    refused = target_window.keys_refusal(keys)
+    if refused:
+        return refused
     try:
         global _agent_typing
         _agent_typing = True
@@ -657,6 +666,9 @@ def keyboard_press(key: str, expected_window: str = None) -> str:
             )
     if SAFE_MODE:
         logger.info(f"[AGENT] ACTION: keyboard_press({key})")
+    refused = target_window.keys_refusal(key.split("+"))
+    if refused:
+        return refused
     try:
         global _agent_typing
         _agent_typing = True
@@ -1008,6 +1020,7 @@ def find_and_click_text(text: str) -> str:
     try:
         matches = screen.find_text_on_screen(text)
         if not matches:
+            _task_state.missed.append(text)
             msg = f"find_and_click_text FAILED: \"{text}\" not found on screen"
             logger.warning(f"[AGENT] {msg}")
             return msg
@@ -1017,6 +1030,7 @@ def find_and_click_text(text: str) -> str:
         if refused:
             return refused
         pyautogui.click(x, y)
+        _task_state.clicked.append(text)
         return f"Found and clicked \"{text}\" at ({x}, {y})"
     except Exception as e:
         logger.error(f"[AGENT] find_and_click_text failed: {e}")
@@ -1043,6 +1057,7 @@ def find_and_double_click_text(text: str) -> str:
     try:
         matches = screen.find_text_on_screen(text)
         if not matches:
+            _task_state.missed.append(text)
             msg = f"find_and_double_click_text FAILED: \"{text}\" not found on screen. SUGGESTION: Use keyboard_press(tab) to navigate to first search result, then keyboard_press(enter) to play it."
             logger.warning(f"[AGENT] {msg}")
             return msg
@@ -1052,6 +1067,7 @@ def find_and_double_click_text(text: str) -> str:
         if refused:
             return refused
         pyautogui.doubleClick(x, y)
+        _task_state.clicked.append(text)
         return f"Found and double-clicked \"{text}\" at ({x}, {y})"
     except Exception as e:
         logger.error(f"[AGENT] find_and_double_click_text failed: {e}")
@@ -1059,6 +1075,13 @@ def find_and_double_click_text(text: str) -> str:
 
 
 def _snap_to_ocr(x: int, y: int, search_text: str, radius: int = 250) -> tuple[int, int]:
+    """(x, y) moved onto `search_text` where it can be read on screen, else as
+    given."""
+    return _find_on_screen(x, y, search_text, radius) or (x, y)
+
+
+def _find_on_screen(x: int, y: int, search_text: str,
+                    radius: int = 250) -> Optional[tuple[int, int]]:
     """
     Snap vision-LLM coordinates (x, y) to the OCR-detected text block whose
     text best matches `search_text`.
@@ -1070,7 +1093,7 @@ def _snap_to_ocr(x: int, y: int, search_text: str, radius: int = 250) -> tuple[i
     1/3 of screen width) because multi-word agreement is strong evidence even
     when the LLM coord is far off.
 
-    Returns snapped (x, y) on a confident match, else original (x, y).
+    Returns the block's (x, y) on a confident match, else None.
     """
     from ...io import screen
 
@@ -1090,7 +1113,7 @@ def _snap_to_ocr(x: int, y: int, search_text: str, radius: int = 250) -> tuple[i
     blocks = screen.list_ocr_blocks(min_confidence=0.6) or []
     if not blocks:
         logger.info(f"[AGENT] OCR snap: no OCR blocks for '{search_text}', using LLM coord ({x},{y})")
-        return (x, y)
+        return None
 
     # Hard cap: never snap halfway across the screen, even on multi-word agreement.
     try:
@@ -1110,6 +1133,9 @@ def _snap_to_ocr(x: int, y: int, search_text: str, radius: int = 250) -> tuple[i
             tl = blk["text"].lower().strip()
             if len(sl) >= 4 and (sl in tl or tl in sl):
                 match_count = 1
+        # A short label ("OK", "New") is no word above: it must match whole.
+        if match_count == 0 and blk["text"].lower().strip() == search_text.lower().strip():
+            match_count = 1
         if match_count == 0:
             continue
         dist = ((blk["x"] - x) ** 2 + (blk["y"] - y) ** 2) ** 0.5
@@ -1128,7 +1154,7 @@ def _snap_to_ocr(x: int, y: int, search_text: str, radius: int = 250) -> tuple[i
             f"{radius}px (or {hard_cap}px multi-word) of ({x},{y}) for '{search_text}', "
             f"using LLM coord"
         )
-        return (x, y)
+        return None
 
     # Sort priority: most matched words → longer detected text (placeholder
     # inside an input is longer than the label beside it; prefer the input)
@@ -1166,8 +1192,9 @@ def vision_guided_click(x: int, y: int, text: str, double: bool = False) -> str:
         y = int(y * screen_h)
         logger.info(f"[AGENT] vision_guided_click: converted percentage coords to pixels: ({x},{y})")
 
-    snapped_x, snapped_y = _snap_to_ocr(x, y, text)
-    snap_failed = (snapped_x == x and snapped_y == y)
+    found = _find_on_screen(x, y, text)
+    snapped_x, snapped_y = found or (x, y)
+    snap_failed = found is None
     locate_source = "ocr" if not snap_failed else "llm_coord"
 
     # If OCR snap failed (returned original coords) AND the coordinate is in
@@ -1204,6 +1231,14 @@ def vision_guided_click(x: int, y: int, text: str, double: bool = False) -> str:
         except Exception as e:
             logger.debug(f"[AGENT] gemini bbox locate failed (non-fatal): {e}")
 
+    # A label neither search could find is not clicked where the model guessed:
+    # that spot may be any button. A control with no readable label still is.
+    if snap_failed and len(text.strip()) > 1:
+        logger.warning(f"[AGENT] not clicking a guessed spot for '{text}'")
+        _task_state.missed.append(text)
+        return (f"Failed: could not find \"{text}\" near ({x},{y}), so nothing was "
+                f"clicked. Try find_and_click_text, or report that it is not there.")
+
     action = "double-click" if double else "click"
     if SAFE_MODE:
         logger.info(
@@ -1224,6 +1259,7 @@ def vision_guided_click(x: int, y: int, text: str, double: bool = False) -> str:
             snap_note = f" (Gemini bbox from LLM coord {x},{y})"
         else:
             snap_note = " (no snap, used LLM coord)"
+        _task_state.clicked.append(text)
         return f"{action.capitalize()}ed '{text}' at ({snapped_x},{snapped_y}){snap_note}"
     except Exception as e:
         logger.error(f"[AGENT] vision_guided_click failed: {e}")
@@ -1429,6 +1465,11 @@ def click_element(element_id, name=None) -> str:
         number = 0        # never an id, so it is refused like any unknown one
     logger.info(f"[AGENT] ACTION: click_element(#{number}, \"{name}\")")
     refused = target_window.refusal_for_window(snap.hwnd)
+    if not refused:
+        for element in getattr(snap, "elements", ()):
+            if element.id == number:
+                refused = target_window.close_button_refusal(
+                    *_pct_to_pixels(element.x, element.y))
     if refused:
         return refused
     result = ui_elements.call_on_ui_thread(ui_elements.press, snap, number, name)
@@ -1437,6 +1478,7 @@ def click_element(element_id, name=None) -> str:
     if not result.ok:
         return result.text if result.text.startswith("Failed") else f"Failed: {result.text}"
     _task_state.press_confirmed.append(result.confirmed)
+    _task_state.clicked.append(name)
     return result.text
 
 
@@ -2885,6 +2927,41 @@ def _unconfirmed_reply(remaining) -> str:
     return f"I couldn't confirm that worked: {seen}."
 
 
+# "click the <label> [button]": the only request whose failure is one label.
+_ONE_CLICK_RE = re.compile(
+    r"^\s*(?:please\s+)?(?:click|tap)\s+(?:on\s+)?(?:the\s+)?(.+?)"
+    r"(?:\s+(?:button|link|tab|icon|menu item|menu|checkbox|option))?\s*[.!?]?\s*$",
+    re.IGNORECASE)
+
+
+def _missing_reply(goal: str) -> Optional[str]:
+    """For a request to click one named thing that was looked for and never
+    seen: say that, from what the run recorded. None for any other failure."""
+    app = target_window.target()
+    text = goal
+    if app:
+        text = re.sub(r"^\s*in\s+(?:the\s+)?\S+\s+", "", text, flags=re.IGNORECASE)
+        text = re.sub(r"\s+in\s+(?:the\s+)?\S+\s*$", "", text, flags=re.IGNORECASE)
+    match = _ONE_CLICK_RE.match(text)
+    if not match:
+        return None
+    label = match.group(1).strip(" \"'")
+    if (not label or len(label.split()) > 4
+            or re.search(r",|\b(and|then)\b", label, re.IGNORECASE)):
+        return None
+    whole = re.compile(rf"(?<!\w){re.escape(label)}(?!\w)", re.IGNORECASE)
+
+    def names(found) -> bool:
+        return any(whole.search(str(n)) for n in found)
+
+    if names(_task_state.listed) or names(_task_state.clicked):
+        return None
+    if not (_task_state.listed or names(_task_state.missed)):
+        return None              # it never looked, so it cannot say
+    where = f" in {app}" if app else ""
+    return f"I couldn't find \"{label}\"{where}."
+
+
 def _append_abandoned_suffix(success_text: str) -> str:
     """
     Fix A: append "(couldn't visually confirm: <fields>)" to a success
@@ -3095,6 +3172,8 @@ async def _run_computer_task_inner(
             + "\n\n"
         )
         _task_state.elements = await _read_named_controls()
+        if _task_state.elements and target_window.belongs(_task_state.elements.hwnd):
+            _task_state.listed.update(e.name for e in _task_state.elements.elements)
         if _task_state.elements:
             from ..ui_elements import render
             vision_prompt += (
@@ -3212,7 +3291,7 @@ async def _run_computer_task_inner(
             # Same claim twice with nothing to do: more loops would only repeat
             # it. The planner and the screen check disagree, so say it is not
             # confirmed and what the check saw.
-            msg = _unconfirmed_reply(remaining_context)
+            msg = _missing_reply(goal) or _unconfirmed_reply(remaining_context)
             try:
                 from ... import telemetry as _telemetry
                 _telemetry.mark_action_uncertain("VisionDoneUnconfirmed",
@@ -3481,7 +3560,9 @@ async def _run_computer_task_inner(
         return result_text
 
     remaining = final_check.get("remaining", "")
-    msg = f"I wasn't able to complete that fully. Here's where I got to: {remaining}" if remaining else f"I wasn't able to fully complete: {goal}"
+    msg = _missing_reply(goal) or (
+        f"I wasn't able to complete that fully. Here's where I got to: {remaining}"
+        if remaining else f"I wasn't able to fully complete: {goal}")
     logger.warning(f"[AGENT] {msg}")
     _mark_agent_failure("VisionAgentMaxLoops", (remaining or goal)[:160])
     if tts_func:

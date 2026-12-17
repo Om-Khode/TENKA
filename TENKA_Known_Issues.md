@@ -1108,4 +1108,4 @@ since "on" as often names a website.
 
 **Shape of a fix:** pin the named app's window for the run, and refuse a click that falls outside it or its dialogs.
 
-**Status:** fixed for requests that say "in <app>". Live run 2026-12-16: clicks stayed in the app; no click was aimed outside it, so the refusal itself is covered by tests only. A request that names no app, or two, clicks anywhere as before; so does one whose app has no window yet. Typing and scrolling are not covered.
+**Status:** fixed for requests that say "in <app>". Live run 2026-12-17: a click aimed at another app was refused. The same run then closed the named app itself and clicked in the app behind it; containment now holds after the app closes. A run also no longer closes the named app unless asked (its close button and closing shortcuts; a menu's Exit entry is not covered). Live run 2026-12-17: five closing shortcuts were refused, the app stayed open and the reply named the missing button. A request that names no app, or two, clicks anywhere as before; so does one whose app has no window yet. Typing and scrolling are not covered.
