@@ -37,6 +37,10 @@ def _isolate_environment() -> None:
     # on them. A test that wants the feature turns it on and fakes the driver.
     os.environ["VISION_ELEMENT_LIST_ENABLED"] = "0"
 
+    # Playing a fake sound would turn down the real programs of whoever is
+    # running the tests. A test of that sets its own level and fakes them.
+    os.environ["DUCK_LEVEL"] = "1"
+
     home = tempfile.mkdtemp(prefix="tenka-test-home-")
     atexit.register(shutil.rmtree, home, ignore_errors=True)
     os.environ["USERPROFILE"] = home

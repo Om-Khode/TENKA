@@ -25,6 +25,7 @@ import sounddevice as sd
 
 from ... import config
 from ...core import known_apps, sensitive_input
+from . import ducking
 
 logger = logging.getLogger("stt")
 
@@ -127,6 +128,7 @@ class Recorder:
         # Bumped on every start, so a caller can tell the recording it
         # started from one somebody else started after it.
         self.session = 0
+        self._ducked = None
 
     def start(self):
         """Start recording from the default microphone."""
@@ -151,6 +153,7 @@ class Recorder:
         self._stream.start()
         self.session += 1
         self.is_recording = True
+        self._ducked = ducking.duck()
         _publish_mic(True)
         logger.info("[MIC] Recording started")
         # surface "Listening" in the notch status while mic is open.
@@ -169,6 +172,7 @@ class Recorder:
             logger.warning("Not currently recording")
             return np.array([], dtype="float32")
 
+        ducking.restore(self._ducked)   # first: closing the microphone may fail
         self._stream.stop()
         self._stream.close()
         self._stream = None
@@ -406,6 +410,7 @@ def record_until_silence(
     silence_ts: float | None = None
     start_ts = _time.time()
 
+    ducked = ducking.duck()
     try:
         with sd.InputStream(
             samplerate = config.RECORD_SAMPLE_RATE,
@@ -428,6 +433,8 @@ def record_until_silence(
                         break
     except Exception as e:
         logger.warning(f"record_until_silence error: {e}")
+    finally:
+        ducking.restore(ducked)
 
     if not frames:
         return np.array([], dtype="float32"), 0.0
