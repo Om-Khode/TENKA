@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import os
 import sys
 import threading
 import time
@@ -22,7 +21,7 @@ from ..core.activity import ActivityStore, parse_reading
 from ..core.redact import redact_secrets_strict
 from ..llm.contracts import ask_for_activity
 from .activity_policy import policy_for, stricter
-from .focus_reader import read_focused_control
+from .focus_reader import own_process as _own_process, read_focused_control
 
 logger = logging.getLogger("activity")
 
@@ -39,19 +38,6 @@ def _synthetic_input() -> bool:
         if getattr(sys.modules.get(module), flag, False):
             return True
     return False
-
-
-def _own_process(pid: int) -> bool:
-    """TENKA itself, or a process it started -- the notch, where the person
-    types to TENKA. Never read as activity: that text is TENKA's own input."""
-    me = os.getpid()
-    if pid == me:
-        return True
-    try:
-        import psutil
-        return any(p.pid == me for p in psutil.Process(pid).parents())
-    except Exception:  # noqa: BLE001 -- gone, or not ours to inspect
-        return False
 
 
 def _policy(app: str) -> str:

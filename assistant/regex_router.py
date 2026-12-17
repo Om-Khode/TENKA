@@ -26,6 +26,25 @@ _SCREEN_PHRASES = frozenset({
     "capture screen", "what do you see on my screen",
 })
 
+# "translate this", "summarize the selected text": about the highlighted text.
+# The whole utterance must be that, and only verbs that need words to work on:
+# a fast path gets no second opinion. "that" is left to the classifier, since it
+# usually means her last answer.
+_SELECTION_WHAT = (
+    r"(?:(?P<named>(?:(?:this|that|the|my)\s+)?(?:selected|highlighted)"
+    r"(?:\s+(?:text|part|paragraph|line|word|sentence|code|error|message))?"
+    r"|(?:the\s+|my\s+)?selection)"
+    r"|this(?:\s+(?:text|part|paragraph|line|word|sentence|code|error|message))?)")
+_SELECTION_RE = re.compile(
+    r"^(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?:"
+    r"(?:translate|summari[sz]e|explain|define|rewrite|proofread|rephrase|shorten|simplify)"
+    r"\s+" + _SELECTION_WHAT +
+    r"(?:\s+(?:to|into|in)\s+[a-z]+(?:\s+[a-z]+)?)?"
+    r"|what\s+does\s+" + _SELECTION_WHAT.replace("<named>", "<named2>") + r"\s+mean"
+    r"|read\s+(?:me\s+)?(?P<named3>(?:(?:this|that|the|my)\s+)?(?:selected\s+text|highlighted\s+text|selection))"
+    r")(?:\s+(?:for\s+me|please))*$", re.IGNORECASE)
+
+
 _HIDE_PHRASES = frozenset({
     "hide", "hide yourself", "go away", "disappear",
     "hide for now", "minimize yourself", "hide please",
@@ -689,6 +708,14 @@ def pre_route(text: str) -> IntentResult | None:
     # Use tl_norm so STT-appended terminal punctuation doesn't bypass these.
     if tl_norm in _TIME_PHRASES:
         return IntentResult(intent="get_time", response=t, params={})
+
+    chosen = _SELECTION_RE.match(tl_norm)
+    if chosen:
+        named = any(chosen.group(g) for g in ("named", "named2", "named3"))
+        params = {"selection": t, "named": named}
+        if chosen.group("named3"):
+            params["read"] = True       # the words themselves, not an answer
+        return IntentResult(intent="read_screen", response=t, params=params)
 
     if tl_norm in _SCREEN_PHRASES:
         return IntentResult(intent="read_screen", response=t, params={})

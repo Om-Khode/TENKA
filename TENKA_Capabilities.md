@@ -85,7 +85,7 @@ These are the three-tier automation system plus the supporting tools. Tier escal
 | `browser_action` (via planner) | Playwright-driven website automation — fill forms, click buttons, scrape pages. Used internally by the planner. |
 | `app_action` (via planner) | Terminator-driven native Windows app automation — click buttons, type text, read UI elements via Accessibility Tree. Faster than `computer_task` when an app exposes good UIA. |
 | `computer_task` | Vision-loop fallback for desktop UI when no cheaper tier applies. A few LLM-vision calls per task. One plain key command (scroll down, next tab, go back, press enter) is pressed directly, with no vision loop. The front window's named buttons and fields are read from Windows and clicked by number. |
-| `read_screen` | "What's on my screen?" — captures the screen and describes it. |
+| `read_screen` | "What's on my screen?" — captures the screen and describes it. With text highlighted, "translate this", "summarize this", "explain this" or "what does this mean" work on just that text. |
 | `find_and_click` | "Click the submit button" — finds and clicks a named UI element. A control Windows can name is pressed directly, with no model; other text is read off the screen. |
 | `file_task` | Find, read, list, or open files. Write/move/delete require confirmation. |
 
