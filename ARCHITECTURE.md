@@ -290,7 +290,9 @@ assistant/
                              #   dom_filler, dom_mapper, dom_orchestrator, dom_planner, setup
     vision/                  # Last-resort loop: agent, verifier, todo_classifier, _parsing
     web_intelligence/        # session: asks the Web Intelligence add-on about the one
-                             #   watched tab, and checks every field of the answer
+                             #   watched tab, and checks every field of the answer;
+                             #   gate: what of a found piece may reach a model unasked;
+                             #   explain: search words, search, explanation (no tools)
 
   brain/                     # Coordination: turns, tasks, running plans.
     turn.py                  # The one place a turn's authority is installed
@@ -1053,6 +1055,29 @@ each path and that the window holds that one call.
 
 `at_this_machine` grants nothing. It narrows; a device on the loopback listener has the same
 trust here as everything else on that listener.
+
+**A pending question can be live-only too.** `PendingState(live_only=True)` marks a question
+only the person here may answer, now. A pending answer is not a dispatch, so `live_turn`
+does not reach it: `main.py`'s pending loop skips such a row unless the turn is
+`at_this_machine and not replayed` — the same expression the live dispatch is opened
+with — before ownership is even asked, because a device keeps its principal on every
+listener. `pending_web_snippet` is the first: its yes sends page text to a model.
+
+### 20.6b Page text and model history
+
+`web_intelligence` explain is the one place a watched page's content leaves the PC.
+`automation/web_intelligence/gate.py` passes a piece unasked only when the add-on found the
+file public and the strict secret check leaves the window *around* the piece unchanged;
+anything else waits for the person's yes (`pending_web_snippet`, live-only, 60 s). The
+explaining model has no tools and its output is cleaned text, never parsed; file and line
+in the reply come from the add-on. A reply built from a non-public piece carries no
+explanation (it goes on a private card) and marks the session private.
+
+A reply that carries any page text is saved with `security_skip`
+(`core.private_output.keep_out_of_history`). Every reader that hands recent turns to a
+model drops TENKA's side of such a turn (`storage.repos.memory.for_models`, or its own
+check); the list, and a sweep that fails on a new reader, is
+`tests/test_kept_out_of_history.py`. Refused or skipped turns are dropped the same way.
 
 ### 20.8 Routes 6b adds
 

@@ -85,6 +85,11 @@ instead of beside it as something a caller could ask.
   `actions.execute()` clears it before its first `await`. Never set it around a wider region
   and never set it anywhere else: a task copies its context, so a wider window is a way for
   background work to read as the person asking (`ARCHITECTURE.md` §20.6a).
+- **A live-only question is answered only from here.** `PendingState(live_only=True)` is
+  skipped by `main.py`'s pending loop unless the turn is at this machine and not a replay.
+  Ownership cannot stand in for it. A reply carrying page text calls
+  `private_output.keep_out_of_history()`; a new reader of recent turns that feeds a model
+  must drop such turns' replies (`tests/test_kept_out_of_history.py` fails until it does).
 - **`DANGEROUS_PATTERNS` stays deleted.** Do not reintroduce a word deny-list. If a new
   class of harm needs blocking, the boundary is a capability enforced at dispatch.
 

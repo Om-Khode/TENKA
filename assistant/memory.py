@@ -52,6 +52,12 @@ def get_recent(n: int = 10, session_id: str = "") -> list[dict]:
     return _get_repo().get_recent(n, session_id=session_id)
 
 
+def for_models(turns: list[dict]) -> list[dict]:
+    """`turns` as a model may be shown them: see `storage.repos.memory.for_models`."""
+    from .storage.repos.memory import for_models as _for_models
+    return _for_models(turns)
+
+
 def build_recent_context(
     limit: int = 25, header: str = "RECENT CONVERSATION HISTORY:",
     session_id: str = "", user_only: bool = False,

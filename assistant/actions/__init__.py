@@ -39,7 +39,7 @@ from .recording import (
 from .voice import handle_enroll_voice, handle_forget_voice
 from .browser_extension_setup import handle_browser_extension_setup
 from .browser_tabs import handle_browser_tabs
-from .web_intelligence import handle_web_intelligence
+from .web_intelligence import handle_web_intelligence, handle_pending_web_snippet
 from .camera import (
     handle_pending_camera_settings, handle_camera_look,
     handle_pending_forget_face, handle_meet_face,
@@ -132,6 +132,13 @@ from ..core.offer import OFFER_STATE_TIMEOUT_SECS as _OFFER_STATE_TIMEOUT_SECS
 pending_offer = pending_registry.register(PendingState("proactive_offer",
                                           timeout=_OFFER_STATE_TIMEOUT_SECS,
                                           answers=("yes", "no")))
+# Pieces of a watched page's files that are not public, or may hold a secret,
+# waiting for the person's yes before a model sees them. Live-only: the yes
+# must be said or typed here, now -- never sent from a device, a replay or
+# anything else (`PendingState.live_only`). Holding page text, so short.
+pending_web_snippet = pending_registry.register(PendingState("web_snippet", timeout=60.0,
+                                                answers=("yes", "no"),
+                                                live_only=True))
 
 _destructive_disclosed: bool = False
 

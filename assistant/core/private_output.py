@@ -45,3 +45,48 @@ def mark_private() -> None:
 def session_has_private() -> bool:
     """True once anything private has been read since TENKA started."""
     return _session_private
+
+
+# ─── A turn whose reply must not be replayed to a model ──────────────────────
+# Some replies carry text TENKA did not write -- words from a web page's own
+# files, or the name of a file it loaded. The reply is still shown and saved
+# (it is the person's transcript), but it is saved with `security_skip`, and
+# every reader of recent turns that hands history to a model leaves TENKA's
+# side of such a turn out. `main.py` opens one note per turn and reads it at
+# both places a turn is saved; a handler, however deep, marks it.
+
+class HistoryNote:
+    """Whether the turn in flight asked to be kept out of model history."""
+
+    def __init__(self) -> None:
+        self.kept_out = False
+
+
+# Shared, not copied, for the reason `_watches` is: a mark made in a child
+# task or on another thread reaches the turn that opened the note.
+_history_note: contextvars.ContextVar["HistoryNote | None"] = \
+    contextvars.ContextVar("history_note", default=None)
+
+
+def begin_turn_history() -> "contextvars.Token":
+    """Open the note for one turn. Reset the token when the turn ends."""
+    return _history_note.set(HistoryNote())
+
+
+def end_turn_history(token: "contextvars.Token") -> None:
+    _history_note.reset(token)
+
+
+def keep_out_of_history() -> None:
+    """Save the turn in flight with `security_skip`.
+
+    A no-op outside a turn: nothing saves a conversation row there."""
+    note = _history_note.get()
+    if note is not None:
+        note.kept_out = True
+
+
+def kept_out_of_history() -> bool:
+    """Did anything in the turn in flight ask to be kept out?"""
+    note = _history_note.get()
+    return note is not None and note.kept_out

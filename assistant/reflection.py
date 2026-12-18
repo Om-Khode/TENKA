@@ -429,7 +429,9 @@ def _gather_reflection_context(memory_module) -> str:
             if user.startswith(REPLAY_MARKER):
                 continue
             intent = turn.get("intent", "")
-            response = turn.get("response", "")[:100]
+            # Kept out of model history: the person's words only.
+            response = ("" if turn.get("security_skip")
+                        else (turn.get("response", "") or "")[:100])
             lines.append(f"[{ts[:16]}] ({intent}) User: {user} → {_assistant_name}: {response}")
 
         if not lines:

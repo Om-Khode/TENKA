@@ -47,6 +47,25 @@ _ID_MAP_VERSION = 1
 _MIN_SIMILARITY = 0.25
 
 
+def for_models(turns: list[dict]) -> list[dict]:
+    """`turns` as a model may be shown them.
+
+    A turn saved with `security_skip` keeps the person's words and loses
+    TENKA's reply (`response` becomes ""). Two kinds of turn are marked: one a
+    security control refused or skipped, whose reply may describe something
+    that did not happen (KI-28), and one whose reply carries text TENKA did
+    not write -- a web page's -- which a later prompt must not read as hers
+    (`core.private_output.keep_out_of_history`). The stored row is untouched:
+    the person's own transcript still shows it.
+
+    Every reader that hands recent turns to a model goes through this, or
+    checks `security_skip` itself; `tests/test_kept_out_of_history.py` lists
+    them.
+    """
+    return [({**t, "response": ""} if t.get("security_skip") else t)
+            for t in turns]
+
+
 class MemoryRepo:
     """Conversation, fact, and recording persistence with optional FAISS search."""
 
@@ -476,13 +495,16 @@ class MemoryRepo:
         unscrubbed. This is the last point before the bytes leave the machine.
         """
         try:
-            turns = self.get_recent(limit, session_id=session_id)
+            turns = for_models(self.get_recent(limit, session_id=session_id))
             if not turns:
                 return ""
             lines: list[str] = []
             for t in turns:
                 lines.append(f"User: {redact_secrets_strict(t['user_input'])}")
-                if not user_only:
+                # A turn kept out of model history has no reply here at all,
+                # not an empty one: "Assistant: " would read as her saying
+                # nothing.
+                if not user_only and not t.get("security_skip"):
                     lines.append(f"Assistant: {redact_secrets_strict(t['response'])}")
 
             # Fenced, because both callers put this into a *prompt* and neither
@@ -516,8 +538,7 @@ class MemoryRepo:
         if not rows:
             return f"No conversations found for session '{session_id}'."
         lines = []
-        for row in rows:
-            r = dict(row)
+        for r in for_models([dict(row) for row in rows]):
             lines.append(
                 f"[{r['timestamp']}] User: {r['user_input']}\n"
                 f"  → ({r['intent']}) {r['response']}"
@@ -568,7 +589,7 @@ class MemoryRepo:
             results = [dict(row) for row in rows]
             for r in results:
                 r["similarity_score"] = 0.0
-        return results
+        return for_models(results)
 
     def search_recording_sessions(self, query: str, limit: int = 3) -> list[dict]:
         results = []
@@ -862,7 +883,8 @@ class MemoryRepo:
             results = [dict(row) for row in rows]
             for r in results:
                 r["rrf_score"] = 0.0
-            return results
+            # Search results go to a model (`memory_query`): see `for_models`.
+            return for_models(results)
 
         fused = self._rrf_fuse(semantic_results, fts_results, limit=limit * 2)
         if not fused:
@@ -886,7 +908,7 @@ class MemoryRepo:
         results.sort(key=lambda x: x["rrf_score"], reverse=True)
         final = results[:limit]
         logger.info(f"[MEMORY] Hybrid convos: returning {len(final)}")
-        return final
+        return for_models(final)
 
     # ─── Recording Storage ──────────────────────────────────────────────
 
