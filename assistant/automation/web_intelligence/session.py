@@ -72,6 +72,10 @@ class WatchChanged(WebIntelError):
     """The watch ended or was replaced while it was being read."""
 
 
+class NotWatching(WebIntelError):
+    """Nothing is being watched, so there is nothing to search."""
+
+
 # ─── Checking values from a page ─────────────────────────────────────────────
 
 WATCH_STATES = frozenset({"idle", "recording", "held"})
@@ -250,7 +254,8 @@ def _listing(raw: dict, key: str, shape: Callable[[dict], dict]) -> Listing:
 
 # ─── Asking ──────────────────────────────────────────────────────────────────
 
-async def _call(method: str, timeout: float) -> dict:
+async def _call(method: str, timeout: float,
+                params: "dict | None" = None) -> dict:
     """One call on the live connection. Never a cached answer."""
     from ...io.api.webintel_ws import (
         DroverCallError, DroverDisconnected, current_connection,
@@ -260,7 +265,7 @@ async def _call(method: str, timeout: float) -> dict:
     if conn is None:
         raise NotConnected()
     try:
-        result = await conn.call(method, {}, timeout=timeout)
+        result = await conn.call(method, params or {}, timeout=timeout)
     except DroverCallError as e:
         code = e.code if _is_int(e.code) else proto.Err.INTERNAL
         # The code only. The message is built by the add-on from whatever was
@@ -299,6 +304,134 @@ async def request_list() -> Listing:
     """Every request recorded."""
     return _listing(await _call(proto.Rpc.REQUESTS_LIST, LIST_TIMEOUT_S),
                     "requests", _request)
+
+
+# ─── Searching the recorded files ────────────────────────────────────────────
+
+#: The add-on's own limits (`search.js` `TERMS`), checked here first so a bad
+#: call is never made: it would answer error 1010.
+TERMS_MAX = 8
+TERM_MIN = 3
+TERM_MAX = 80
+#: Up to ten files are fetched again side by side for the public check, each
+#: allowed eight seconds, after the search itself.
+SEARCH_TIMEOUT_S = 45.0
+#: Wider than the add-on's own (snippet 400, plus 200 each side), so an answer
+#: that is longer than promised is refused rather than cut.
+MAX_SNIPPET = 1000
+MAX_SCAN = 2000
+MAX_FILE_NAME = 200
+SKIP_KINDS = ("tooLarge", "binary", "notText", "unfinished")
+#: Why the add-on says a file is not public (`public_check.js`). Anything else
+#: is shown as "not public" and nothing more.
+PUBLIC_REASONS = frozenset({
+    "address not kept in full", "not a script or stylesheet",
+    "no copy of it is held", "not a web address", "address has user info",
+    "address has a query", "address has a long part",
+    "address has a value in it", "local or private host",
+    "loaded from a local or private address", "differs when fetched again",
+    "the watch has ended",
+})
+
+
+def clean_code(value: object, limit: int) -> "str | None":
+    """`value` as text of at most `limit` characters, or `None` if it is not
+    text or is longer. Like `clean_text`, but line breaks and tabs stay, since
+    this is code someone reads, and nothing is cut: a piece of a file that was
+    cut short is not the piece that was checked."""
+    if not isinstance(value, str) or len(value) > limit:
+        return None
+    return "".join(
+        ch if ch in "\n\t" else
+        "?" if unicodedata.category(ch)[0] == "C" or ch in "\u2028\u2029" else ch
+        for ch in value
+    )
+
+
+def valid_terms(terms: object) -> bool:
+    """Would the add-on accept these search terms?"""
+    return (isinstance(terms, (list, tuple)) and 1 <= len(terms) <= TERMS_MAX
+            and all(isinstance(t, str) and TERM_MIN <= len(t) <= TERM_MAX
+                    for t in terms))
+
+
+class SearchReply:
+    """What a search found, as checked.
+
+    `watching` False means the watch ended or never was: never "nothing found".
+    """
+
+    def __init__(self, *, watching: bool, results: "tuple[dict, ...]" = (),
+                 truncated: bool = False, skipped: "dict | None" = None,
+                 unreadable: int = 0) -> None:
+        self.watching = watching
+        self.results = results
+        self.truncated = truncated
+        self.skipped = skipped or {k: 0 for k in SKIP_KINDS}
+        self.unreadable = unreadable
+
+    @property
+    def not_searched(self) -> int:
+        return sum(self.skipped.values())
+
+
+def _positive(value: object) -> "int | None":
+    return value if _is_int(value) and value >= 1 else None
+
+
+def _search_result(raw: object) -> "dict | None":
+    """One place the add-on found, or `None` if any part of it is not the
+    shape promised. A result without a line cannot be cited, and one whose
+    text is not what was checked cannot be shown."""
+    if not isinstance(raw, dict):
+        return None
+    line, column = _positive(raw.get("line")), _positive(raw.get("column"))
+    snippet = clean_code(raw.get("snippet"), MAX_SNIPPET)
+    if line is None or column is None or not snippet:
+        return None
+    reason = raw.get("reason")
+    return {
+        "file_name": clean_text(raw.get("fileName"), MAX_FILE_NAME),
+        "type": clean_type(raw.get("type")),
+        "line": line,
+        "column": column,
+        "snippet": snippet,
+        # Kept as sent, unless it is not text: the secret check reads it, and
+        # a window that was changed on the way is not the window around the
+        # piece. `None` means it could not be checked.
+        "scan_window": (raw["scanWindow"] if isinstance(raw.get("scanWindow"), str)
+                        and len(raw["scanWindow"]) <= MAX_SCAN else None),
+        "raw_snippet": raw.get("snippet"),
+        "public": raw.get("public") is True,
+        "reason": reason if reason in PUBLIC_REASONS else None,
+    }
+
+
+def _search_reply(raw: dict) -> SearchReply:
+    if raw.get("watching") is not True:
+        if raw.get("watching") is False:
+            return SearchReply(watching=False)
+        raise BadReply("search watching")
+    items = raw.get("results")
+    if not isinstance(items, list):
+        raise BadReply("search results")
+    kept = [r for r in (_search_result(i) for i in items) if r is not None]
+    skipped_raw = raw.get("skipped") if isinstance(raw.get("skipped"), dict) else {}
+    return SearchReply(
+        watching=True, results=tuple(kept),
+        truncated=raw.get("truncated") is True,
+        skipped={k: clean_count(skipped_raw.get(k)) for k in SKIP_KINDS},
+        unreadable=len(items) - len(kept))
+
+
+async def search(terms: "list[str] | tuple[str, ...]") -> SearchReply:
+    """The places in the recorded files where `terms` are. Whole files and
+    addresses stay in the add-on; a result is a file name, a line, a short
+    piece of text and a wider window around it for the secret check."""
+    if not valid_terms(terms):
+        raise ValueError("search terms the add-on would refuse")
+    return _search_reply(await _call(proto.Rpc.SEARCH, SEARCH_TIMEOUT_S,
+                                     {"terms": list(terms)}))
 
 
 async def while_watching(

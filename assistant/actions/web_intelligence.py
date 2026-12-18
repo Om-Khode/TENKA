@@ -27,7 +27,12 @@ Modes:
   `requests` — every request recorded.
   `stop`     — stop the watch; the add-on drops what it recorded.
   `undo`     — nothing has been changed, so there is nothing to undo.
-  `explain`  — not built yet; says so.
+  `explain`  — why or where the page does something, from its own files
+               (`automation/web_intelligence/explain.py`). Pieces that are not
+               public, or may hold a secret, go on a private card and reach a
+               model only after the person says yes here (`pending_web_snippet`,
+               answered by `handle_pending_web_snippet`). A reply that carries
+               anything from the page is kept out of model history.
 """
 
 import logging
@@ -45,6 +50,9 @@ MODES = ("setup", "new_token", "status", "failures", "requests", "stop", "undo",
 DETAILS_CARD = "webintel_details"
 STATUS_CARD = "webintel_status"
 TOKEN_CARD = "webintel_token"
+#: The pieces waiting for a yes, and an explanation built from such pieces.
+SNIPPETS_CARD = "webintel_snippets"
+EXPLAIN_CARD = "webintel_explanation"
 
 #: Lines on the details card. The rest are counted, not shown.
 CARD_LINES = 60
@@ -62,8 +70,8 @@ NO_WATCH = ("Nothing is being watched. Press the Web Intelligence button on "
             "the page, choose Watch this tab, then ask again.")
 NOTHING_TO_UNDO = ("Nothing has been changed on any page, so there's nothing "
                    "to undo. Web Intelligence only reads.")
-NOT_BUILT = ("I can't explain how a page works yet; that part isn't built. I "
-             "can list its requests, or the ones that failed.")
+CANT_ASK_NOW = ("Another question is waiting on an answer, so I sent nothing. "
+                "Ask me again after it.")
 UNKNOWN_MODE = ("I can set up Web Intelligence, check the watch, list the "
                 "requests or the failed ones, or stop watching.")
 SEE_CARD = "The list is on a private card in the notch."
@@ -271,6 +279,153 @@ def _show_token(token: str) -> None:
         logger.warning(f"[ACTIONS] web intelligence token card not shown: {type(e).__name__}")
 
 
+# ─── Explain: the reply, the cards, the question waiting for a yes ───────────
+
+def _question(params, llm_response) -> str:
+    """The person's words. The transcription when there is one -- the
+    classifier's `question` is its own paraphrase -- else the parameter."""
+    if isinstance(llm_response, str) and llm_response.strip():
+        return llm_response
+    q = params.get("question") if isinstance(params, dict) else None
+    return q if isinstance(q, str) else ""
+
+
+def _places_card(places) -> str:
+    rows = []
+    for p in places:
+        name = p.name or "(file name kept back)"
+        head = f"{name}, line {p.line}, column {p.column}"
+        if p.reason:
+            head += f"  -- needs your yes: {p.reason}"
+        rows.append(f"{head}\n{p.snippet}")
+    return "\n\n".join(rows)
+
+
+def _drop_held() -> None:
+    """End a question waiting for a yes, and close its card. What it held --
+    page text -- is dropped with it."""
+    import assistant.actions as _act
+    from ..pending import try_clear
+    try_clear(_act.pending_web_snippet)
+    _close(SNIPPETS_CARD)
+
+
+def _deliver(result) -> str:
+    """Do what an explain result asks -- the history mark, the private mark,
+    the cards, the question -- and give its sentence.
+
+    The marks come first, so a reply is never saved without them."""
+    from ..core import private_output
+    if result.from_page:
+        private_output.keep_out_of_history()
+    if result.sent_private:
+        private_output.mark_private()
+    if result.held is not None:
+        import assistant.actions as _act
+        from ..pending import pending_registry, try_arm
+        state = _act.pending_web_snippet
+        # Not while another question is open: whichever row of the pending
+        # loop comes first would take this question's "yes" as its own.
+        if pending_registry.any_active(exclude={state.name}):
+            return CANT_ASK_NOW
+        if not try_arm(state, result.held):
+            return CANT_ASK_NOW
+        _show("Web Intelligence: send this to the model?",
+              _places_card(result.held.places), SNIPPETS_CARD)
+        return result.reply
+    if result.explanation:
+        _show("Web Intelligence: what I found",
+              result.explanation + "\n\n" + _places_card(result.places),
+              EXPLAIN_CARD)
+    elif result.places:
+        _show("Web Intelligence: where it is", _places_card(result.places),
+              DETAILS_CARD)
+    return result.reply
+
+
+async def _run_explain(work) -> str:
+    """Run one explain step under ESC, mapping the add-on's failures to their
+    sentences. A stop between rounds is "Stopped.", never an error string."""
+    import uuid
+    from ..automation.web_intelligence import session as s
+    from ..core.abort import UserAborted, abort
+    from .responses import personality_say
+
+    task_id = f"web_intelligence:{uuid.uuid4().hex[:8]}"
+    abort.register_task(task_id)
+    try:
+        abort.raise_if_aborted()
+        return _deliver(await work())
+    except UserAborted:
+        try:
+            return personality_say("stopped", default="Stopped.")
+        except Exception:
+            return "Stopped."
+    except s.NotWatching:
+        return NO_WATCH
+    except s.NotConnected:
+        return NOT_CONNECTED
+    except s.NoAnswer:
+        return NO_ANSWER
+    except s.WatchChanged:
+        return WATCH_CHANGED
+    except s.AddonError:
+        return ADDON_ERROR
+    except s.BadReply:
+        return BAD_REPLY
+    finally:
+        abort.unregister_task(task_id)
+
+
+async def _explain(question: str) -> str:
+    from ..automation.web_intelligence import explain as ex
+    # A new question replaces one still waiting for a yes.
+    _drop_held()
+    _close(EXPLAIN_CARD)
+    return await _run_explain(lambda: ex.explain(question))
+
+
+
+
+async def handle_pending_web_snippet(text: str) -> "str | None":
+    """Yes or no to "send what's on the private card to the model?".
+
+    Reached only from `main.py`'s pending loop, which lets through only the
+    person who armed it, in a live turn at this machine
+    (`PendingState.live_only`). A yes sends what was held -- if the watch it
+    came from is still the one being watched.
+
+    Consent is the whole reply, never a word in it: the same closed sets an
+    offer is answered from (`pending_handlers._OFFER_ACCEPT`), so "okay open
+    youtube" is a command and "sure is cold today" is small talk. Every
+    answer ends the question. Anything that is not a yes or a no sends
+    nothing and returns None, so the turn goes on with its own words.
+    """
+    import assistant.actions as _act
+    from ..automation.web_intelligence import explain as ex
+    from ..pending import try_clear
+    from .pending_handlers import _OFFER_ACCEPT, _OFFER_DECLINE, _answer_words
+
+    held = _act.pending_web_snippet.payload
+    if held is None:
+        # Lapsed or never asked: the card of a lapsed question goes too.
+        _close(SNIPPETS_CARD)
+        return None
+
+    # Ended before anything is awaited, so a second answer finds nothing.
+    try_clear(_act.pending_web_snippet)
+    _close(SNIPPETS_CARD)
+    words = _answer_words(text)
+    if words in _OFFER_ACCEPT:
+        logger.info("[ACTIONS] web intelligence: the person approved sending")
+        return await _run_explain(lambda: ex.explain_held(held))
+    if words in _OFFER_DECLINE:
+        logger.info("[ACTIONS] web intelligence: the person declined sending")
+        return _deliver(ex.declined(held))
+    logger.info("[ACTIONS] web intelligence: not an answer; nothing sent")
+    return None
+
+
 # ─── Modes ───────────────────────────────────────────────────────────────────
 
 _TOKEN_SHOWN = ("The token is on a private card in the notch, and in TENKA's "
@@ -317,6 +472,9 @@ async def _answer(mode: str) -> str:
             return status_reply(watch)
 
         if mode == "stop":
+            # Whatever was waiting for a yes belongs to the watch being
+            # stopped: dropped first, whether or not the add-on answers.
+            _drop_held()
             if (await s.watch_state())["state"] == "idle":
                 return "Nothing was being watched."
             await s.stop_watch()
@@ -356,7 +514,9 @@ async def handle_web_intelligence(
                      | "requests" | "stop" | "undo" | "explain",
              "question"?: str}
 
-    `question` is for `explain`, which is not built yet, and is not read.
+    `question` is for `explain`. The person's own words are used when the
+    dispatch carries them (`llm_response`, the transcription), and the
+    classifier's `question` only when it does not.
     """
     raw = params.get("mode") if isinstance(params, dict) else None
     mode = raw.strip().lower() if isinstance(raw, str) and raw.strip() else "status"
@@ -370,7 +530,7 @@ async def handle_web_intelligence(
     elif mode == "undo":
         msg = NOTHING_TO_UNDO
     elif mode == "explain":
-        msg = NOT_BUILT
+        msg = await _explain(_question(params, llm_response))
     else:
         msg = await _answer(mode)
 

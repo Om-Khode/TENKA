@@ -36,7 +36,7 @@ Ports 7777/7778 open only with `unity_enabled` true (default false; a stored or 
 | TTS | Kokoro + optional vocal post-processing (pitch shift, EQ, tremolo) |
 | Wake word | openWakeWord (ONNX/TFLite) |
 | Speaker verification | ECAPA-TDNN (SpeechBrain) |
-| Storage | SQLite (single DB, current schema: v25) + FAISS |
+| Storage | SQLite (single DB, current schema: v26) + FAISS |
 | Browser automation | Drover browser extension (any browser) + Playwright (bundled Chromium) fallback |
 | Native automation | Terminator (Rust/PyO3, Windows UI Automation tree) |
 | Vision automation | pyautogui + LLM vision (fallback only) |
@@ -225,7 +225,7 @@ assistant/
     providers/               # base, gemini, groq, cerebras, ollama — self-register on import
 
   storage/                   # Single SQLite connection + per-domain repos. 14 repos.
-    db.py                    # Singleton, WAL mode, versioned migrations (current schema: v25)
+    db.py                    # Singleton, WAL mode, versioned migrations (current schema: v26)
     repos/                   # personality, preference, procedure, settings, shortcut, memory,
                              #   knowledge_graph, schedule, monitor, session, telemetry,
                              #   automation_cache, app_manifest_index
@@ -290,7 +290,9 @@ assistant/
                              #   dom_filler, dom_mapper, dom_orchestrator, dom_planner, setup
     vision/                  # Last-resort loop: agent, verifier, todo_classifier, _parsing
     web_intelligence/        # session: asks the Web Intelligence add-on about the one
-                             #   watched tab, and checks every field of the answer
+                             #   watched tab, and checks every field of the answer;
+                             #   gate: what of a found piece may reach a model unasked;
+                             #   explain: search words, search, explanation (no tools)
 
   brain/                     # Coordination: turns, tasks, running plans.
     turn.py                  # The one place a turn's authority is installed
@@ -400,8 +402,9 @@ Extraction runs after every meaningful turn, gated by noise filters (path/URL-sh
 Schema history: `event_at` + `invalid_at` landed in **v16**; provenance in **v17**;
 `kg_commitments` in **v18**; a facts/conversations FTS trigger fix in **v19**; the
 `security_skip` marker (§20.7) in **v20**; who installed anything that runs later in
-**v21**; tasks in **v22**; telemetry columns in **v23**–**v25**. Migrations are sequential in
-`storage/db.py` — `_migrate_v1` … `_migrate_v25`.
+**v21**; tasks in **v22**; telemetry columns in **v23**–**v25**; the `page_derived` marker
+(§20.6b) in **v26**. Migrations are sequential in `storage/db.py` — `_migrate_v1` …
+`_migrate_v26`.
 
 Helper scripts: `scripts/kg_check.py`, `scripts/kg_probe_cosine.py`, `scripts/kg_wipe.py`.
 
@@ -1053,6 +1056,37 @@ each path and that the window holds that one call.
 
 `at_this_machine` grants nothing. It narrows; a device on the loopback listener has the same
 trust here as everything else on that listener.
+
+**A pending question can be live-only too.** `PendingState(live_only=True)` marks a question
+only the person here may answer, now. A pending answer is not a dispatch, so `live_turn`
+does not reach it: `main.py`'s pending loop skips such a row unless the turn is
+`at_this_machine and not replayed` — the same expression the live dispatch is opened
+with — before ownership is even asked, because a device keeps its principal on every
+listener. `pending_web_snippet` is the first: its yes sends page text to a model.
+
+### 20.6b Page text and model history
+
+`web_intelligence` explain is the one place a watched page's content leaves the PC.
+`automation/web_intelligence/gate.py` passes a piece unasked only when the add-on found the
+file public and the strict secret check leaves the window *around* the piece unchanged;
+anything else waits for the person's yes (`pending_web_snippet`, live-only, 60 s). The
+explaining model has no tools and its output is cleaned text, never parsed; file and line
+in the reply come from the add-on. A reply built from a non-public piece carries no
+explanation (it goes on a private card) and marks the session private.
+
+The yes is the whole reply, from the same closed sets an offer is answered from; anything
+else drops the question and is handled as an ordinary turn. The question is not asked
+while another pending question is open.
+
+A reply that carries any page text is saved `page_derived` (schema v26,
+`core.private_output.keep_out_of_history`) and dropped **whole**, question and reply, from
+every model prompt, summary, memory search and index: one SQL condition,
+`storage.repos.memory.MODEL_VISIBLE`, which `get_recent` applies unless a display of the
+person's own transcript asks otherwise. It is never embedded, never ingested into the
+knowledge graph, never used to resume a suspended plan, and never logged (spoken with
+`private`, logged as a placeholder). `security_skip` keeps its own, older meaning (§20.7).
+The reader list, and sweeps that fail on a new reader or an unfiltered
+`FROM conversations`, are `tests/test_kept_out_of_history.py`.
 
 ### 20.8 Routes 6b adds
 

@@ -65,6 +65,7 @@ from .core.capabilities import Capability
 from .core.offer import REPLAY_MARKER, Replay, offer_prompt
 from .core.redact import redact_secrets
 from .core import sensitive_input
+from .core import private_output as _private_output
 from .io.backup import phrase_shape as _phrase_shape  # noqa: F401 -- registers the detector
 from .io.api import token_shape as _token_shape  # noqa: F401 -- registers the detector
 from .io.esc_monitor import esc_monitor
@@ -1234,6 +1235,9 @@ on exactly that reasoning.
 #   KNOWLEDGE              — approves storing a fact → CHAT_SEND, matching
 #                            `store_memory`.
 #   MONITOR / BACKUP       — `manage_monitor` / `manage_backup` → EXECUTE.
+#   WEBINTEL               — a yes sends pieces of a watched page's files to
+#                            a model → EXECUTE, what `web_intelligence` costs.
+#                            The state is also `live_only`: see the loop.
 #   OFFER                  — answers a proactive offer. Its only effect is to
 #                            replay the offer's `action_text` as this turn
 #                            (`Replay`), which dispatch then charges for what
@@ -1279,6 +1283,7 @@ from .actions import (
     handle_pending_monitor_disambig, handle_pending_backup_confirm_phrase,
     handle_pending_backup_oauth, handle_pending_backup_unlock_phrase,
     handle_pending_backup_restore_phrase, handle_pending_offer,
+    handle_pending_web_snippet,
 )
 from .actions import (
     pending_destructive as _s_destructive,
@@ -1298,6 +1303,7 @@ from .actions import (
     pending_backup_unlock_phrase as _s_backup_unlock_phrase,
     pending_backup_restore_phrase as _s_backup_restore_phrase,
     pending_offer as _s_offer,
+    pending_web_snippet as _s_web_snippet,
 )
 
 _PENDING_HANDLERS = [
@@ -1318,6 +1324,7 @@ _PENDING_HANDLERS = [
     (handle_pending_backup_unlock_phrase, "BACKUP",     "manage_backup",      False, Capability.EXECUTE,        _s_backup_unlock_phrase),
     (handle_pending_backup_restore_phrase, "BACKUP",    "manage_backup",      False, Capability.EXECUTE,        _s_backup_restore_phrase),
     (handle_pending_offer,              "OFFER",        "proactive_offer",    False, Capability.CHAT_SEND,      _s_offer),
+    (handle_pending_web_snippet,        "WEBINTEL",     "web_intelligence",   False, Capability.EXECUTE,        _s_web_snippet),
 ]
 
 
@@ -1682,6 +1689,9 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
     )
     _tracker.latency_stt_ms = stt_ms
     _tracker_token = _telemetry.set_current_tracker(_tracker)
+    # This turn's note of whether it is kept out of model history
+    # (`private_output.keep_out_of_history`). Reset in the `finally` below.
+    _history_token = _private_output.begin_turn_history()
     # The turn's Task, opened at dispatch and closed in the `finally` below.
     # `None` for every turn that never dispatches -- slash commands, teaching,
     # small talk, a policy refusal -- and for a dispatch whose Task could not be
@@ -2421,6 +2431,22 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
             # over-eager sentence to the owner rather than denied traffic, and
             # what she learns is true either way -- somebody else was talking
             # to TENKA while her question was open, and that is worth knowing.
+            # A question only the person at this machine may answer, now:
+            # skipped for anything else -- a device over a tunnel (which keeps
+            # its principal on every listener, so ownership cannot say this),
+            # an offer replay, any source nobody marked as here. The same
+            # `at_this_machine and not replayed` the one live dispatch below
+            # is opened with; a pending answer is not a dispatch, so it is
+            # decided here rather than through `live_turn`.
+            if state.live_only and not (at_this_machine and not replayed):
+                logger.info(f"[{label}] Skipped: answerable only at this "
+                            f"machine, live")
+                if state.active:
+                    # Counted for the owner, exactly as a foreign answer is
+                    # below: somebody not at this machine reached for it.
+                    state.note_foreign_attempt()
+                    _security_skip_this_turn = True
+                continue
             if state.active and not state.owned_by(_principal):
                 logger.warning(
                     f"[{label}] Foreign answer skipped: armed by another "
@@ -2483,7 +2509,10 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                     else:
                         parsed_emotion = "neutral"
                 if source in _LOCAL_SOURCES:
-                    await tts.speak(resp, bridge, emotion=parsed_emotion)
+                    # A reply built from page text is spoken, never logged.
+                    await tts.speak(
+                        resp, bridge, emotion=parsed_emotion,
+                        private=_private_output.kept_out_of_history())
 
                 # A pending handler (e.g. backup restore) can request a
                 # graceful exit. A restore replaces the database at the next
@@ -2505,6 +2534,7 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                 memory.save_turn(
                     _recorded, mem_intent, resp,
                     session_mod.get_current_session_id(),
+                    page_derived=_private_output.kept_out_of_history(),
                 )
                 pending_handled = True
                 pending_response = resp
@@ -2519,7 +2549,11 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
             _tracker.action_outcome = "success"
             # If a planner plan is suspended, resume it now
             from .brain import plan_runner as _plan_runner
-            if _plan_runner.has_suspended_plan():
+            # Not with a reply carrying page text: a plan is a model's input,
+            # and that reply is the page's words (`keep_out_of_history`). The
+            # plan stays suspended for its own question's answer.
+            if (_plan_runner.has_suspended_plan()
+                    and not _private_output.kept_out_of_history()):
                 logger.info("[PLANNER] Resuming suspended plan after interaction")
                 with ui_bus.acting():
                     resume_result = await _plan_runner.resume(pending_response)
@@ -2915,7 +2949,8 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
             except Exception as e:  # never lose a reply to the filter
                 logger.debug(f"[CLAIMS] filter skipped: {e}")
 
-            logger.info(f'Response: "{response_text}"')
+            logger.info(
+                f'Response: "{_private_output.loggable_reply(response_text)}"')
 
         # Step 5: Save conversation turn to memory
         # (Deferred until after Step 6 for streaming — text isn't available yet)
@@ -2949,6 +2984,12 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
             _refused_anywhere = bool(_refused) and isinstance(
                 _refused, (set, frozenset, list, tuple))
             _skip_this_turn = _security_skip_this_turn or _refused_anywhere
+            # A handler that put text it did not write into the reply -- a
+            # web page's -- asked for this turn to be dropped whole from what
+            # later turns hand a model (`private_output.keep_out_of_history`,
+            # schema V26). Separate from `security_skip`, which keeps a turn's
+            # words.
+            _kept_out = _private_output.kept_out_of_history()
             if _refused_anywhere and not _security_skip_this_turn:
                 logger.info(
                     f"[SECURITY] Turn marked security_skip: refusal(s) for "
@@ -2961,6 +3002,7 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                     response=clean_response,
                     session_id=session_id,
                     security_skip=_skip_this_turn,
+                    page_derived=_kept_out,
                 )
             except Exception as e:
                 logger.warning(f"Failed to save conversation turn: {e}")
@@ -2976,7 +3018,7 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
             # replies (web_search, set_reminder, code_executor, store_memory,
             # planner, ...) get skipped — they produce ephemeral output that
             # pollutes the graph.
-            if replayed:
+            if replayed or _kept_out:
                 return
             try:
                 asyncio.create_task(knowledge_graph.ingest_turn(
@@ -3143,7 +3185,8 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                 except Exception as e:  # never lose a reply to the filter
                     logger.debug(f"[CLAIMS] filter skipped: {e}")
 
-                logger.info(f'Response: "{response_text}"')
+                logger.info(f'Response: '
+                            f'"{_private_output.loggable_reply(response_text)}"')
                 _save_turn(response_text)
 
                 # Deferred fact extraction — runs after audio finishes
@@ -3193,7 +3236,10 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                         await tts.speak(spoken_lead(response_text), bridge,
                                         emotion=emotion, publish=False)
                     else:
-                        await tts.speak(response_text, bridge, emotion=emotion)
+                        # A reply built from page text is spoken, never logged.
+                        await tts.speak(
+                            response_text, bridge, emotion=emotion,
+                            private=_private_output.kept_out_of_history())
                     _tracker.latency_tts_ms = int(
                         (_time.monotonic() - _t0_tts) * 1000)
                 await bridge.send_command("set_expression", value="neutral")
@@ -3215,6 +3261,7 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
             _task, _tracker.action_outcome)
         _tracker.save()
         _telemetry.reset_current_tracker(_tracker_token)
+        _private_output.end_turn_history(_history_token)
         # The three authority resets used to sit here. They are `run_turn`'s
         # `finally` now, which runs immediately after this one -- so the
         # window in which they stay installed grew by exactly this block:
@@ -4578,7 +4625,9 @@ async def async_main():
             if sid:
                 rows = memory._get_repo()._db.fetchall(
                     "SELECT user_input, response, session_id, security_skip "
-                    "FROM conversations WHERE session_id = ? ORDER BY id ASC",
+                    # Page-derived turns never reach the summarizer (V26).
+                    "FROM conversations WHERE session_id = ? AND page_derived = 0 "
+                    "ORDER BY id ASC",
                     (sid,),
                 )
                 if rows:

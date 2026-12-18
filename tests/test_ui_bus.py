@@ -634,6 +634,9 @@ def test_only_genuine_yes_no_questions_declare_answers():
         "knowledge_approval": ("yes", "no"),
         "messaging_send": ("yes", "no"),
         "proactive_offer": ("yes", "no"),
+        # The notch is on this PC, and its button arrives as a local chat
+        # turn -- the one kind of answer this live-only question takes.
+        "web_snippet": ("yes", "no"),
     }
 
 

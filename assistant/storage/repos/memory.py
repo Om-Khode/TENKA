@@ -47,6 +47,13 @@ _ID_MAP_VERSION = 1
 _MIN_SIMILARITY = 0.25
 
 
+#: The SQL condition every reader that hands conversation turns to a model
+#: applies: a page-derived turn (Web Intelligence `explain`; schema V26) is
+#: dropped whole, question and reply. `tests/test_kept_out_of_history.py`
+#: lists every reader and fails on a new one.
+MODEL_VISIBLE = "page_derived = 0"
+
+
 class MemoryRepo:
     """Conversation, fact, and recording persistence with optional FAISS search."""
 
@@ -224,7 +231,8 @@ class MemoryRepo:
             placeholder = ",".join(["?"] * len(self._id_map)) if self._id_map else "-1"
             new_rows = self._db.fetchall(
                 f"SELECT id, user_input, response FROM conversations "
-                f"WHERE id NOT IN ({placeholder}) ORDER BY id ASC",
+                f"WHERE id NOT IN ({placeholder}) AND {MODEL_VISIBLE} "
+                f"ORDER BY id ASC",
                 tuple(self._id_map),
             )
             if new_rows:
@@ -366,7 +374,7 @@ class MemoryRepo:
     # ─── Conversation Storage ───────────────────────────────────────────
 
     def save_turn(self, user_input: str, intent: str, response: str, session_id: str,
-                  security_skip: bool = False) -> int:
+                  security_skip: bool = False, page_derived: bool = False) -> int:
         """Persist one conversation turn.
 
         `security_skip` marks a turn a pending-handler control skipped this
@@ -394,26 +402,38 @@ class MemoryRepo:
         # Over-redaction here is unrecoverable -- this is her memory.
         cur = self._db.execute(
             "INSERT INTO conversations "
-            "(timestamp, user_input, intent, response, session_id, security_skip) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
+            "(timestamp, user_input, intent, response, session_id, security_skip, "
+            "page_derived) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (datetime.now().isoformat(), redact_secrets(user_input), intent,
-             redact_secrets(response), session_id, int(security_skip)),
+             redact_secrets(response), session_id, int(security_skip),
+             int(page_derived is True)),
         )
         row_id = cur.lastrowid
         self._db.commit()
         logger.debug(f"[MEMORY] Saved turn: intent={intent}, session={session_id}")
-        self._index_new_turn(row_id, user_input, response)
+        if page_derived is not True:
+            # A page-derived turn is never embedded: the index is a reader.
+            self._index_new_turn(row_id, user_input, response)
         return row_id
 
-    def get_recent(self, n: int = 10, session_id: str = "") -> list[dict]:
+    def get_recent(self, n: int = 10, session_id: str = "",
+                   include_page_derived: bool = False) -> list[dict]:
+        """The last `n` turns, oldest first.
+
+        Page-derived turns are left out unless `include_page_derived` is True,
+        which only a display of the person's own transcript passes: every
+        other caller hands these turns to a model (`MODEL_VISIBLE`)."""
+        visible = "1 = 1" if include_page_derived is True else MODEL_VISIBLE
         if session_id:
             rows = self._db.fetchall(
-                "SELECT * FROM conversations WHERE session_id = ? ORDER BY id DESC LIMIT ?",
+                f"SELECT * FROM conversations WHERE session_id = ? AND {visible} "
+                "ORDER BY id DESC LIMIT ?",
                 (session_id, n),
             )
         else:
             rows = self._db.fetchall(
-                "SELECT * FROM conversations ORDER BY id DESC LIMIT ?", (n,)
+                f"SELECT * FROM conversations WHERE {visible} "
+                "ORDER BY id DESC LIMIT ?", (n,)
             )
         return [dict(row) for row in reversed(rows)]
 
@@ -510,7 +530,8 @@ class MemoryRepo:
 
     def summarize_session(self, session_id: str) -> str:
         rows = self._db.fetchall(
-            "SELECT * FROM conversations WHERE session_id = ? ORDER BY id ASC",
+            f"SELECT * FROM conversations WHERE session_id = ? AND {MODEL_VISIBLE} "
+            "ORDER BY id ASC",
             (session_id,),
         )
         if not rows:
@@ -542,7 +563,8 @@ class MemoryRepo:
                             continue
                         row_id = self._id_map[idx]
                         row = self._db.fetchone(
-                            "SELECT * FROM conversations WHERE id = ?", (row_id,)
+                            f"SELECT * FROM conversations WHERE id = ? "
+                            f"AND {MODEL_VISIBLE}", (row_id,)
                         )
                         if row:
                             res = dict(row)
@@ -561,7 +583,7 @@ class MemoryRepo:
             pattern = f"%{query}%"
             rows = self._db.fetchall(
                 "SELECT * FROM conversations "
-                "WHERE user_input LIKE ? OR response LIKE ? "
+                f"WHERE (user_input LIKE ? OR response LIKE ?) AND {MODEL_VISIBLE} "
                 "ORDER BY id DESC LIMIT ?",
                 (pattern, pattern, limit),
             )
@@ -855,7 +877,7 @@ class MemoryRepo:
             pattern = f"%{query}%"
             rows = self._db.fetchall(
                 "SELECT * FROM conversations "
-                "WHERE user_input LIKE ? OR response LIKE ? "
+                f"WHERE (user_input LIKE ? OR response LIKE ?) AND {MODEL_VISIBLE} "
                 "ORDER BY id DESC LIMIT ?",
                 (pattern, pattern, limit),
             )
@@ -873,7 +895,8 @@ class MemoryRepo:
 
         placeholders = ",".join(["?"] * len(fused_ids))
         rows = self._db.fetchall(
-            f"SELECT * FROM conversations WHERE id IN ({placeholders})",
+            f"SELECT * FROM conversations WHERE id IN ({placeholders}) "
+            f"AND {MODEL_VISIBLE}",
             tuple(fused_ids),
         )
 

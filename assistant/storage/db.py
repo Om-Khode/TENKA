@@ -110,7 +110,7 @@ class Database:
 
     # --- Schema versioning ---
 
-    _LATEST_VERSION = 25
+    _LATEST_VERSION = 26
 
     def _get_version(self) -> int:
         row = self._conn.execute(
@@ -163,6 +163,7 @@ class Database:
             23: self._migrate_v23,
             24: self._migrate_v24,
             25: self._migrate_v25,
+            26: self._migrate_v26,
         }
 
         for v in range(current + 1, self._LATEST_VERSION + 1):
@@ -852,6 +853,31 @@ class Database:
             )
         self._conn.commit()
 
+
+    def _migrate_v26(self) -> None:
+        """V26: `page_derived` marker on conversations.
+
+        A turn whose reply carries text a web page wrote -- Web Intelligence
+        `explain` -- is kept for the person's own transcript and dropped
+        *whole*, question and reply, from everything that hands turns to a
+        model: chat history, the planner's context, memory search, session
+        summaries, reflection, the offer composer and the vector index
+        (`storage.repos.memory.MODEL_VISIBLE`). A page's words must never come
+        back as something she or the person said.
+
+        Separate from `security_skip` (V20) on purpose: that marks a turn a
+        control refused and keeps its words; this one drops everything, and
+        the two must not change each other's meaning.
+
+        NOT NULL DEFAULT 0: every existing row is an ordinary turn.
+        """
+        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(conversations)")}
+        if "page_derived" not in cols:
+            self._conn.execute(
+                "ALTER TABLE conversations ADD COLUMN page_derived "
+                "INTEGER NOT NULL DEFAULT 0"
+            )
+        self._conn.commit()
 
     def _migrate_v25(self) -> None:
         """V25: `task_id` and `final_task_status` on the telemetry row.

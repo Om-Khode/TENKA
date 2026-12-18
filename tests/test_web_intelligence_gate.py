@@ -1,0 +1,215 @@
+"""The gate: what of a watched page's files may reach a model without a yes.
+
+`automation/web_intelligence/gate.py` decides, per place a search found,
+whether it may go to a model as it is. Pinned here, one rule per test:
+
+  - only `public: true` AND a window the strict secret check leaves unchanged
+    passes without a yes;
+  - a secret just outside the piece, inside the window, still asks;
+  - a window that is missing, or does not contain its own piece, asks;
+  - a file name the secret check would change, or that is an address, is
+    withheld; addresses inside text are replaced before anything is sent.
+
+No model, no network, no desktop.
+
+Run with:  py -3.11 -m pytest tests/test_web_intelligence_gate.py -v
+"""
+from __future__ import annotations
+
+import pathlib
+import sys
+
+import pytest
+
+_ROOT = pathlib.Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from assistant.automation.web_intelligence import gate  # noqa: E402
+
+# Inert, hand-written, secret-shaped: the strict redactor takes it out.
+# An obviously fake key, assembled at run time so no key-shaped literal sits
+# in a public repo. The redactor catches it by its `apiKey =` label.
+FAKE_KEY = "NOT" + "REAL" + "-fake-" + "x9" * 6
+SECRET = 'const apiKey = "' + FAKE_KEY + '";'
+PIECE = "function upgradeCost(level) { return baseCost * level; }"
+
+
+def addon_result(**over):
+    """A result as the add-on sends it (`search.js`)."""
+    r = {"fileId": 3, "fileName": "app.js", "type": "script", "line": 12,
+         "column": 5, "snippet": PIECE,
+         "scanWindow": "/* before */\n" + PIECE + "\n/* after */",
+         "public": True, "reason": "public"}
+    r.update(over)
+    return r
+
+
+# ─── needs_approval ──────────────────────────────────────────────────────────
+
+def test_a_public_clean_piece_needs_no_yes():
+    assert gate.needs_approval(addon_result()) is None
+
+
+@pytest.mark.parametrize("public", [False, None, "true", 1])
+def test_anything_but_public_true_needs_a_yes(public):
+    reason = gate.needs_approval(addon_result(public=public))
+    assert reason and gate.NOT_PUBLIC in reason
+
+
+def test_a_secret_just_outside_the_piece_still_needs_a_yes():
+    """The piece itself is clean; the key sits in the margin the add-on adds
+    around it. Checking only the piece would pass it."""
+    window = SECRET + "\n" + PIECE + "\n"
+    result = addon_result(scanWindow=window)
+    assert gate.needs_approval({**result, "scanWindow": result["snippet"]}) is None, \
+        "the piece alone must be clean, or this test proves nothing"
+    reason = gate.needs_approval(result)
+    assert reason and gate.MAY_HOLD_SECRET in reason
+
+
+def test_a_secret_in_the_piece_needs_a_yes():
+    piece = SECRET + " " + PIECE
+    reason = gate.needs_approval(addon_result(snippet=piece, scanWindow=piece))
+    assert reason and gate.MAY_HOLD_SECRET in reason
+
+
+@pytest.mark.parametrize("window", [None, 42, "something else entirely"])
+def test_a_window_that_cannot_be_checked_needs_a_yes(window):
+    """No window, or one that does not contain its own piece: the check never
+    saw the text that would be sent, so it cannot pass it."""
+    reason = gate.needs_approval(addon_result(scanWindow=window))
+    assert reason and gate.NOT_CHECKABLE in reason
+
+
+def test_the_checked_field_names_are_judged_the_same_way():
+    """`session.search` renames the fields; the rule must not change with it."""
+    checked = {"public": True, "raw_snippet": PIECE,
+               "scan_window": SECRET + PIECE, "snippet": PIECE}
+    assert gate.MAY_HOLD_SECRET in gate.needs_approval(checked)
+    checked["scan_window"] = PIECE
+    assert gate.needs_approval(checked) is None
+
+
+def test_both_reasons_are_given_when_both_hold():
+    reason = gate.needs_approval(addon_result(public=False,
+                                              scanWindow=SECRET + PIECE))
+    assert gate.NOT_PUBLIC in reason and gate.MAY_HOLD_SECRET in reason
+
+
+# ─── names and addresses ─────────────────────────────────────────────────────
+
+def test_a_plain_name_is_kept():
+    assert gate.shown_name("app.js") == "app.js"
+    assert gate.shown_name("chunks/") == "chunks/"
+
+
+@pytest.mark.parametrize("name", [
+    "k9F3kq7WbQ2eZvKYlo2C8a9F3kq7WbQ2eZvK.js",   # the secret check changes it
+    "https://cdn.example/app.js",                  # an address
+    "//cdn.example/app.js",
+    "my file.js",                                  # not plain
+    "x" * 81 + ".js",                              # too long
+    "",
+    None,
+    42,
+])
+def test_a_name_that_is_not_plain_or_could_carry_a_secret_is_withheld(name):
+    assert gate.shown_name(name) is None
+
+
+@pytest.mark.parametrize("text", [
+    "fetch('https://api.example/v1/cost?key=1')",
+    'src="//cdn.example/lib.js"',
+    "see www.example.org/help",
+    "ws://localhost:9000/socket",
+])
+def test_addresses_are_replaced_before_anything_is_sent(text):
+    out = gate.without_addresses(text)
+    assert gate.ADDRESS in out
+    assert "://" not in out and "www." not in out and "//cdn" not in out
+
+
+def test_ordinary_code_is_not_mistaken_for_an_address():
+    code = "a = b // 2; // comment\nx.y.z = 3;"
+    assert gate.without_addresses(code) == code
+
+
+@pytest.mark.parametrize("text", [
+    'fetch("api.example.com/v1/orders")',       # host and path, no scheme
+    "see api.example.com/v1 please",            # the same, in a question
+    "cdn.example.net:8443",                     # host and port
+    "load api.example.io/v1/items now",         # host and path, any TLD
+    'const host = "api.example.com";',          # bare host, generic TLD
+    "shop.example.org is down",
+    'fetch("/api/v2/users")',                   # path from the site's root
+    "go('/login?next=1')",
+    "fetch(`/checkout?step=2`)",
+])
+def test_scheme_less_hosts_and_root_paths_are_replaced(text):
+    out = gate.without_addresses(text)
+    assert gate.ADDRESS in out, out
+    for piece in ("example.com", "example.net", "example.org", "example.io/",
+                  "/api/", "/login",
+                  "/checkout"):
+        assert piece not in out, out
+    assert gate.has_address(text)
+
+
+@pytest.mark.parametrize("code", [
+    "this.state.items.map(x => x.id)",
+    "window.location.href",
+    "Math.max(a.b, c.d)",
+    'import x from "./app.js"',
+    'import y from "../lib/util.js"',
+    "a.length / 2",
+    "x.length/2",
+    "config.api.baseUrl",
+    't("cart.items.title")',
+    '"jquery.min.js"',
+    'path.join(dir, "/")',
+    "r = /ab+c/i",
+    "x = cond ? a.b : 80",
+])
+def test_ordinary_code_chains_and_module_paths_are_left_alone(code):
+    assert gate.without_addresses(code) == code
+    assert not gate.has_address(code)
+
+
+@pytest.mark.parametrize("text, why", [
+    ("obj.count/total", "a property divided by a name with no space: scrubbed"),
+])
+def test_the_scrub_errs_toward_scrubbing(text, why):
+    assert gate.ADDRESS in gate.without_addresses(text), why
+
+
+@pytest.mark.parametrize("text", [
+    'const host = "api.example.io";',     # a bare host whose TLD is not generic
+    "api.example.io",
+    "user@example.com",                   # a mail address
+    "fetch(base + '2024/report')",        # a path not from the root
+    "fetch(`${base}/orders`)",            # a path after a template expression
+    "10.0.0.7",                           # a bare IP address
+])
+def test_what_the_address_scrub_still_lets_through(text):
+    """Pinned so the gap is a decision, not a surprise. None of these is sent
+    without the add-on finding the file public and the secret check passing;
+    the person's yes is the control for everything else (design 6.1)."""
+    assert gate.without_addresses(text) == text
+
+
+def test_what_the_model_gets_names_the_file_and_line_and_nothing_else():
+    p = gate.Place(name=None, line=7, column=1,
+                   snippet="load('https://api.example/x')", reason=None)
+    sent = gate.for_model(p)
+    assert "line 7" in sent and "name withheld" in sent
+    assert "://" not in sent
+
+
+def test_place_judges_and_withholds_from_one_checked_result():
+    from assistant.automation.web_intelligence import session
+    checked = session._search_result(addon_result(
+        fileName="k9F3kq7WbQ2eZvKYlo2C8a9F3kq7WbQ2eZvK.js",
+        scanWindow=SECRET + PIECE))
+    p = gate.place(checked)
+    assert p.name is None and p.line == 12 and p.needs_yes

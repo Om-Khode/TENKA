@@ -79,8 +79,16 @@ class PendingState(Generic[T]):
 
     def __init__(self, name: str, timeout: float,
                  sensitive_input: bool = False,
-                 answers: "tuple[str, ...] | None" = None):
+                 answers: "tuple[str, ...] | None" = None,
+                 live_only: bool = False):
         self.name = name
+        # Answerable only by the person at this machine, in a live turn --
+        # never from a device over a tunnel, a replayed offer, or anything
+        # else that is not someone here typing or speaking now. Ownership
+        # cannot say this: a device keeps its principal whichever listener it
+        # reaches. `main.py`'s pending loop skips such a row otherwise, the
+        # way it skips a caller without the row's capability.
+        self.live_only = live_only is True
         # What the notch's buttons may send to answer this question -- the
         # same text the keyboard would. `None`: no card. Only a genuine
         # yes/confirm question declares any; a question whose answer is a

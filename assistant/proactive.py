@@ -246,6 +246,9 @@ def _load_recent_turns(memory_module) -> list[dict]:
         rows = db.execute(
             "SELECT timestamp, user_input, intent, response "
             "FROM conversations WHERE substr(user_input, 1, ?) != ? "
+            # A page-derived turn is the page's words, never the person's
+            # (`storage.repos.memory.MODEL_VISIBLE`).
+            "AND page_derived = 0 "
             "ORDER BY id DESC LIMIT ?",
             # A replayed offer's text is the analyzer's own words: learning
             # it back as user history would let her suggest it to herself.

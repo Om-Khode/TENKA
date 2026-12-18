@@ -44,12 +44,17 @@ def _get_repo() -> "MemoryRepo":
 
 
 def save_turn(user_input: str, intent: str, response: str, session_id: str,
-              security_skip: bool = False) -> int:
-    return _get_repo().save_turn(user_input, intent, response, session_id, security_skip)
+              security_skip: bool = False, page_derived: bool = False) -> int:
+    return _get_repo().save_turn(user_input, intent, response, session_id,
+                                 security_skip, page_derived=page_derived)
 
 
-def get_recent(n: int = 10, session_id: str = "") -> list[dict]:
-    return _get_repo().get_recent(n, session_id=session_id)
+def get_recent(n: int = 10, session_id: str = "",
+               include_page_derived: bool = False) -> list[dict]:
+    """Page-derived turns are left out unless asked for -- only a display of
+    the person's own transcript asks (`storage.repos.memory.MODEL_VISIBLE`)."""
+    return _get_repo().get_recent(n, session_id=session_id,
+                                  include_page_derived=include_page_derived)
 
 
 def build_recent_context(

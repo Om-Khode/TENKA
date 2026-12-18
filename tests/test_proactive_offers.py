@@ -276,7 +276,9 @@ def test_history_loader_omits_accepted_offer_rows(monkeypatch):
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
     conn.execute("CREATE TABLE conversations (id INTEGER PRIMARY KEY, "
-                 "timestamp TEXT, user_input TEXT, intent TEXT, response TEXT)")
+                 "timestamp TEXT, user_input TEXT, intent TEXT, response TEXT, "
+                 # The real table has had it since V26; the loader reads it.
+                 "page_derived INTEGER NOT NULL DEFAULT 0)")
     rows = [("t1", "what time is it", "get_time", "noon"),
             ("t2", f"{REPLAY_MARKER} open the project notes", "computer_task", "ok"),
             ("t3", "thanks", "small_talk", "sure")]

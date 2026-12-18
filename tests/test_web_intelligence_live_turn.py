@@ -655,6 +655,29 @@ def test_the_flag_sweep_sees_a_planted_setter(planted):
     assert any("event_bus.py" in v for v in _live_turn_violations(found))
 
 
+def test_the_re_export_is_reached_only_where_it_is_bound():
+    """`actions/__init__.py` binds the flag as `_live_turn`. The `live_turn`
+    sweep above matches neither `from ..actions import _live_turn` nor
+    `actions._live_turn.set(True)`, so the alias gets its own sweep: only the
+    module that binds it may reach it."""
+    found = _tree_references("_live_turn")
+    assert found, "walked nothing"
+    assert set(found) == {"assistant/actions/__init__.py"}, found
+
+
+@pytest.mark.parametrize("planted", [
+    "from ..actions import _live_turn as f\nf.set(True)\n",
+    "from .. import actions\nactions._live_turn.set(True)\n",
+    "from .. import actions\ngetattr(actions, '_live_turn').set(True)\n",
+])
+def test_the_re_export_sweep_sees_a_planted_setter(planted):
+    kinds, calls = _references(ast.parse(planted), "_live_turn")
+    assert kinds, "the sweep does not see this shape"
+    found = _tree_references("_live_turn")
+    found["assistant/scheduler.py"] = (kinds, calls)
+    assert set(found) != {"assistant/actions/__init__.py"}
+
+
 def test_the_not_live_sites_are_all_still_there():
     """`not_live()` only ever narrows, so a new caller is harmless; losing one
     of these is not. Each is a separate reason a non-live path reads False."""

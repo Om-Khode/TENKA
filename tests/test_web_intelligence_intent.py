@@ -11,11 +11,12 @@ What is pinned here, apart from who may ask (that is
   - **Nothing a page wrote reaches the reply or a log.** The reply is spoken,
     saved and later shown to a model as history; URLs, hosts, header values and
     error strings go to the private card and the console only.
-  - **No model call** in any mode here.
+  - **No model call** in any mode here but `explain`, whose model calls are
+    pinned in `tests/test_web_intelligence_explain.py`.
   - **Counts the add-on left out are said**, and a cancelled request is not
     called a server failure.
-  - `setup` mints a credential and shows it privately; `undo` and `explain`
-    say what is true and touch nothing.
+  - `setup` mints a credential and shows it privately; `undo` says what is
+    true and touches nothing.
 
 Run with:  py -3.11 -m pytest tests/test_web_intelligence_intent.py -v
 """
@@ -501,10 +502,12 @@ def test_undo_changes_nothing_and_says_so(addon, cards):
     assert conn.calls == [] and cards.secrets == []
 
 
-def test_explain_refuses_plainly(addon, cards, no_model):
-    conn = addon()
-    assert ask("explain", question="why does checkout hang") == wi.NOT_BUILT
-    assert conn.calls == [] and no_model == []
+def test_explain_without_a_watch_asks_nothing_of_a_model(addon, cards, no_model):
+    """The rest of explain is `tests/test_web_intelligence_explain.py`."""
+    conn = addon(**{proto.Rpc.WATCH_STATUS: watch("idle")})
+    reply = ask("explain", question="why does checkout hang")
+    assert reply and no_model == []
+    assert proto.Rpc.SEARCH not in conn.methods()
 
 
 def test_an_unknown_mode_is_not_guessed(addon, cards):
@@ -531,7 +534,7 @@ def test_stop_stops_and_closes_the_card(addon, cards):
 
 
 @pytest.mark.parametrize("mode", ["status", "failures", "requests", "stop",
-                                  "undo", "explain", "setup", "new_token"])
+                                  "undo", "setup", "new_token"])
 def test_no_mode_calls_a_model(addon, cards, home, no_model, mode):
     addon(**{proto.Rpc.WATCH_STATUS: watch(),
              proto.Rpc.WATCH_STOP: watch("idle"),
