@@ -19,7 +19,9 @@ Who may ask: only the person at this machine, in a live turn. `actions.execute`
 enforces that (`LIVE_TURN_ONLY`) before this runs; nothing here re-checks it.
 
 Modes:
-  `setup`    — mint the add-on's token and show it privately.
+  `setup`    — show the add-on's token privately; mint one only if none
+               exists, so a misheard request cannot break a working pairing.
+  `new_token`— replace the token; the add-on must be given the new one.
   `status`   — is it connected, and what is being watched.
   `failures` — the requests that failed.
   `requests` — every request recorded.
@@ -35,9 +37,13 @@ from .registry import tool_registry
 
 logger = logging.getLogger("actions")
 
-MODES = ("setup", "status", "failures", "requests", "stop", "undo", "explain")
+MODES = ("setup", "new_token", "status", "failures", "requests", "stop", "undo",
+         "explain")
 
+#: One card per answer, so checking the watch does not replace a list of
+#: failures the person is still reading.
 DETAILS_CARD = "webintel_details"
+STATUS_CARD = "webintel_status"
 TOKEN_CARD = "webintel_token"
 
 #: Lines on the details card. The rest are counted, not shown.
@@ -100,7 +106,7 @@ def _context_sentences(watch: dict, omitted: int, unreadable: int) -> list[str]:
     if left_out:
         said.append(f"{left_out} more {'was' if left_out == 1 else 'were'} "
                     f"left out to keep the reply small.")
-    missed = len(watch["missed_hosts"]) + watch["unreadable_hosts"]
+    missed = len(watch["missed_hosts"]) + watch["unshown_hosts"]
     if missed:
         said.append(
             f"{_plural(missed, 'other site')} on the page "
@@ -200,8 +206,8 @@ def _card_head(watch: dict) -> list[str]:
     if watch["missed_hosts"]:
         lines.append("Not allowed, so not recorded: "
                      + ", ".join(watch["missed_hosts"]))
-    if watch["unreadable_hosts"]:
-        lines.append(f"Not allowed, unreadable names: {watch['unreadable_hosts']}")
+    if watch["unshown_hosts"]:
+        lines.append(f"Not allowed, not named here: {watch['unshown_hosts']} more")
     return lines
 
 
@@ -233,7 +239,7 @@ def requests_card(watch: dict, listing) -> str:
                      + _tail(rows, listing.omitted + listing.unreadable))
 
 
-def _show(title: str, body: str) -> None:
+def _show(title: str, body: str, card_id: str = DETAILS_CARD) -> None:
     """Details to the person only: the notch's private card and the console.
     Never a log line -- the body holds what the page's addresses say."""
     if not body:
@@ -241,7 +247,7 @@ def _show(title: str, body: str) -> None:
     print(f"\n  {title}\n{body}\n")
     try:
         from ..io.ui_bus import ui_bus
-        ui_bus.secret(DETAILS_CARD, "web_intelligence", title, body, [])
+        ui_bus.secret(card_id, "web_intelligence", title, body, [])
     except Exception as e:
         logger.warning(f"[ACTIONS] web intelligence card not shown: {type(e).__name__}")
 
@@ -267,17 +273,36 @@ def _show_token(token: str) -> None:
 
 # ─── Modes ───────────────────────────────────────────────────────────────────
 
-def _setup() -> str:
+_TOKEN_SHOWN = ("The token is on a private card in the notch, and in TENKA's "
+                "console. It works only from this machine, and it lets the "
+                "add-on answer my questions; it can't make me do anything.")
+
+
+def _setup(*, replace: bool) -> str:
+    """Show the token, minting one only when there is none or when asked to
+    replace it.
+
+    `setup` never replaces: minting disconnects an add-on that is already
+    paired, and a request misheard as setup should cost nothing.
+    `new_token` is the one way to replace it, the way running setup again
+    replaces the browser extension's.
+    """
     from ..io.api import webintel_ws
+    existing = None if replace else webintel_ws.read_token()
+    if existing:
+        _show_token(existing)
+        return (f"{_INSTALL_STEPS}\n\nThis is the token you already have, so a "
+                f"connected add-on stays connected. {_TOKEN_SHOWN} Ask for a new "
+                f"Web Intelligence token to replace it.")
     try:
         token = webintel_ws.mint_token()
     except Exception as e:
         logger.warning(f"[ACTIONS] web intelligence token mint failed: {type(e).__name__}")
         return "Couldn't create the add-on's token. See logs."
     _show_token(token)
-    return (f"{_INSTALL_STEPS}\n\nThe token is on a private card in the notch, "
-            f"and in TENKA's console. It works only from this machine, and it "
-            f"lets the add-on answer my questions; it can't make me do anything.")
+    lead = ("A new token replaces the old one, so paste it into the add-on "
+            "again.\n\n" if replace else "")
+    return f"{lead}{_INSTALL_STEPS}\n\n{_TOKEN_SHOWN}"
 
 
 async def _answer(mode: str) -> str:
@@ -287,7 +312,8 @@ async def _answer(mode: str) -> str:
         if mode == "status":
             watch = await s.watch_state()
             if watch["state"] != "idle":
-                _show("What the add-on is watching", "\n".join(_card_head(watch)))
+                _show("What the add-on is watching",
+                      "\n".join(_card_head(watch)), STATUS_CARD)
             return status_reply(watch)
 
         if mode == "stop":
@@ -295,6 +321,7 @@ async def _answer(mode: str) -> str:
                 return "Nothing was being watched."
             await s.stop_watch()
             _close(DETAILS_CARD)
+            _close(STATUS_CARD)
             return "Stopped. The add-on dropped what it recorded."
 
         reader = s.failures if mode == "failures" else s.request_list
@@ -323,9 +350,11 @@ async def _answer(mode: str) -> str:
 async def handle_web_intelligence(
     params: dict, llm_response: str = "", bridge=None, **kwargs
 ) -> str:
-    """
-    params: {"mode": "setup" | "status" | "failures" | "requests" | "stop"
-                     | "undo" | "explain", "question"?: str}
+    """Answers questions about one browser tab the person chose to watch.
+
+    params: {"mode": "setup" | "new_token" | "status" | "failures"
+                     | "requests" | "stop" | "undo" | "explain",
+             "question"?: str}
 
     `question` is for `explain`, which is not built yet, and is not read.
     """
@@ -336,8 +365,8 @@ async def handle_web_intelligence(
 
     if mode not in MODES:
         msg = UNKNOWN_MODE
-    elif mode == "setup":
-        msg = _setup()
+    elif mode in ("setup", "new_token"):
+        msg = _setup(replace=mode == "new_token")
     elif mode == "undo":
         msg = NOTHING_TO_UNDO
     elif mode == "explain":

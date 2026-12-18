@@ -33,6 +33,7 @@ import contextvars
 import pathlib
 import sys
 import threading
+import warnings
 
 import pytest
 
@@ -496,6 +497,120 @@ def test_nothing_else_in_the_tree_sets_the_flag_true():
     src = (_ROOT / "assistant" / "actions" / "__init__.py").read_text(encoding="utf-8")
     assert "_live_turn.set(False)" in src
     assert src.count("_live_turn.set(") == 1
+
+
+def _references(tree: ast.AST, name: str) -> "tuple[list[str], int]":
+    """Every way a module can reach `name`, and how many calls it makes.
+
+    Reached: an import of it (under any alias), an attribute of that name
+    (`principal.live_dispatch`), a bare name, or the string itself
+    (`getattr(principal, "live_dispatch")`). Calls: to the name, to any alias
+    it was imported under, or to the attribute.
+    """
+    aliases = {name}
+    kinds: list[str] = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.alias) and n.name.split(".")[-1] == name:
+            aliases.add(n.asname or name)
+            kinds.append("import")
+        elif isinstance(n, ast.Attribute) and n.attr == name:
+            kinds.append("attribute")
+        elif isinstance(n, ast.Constant) and n.value == name:
+            kinds.append("string")
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name:
+            kinds.append("definition")
+    calls = 0
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call):
+            f = n.func
+            if (isinstance(f, ast.Name) and f.id in aliases) or (
+                    isinstance(f, ast.Attribute) and f.attr == name):
+                calls += 1
+    names = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id in aliases]
+    kinds += ["name"] * len(names)
+    return kinds, calls
+
+
+def _tree_references(name: str) -> "dict[str, tuple[list[str], int]]":
+    found = {}
+    walked = 0
+    for path in (_ROOT / "assistant").rglob("*.py"):
+        walked += 1
+        # Other modules' own escape-sequence warnings are not this test's.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SyntaxWarning)
+            warnings.simplefilter("ignore", DeprecationWarning)
+            tree = ast.parse(path.read_text(encoding="utf-8-sig"))
+        kinds, calls = _references(tree, name)
+        if kinds or calls:
+            found[path.relative_to(_ROOT).as_posix()] = (kinds, calls)
+    assert walked > 100, f"walked {walked} files"
+    return found
+
+
+def _live_dispatch_violations(found: "dict[str, tuple[list[str], int]]") -> list[str]:
+    """What is wrong with where `live_dispatch` is reachable from. Empty when
+    it is defined in `core/principal.py` and called once, from main.py, and
+    reached from nowhere else."""
+    bad = []
+    for path, (kinds, calls) in found.items():
+        if path == "assistant/core/principal.py":
+            if calls or kinds != ["definition"]:
+                bad.append(f"{path}: {kinds}, {calls} call(s)")
+        elif path == "assistant/main.py":
+            if calls != 1:
+                bad.append(f"{path}: {calls} calls, expected exactly 1")
+        else:
+            bad.append(f"{path}: reaches live_dispatch ({kinds}, {calls} call(s))")
+    if "assistant/core/principal.py" not in found:
+        bad.append("the definition moved")
+    if "assistant/main.py" not in found:
+        bad.append("main.py no longer sets the flag")
+    return bad
+
+
+def test_only_main_py_ever_sets_the_flag_true():
+    """`live_dispatch(...)` is the one way to make `live_turn` True. A second
+    caller anywhere -- the scheduler, the event bus, a handler -- would make
+    background work read as the person asking, and the main.py-only AST test
+    above would not see it."""
+    found = _tree_references("live_dispatch")
+    assert found, "walked nothing"
+    assert _live_dispatch_violations(found) == []
+
+
+@pytest.mark.parametrize("planted", [
+    "from .core.principal import live_dispatch\nwith live_dispatch(True):\n    pass\n",
+    "from .core.principal import live_dispatch as ld\nwith ld(True):\n    pass\n",
+    "from .core import principal\nwith principal.live_dispatch(True):\n    pass\n",
+    "from .core import principal\nf = getattr(principal, 'live_dispatch')\n",
+])
+def test_the_sweep_sees_a_planted_caller(planted):
+    """The sweep is only evidence if it catches one. Each shape planted in a
+    module other than main.py must be reported."""
+    found = _tree_references("live_dispatch")
+    kinds, calls = _references(ast.parse(planted), "live_dispatch")
+    assert kinds or calls
+    found["assistant/scheduler.py"] = (kinds, calls)
+    assert any("scheduler.py" in v for v in _live_dispatch_violations(found))
+
+
+def test_a_second_call_in_main_is_caught():
+    found = _tree_references("live_dispatch")
+    kinds, calls = found["assistant/main.py"]
+    found["assistant/main.py"] = (kinds, calls + 1)
+    assert _live_dispatch_violations(found)
+
+
+def test_the_not_live_sites_are_all_still_there():
+    """`not_live()` only ever narrows, so a new caller is harmless; losing one
+    of these is not. Each is a separate reason a non-live path reads False."""
+    found = _tree_references("not_live")
+    assert found, "walked nothing"
+    callers = {path for path, (_, calls) in found.items() if calls}
+    assert {"assistant/brain/turn.py", "assistant/actions/planner/executor.py",
+            "assistant/brain/plan_runner.py",
+            "assistant/procedure_executor.py"} <= callers, callers
 
 
 @pytest.mark.asyncio

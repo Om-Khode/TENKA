@@ -90,6 +90,7 @@ SHOWN_HEADERS = ("location", "retry-after", "www-authenticate", "content-type")
 
 MAX_URL = 2000
 MAX_HEADER = 200
+#: Host names shown. Beyond this they are counted, not listed.
 MAX_HOSTS = 100
 
 # The add-on's own host grammar (`hosts.js`), checked again on this side.
@@ -157,11 +158,16 @@ def clean_count(value: object) -> int:
 
 
 def _hosts(value: object) -> "tuple[tuple[str, ...], int]":
-    """The readable hosts, and how many were not."""
+    """The hosts that may be shown, and how many others there were.
+
+    The second number counts every entry not shown -- unreadable, or past
+    `MAX_HOSTS` -- so the two together are the add-on's real total and a
+    spoken count is never capped into a wrong one.
+    """
     if not isinstance(value, list):
         return (), 0
     kept = [h for h in (clean_host(v) for v in value[:MAX_HOSTS]) if h]
-    return tuple(kept), min(len(value), MAX_HOSTS) - len(kept)
+    return tuple(kept), len(value) - len(kept)
 
 
 def _watch(raw: dict) -> dict:
@@ -169,7 +175,7 @@ def _watch(raw: dict) -> dict:
     if state not in WATCH_STATES:
         raise BadReply("watch state")
     granted, _ = _hosts(raw.get("grantedHosts"))
-    missed, unreadable = _hosts(raw.get("missedHosts"))
+    missed, unshown = _hosts(raw.get("missedHosts"))
     started = raw.get("startedAt")
     if not (isinstance(started, (int, float)) and not isinstance(started, bool)
             and math.isfinite(started) and started >= 0):
@@ -180,7 +186,7 @@ def _watch(raw: dict) -> dict:
         "started_at": started,
         "granted_hosts": granted,
         "missed_hosts": missed,
-        "unreadable_hosts": unreadable,
+        "unshown_hosts": unshown,
     }
 
 
@@ -274,7 +280,7 @@ async def _call(method: str, timeout: float) -> dict:
 async def watch_state() -> dict:
     """What the add-on is watching: `state` (`idle`, `recording`, `held`),
     `page_url`, `started_at`, `granted_hosts`, `missed_hosts` and
-    `unreadable_hosts`."""
+    `unshown_hosts` (missed hosts not named: unreadable, or past the cap)."""
     return _watch(await _call(proto.Rpc.WATCH_STATUS, STATUS_TIMEOUT_S))
 
 
@@ -310,6 +316,10 @@ async def while_watching(
         return before, None
     listing = await read()
     after = await watch_state()
-    if after["state"] == "idle" or after["started_at"] != before["started_at"]:
+    # The start time is the watch's identity. One that did not parse cannot
+    # show the watch was not replaced, so it counts as changed rather than
+    # as two equal `None`s.
+    if (after["state"] == "idle" or before["started_at"] is None
+            or after["started_at"] != before["started_at"]):
         raise WatchChanged()
     return after, listing

@@ -190,7 +190,8 @@ TRANSIENT_AUTHORITY: frozenset[str] = frozenset({
 # from this set is governed by the two tables above alone.
 
 LIVE_TURN_ONLY: frozenset[str] = frozenset({
-    # Answers from what a browser tab loaded. What it reads comes from a web
-    # page, so nothing a page, a model or a stored trigger says may cause it.
+    # Answers from what a browser tab loaded. Nothing a page, a model, a plan
+    # or a background trigger says may cause it. The person speaking a
+    # shortcut of their own, live, counts as asking: it is their words, now.
     "web_intelligence",
 })

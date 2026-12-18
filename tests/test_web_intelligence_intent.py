@@ -235,6 +235,41 @@ def test_an_unreadable_listing_is_not_guessed_at(addon, cards, bad):
     assert ask("failures") == wi.BAD_REPLY
 
 
+def test_an_unreadable_start_time_counts_as_a_changed_watch(addon, cards):
+    """The start time is the watch's identity. Two that did not parse are two
+    `None`s, which would compare equal and hide a replaced watch."""
+    addon(**{proto.Rpc.WATCH_STATUS: [watch(started="soon"), watch(started="later")],
+             proto.Rpc.REQUESTS_FAILURES: {"failures": [
+                 {"url": "https://a.example/x", "status": 500}], "omitted": 0}})
+    assert ask("failures") == wi.WATCH_CHANGED
+
+
+def test_the_real_number_of_missed_hosts_is_said(addon, cards):
+    """The add-on can report more hosts than are named; the spoken count is
+    the add-on's total, not the cap."""
+    addon(**{proto.Rpc.WATCH_STATUS: watch(
+        missed=[f"h{i}.example" for i in range(150)])})
+    reply = ask("status")
+    assert "150 other sites" in reply
+    body = cards.secrets[-1]["body"]
+    assert "h99.example" in body and "h100.example" not in body
+    assert "50 more" in body
+
+
+def test_status_does_not_replace_the_failures_card(addon, cards):
+    addon(**{proto.Rpc.WATCH_STATUS: watch(),
+             proto.Rpc.REQUESTS_FAILURES: _failures(_f(status=500))})
+    ask("failures")
+    ask("status")
+    ids = [c["id"] for c in cards.secrets]
+    assert ids == [wi.DETAILS_CARD, wi.STATUS_CARD]
+
+
+def test_the_handler_describes_itself_in_one_plain_sentence():
+    first = (wi.handle_web_intelligence.__doc__ or "").strip().splitlines()[0]
+    assert first.endswith(".") and "params" not in first and len(first) < 100
+
+
 @pytest.mark.parametrize("after", [watch("idle"), watch(started=2000)])
 def test_a_watch_that_changed_while_read_is_not_reported(addon, cards, after):
     """status, list, status: a list read across two watches belongs to
@@ -381,7 +416,7 @@ def test_the_card_carries_no_control_or_direction_characters(addon, cards):
     assert "set-cookie" not in body
     # The bad host names are counted, not shown.
     assert "bad" not in body.split("Not allowed, so not recorded:")[-1].split("\n")[0]
-    assert "unreadable names: 2" in body
+    assert "not named here: 2 more" in body
 
 
 def test_a_bad_error_string_becomes_network_error(addon, cards):
@@ -441,6 +476,25 @@ def test_setup_mints_and_shows_the_token_privately(home, cards, capsys, caplog):
     assert "Connect" in reply
 
 
+def test_setup_again_shows_the_same_token_and_keeps_the_pairing(home, cards):
+    """A request misheard as setup must not disconnect a paired add-on."""
+    first = webintel_ws.mint_token(home)
+    reply = ask("setup")
+    assert webintel_ws.read_token(home) == first, "setup replaced a working token"
+    assert cards.secrets[-1]["body"] == first
+    assert first not in reply
+    assert "already have" in reply
+
+
+def test_new_token_is_the_one_way_to_replace_it(home, cards):
+    first = webintel_ws.mint_token(home)
+    reply = ask("new_token")
+    second = webintel_ws.read_token(home)
+    assert second and second != first
+    assert cards.secrets[-1]["body"] == second
+    assert second not in reply and "paste it into the add-on again" in reply
+
+
 def test_undo_changes_nothing_and_says_so(addon, cards):
     conn = addon()
     assert ask("undo") == wi.NOTHING_TO_UNDO
@@ -475,7 +529,7 @@ def test_stop_stops_and_closes_the_card(addon, cards):
 
 
 @pytest.mark.parametrize("mode", ["status", "failures", "requests", "stop",
-                                  "undo", "explain", "setup"])
+                                  "undo", "explain", "setup", "new_token"])
 def test_no_mode_calls_a_model(addon, cards, home, no_model, mode):
     addon(**{proto.Rpc.WATCH_STATUS: watch(),
              proto.Rpc.WATCH_STOP: watch("idle"),
