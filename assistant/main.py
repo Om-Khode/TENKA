@@ -261,6 +261,7 @@ class _StudioDispatch:
                      issued: "frozenset[Capability] | None" = None,
                      raisable: "frozenset[Capability] | None" = None,
                      ceiling: "frozenset[Capability] | None" = None,
+                     at_this_machine: bool = False,
                      ) -> tuple[str, str, bool, str]:
         if self._busy:
             return ("", "", False, "busy")
@@ -290,9 +291,17 @@ class _StudioDispatch:
         # two of the three would let that gate read an empty ceiling as
         # "holds nothing durably" and refuse every install on every
         # transport -- including the operator's own. Missing means missing.
+        raise_context = None
         if issued is not None and raisable is not None and ceiling is not None:
             raise_context = _actions_module.RaiseContext(
                 issued=issued, raisable=raisable, ceiling=ceiling)
+        # A 6th slot only when the route said the request arrived on the
+        # loopback-only `local` listener (`_at_this_machine_for_item`). Absent
+        # means "not at this machine", so every older shape keeps meaning that.
+        if at_this_machine is True:
+            _input_queue.put(("studio", text, grants, principal, raise_context,
+                              True))
+        elif raise_context is not None:
             _input_queue.put(("studio", text, grants, principal, raise_context))
         else:
             _input_queue.put(("studio", text, grants, principal))
@@ -1533,7 +1542,8 @@ async def process_text_from_queue(source: str, transcription: str, bridge: Unity
                                   stt_ms: int | None = None,
                                   grants: "frozenset[Capability] | None" = None,
                                   principal: "str | None" = None,
-                                  raise_context: "_actions_module.RaiseContext | None" = None):
+                                  raise_context: "_actions_module.RaiseContext | None" = None,
+                                  at_this_machine: bool = False):
     """Install this turn's authority, then run the pipeline under it.
 
     The three contextvars used to be installed here by hand, in a sequence
@@ -1569,6 +1579,12 @@ async def process_text_from_queue(source: str, transcription: str, bridge: Unity
     degrades rather than refuses -- `_refuse` falls back to its original,
     generic sentence when no context was ever installed. `_raise_context_for_item`
     decides for a queued item.
+
+    `at_this_machine` says the person asking is at this machine (voice, the
+    console, Studio on the loopback listener). It is not authority: it decides
+    only whether the turn's one dispatch may read as live
+    (`core.principal.live_turn`). Default False; `_at_this_machine_for_item`
+    decides for a queued item.
     """
     from .brain.turn import run_turn as _run_turn
 
@@ -1579,14 +1595,16 @@ async def process_text_from_queue(source: str, transcription: str, bridge: Unity
     # A question armed in this turn is asked by this turn's reply or not at
     # all; it may not borrow another turn's (`UiBus.turn`).
     async def _work():
-        result = await _turn_pipeline(source, transcription, bridge, stt_ms)
+        result = await _turn_pipeline(source, transcription, bridge, stt_ms,
+                                      at_this_machine=at_this_machine)
         if not isinstance(result, Replay):
             return result
         # An accepted offer: the same turn again, now with the offered text,
         # under the authority already installed -- never a fresh install, and
-        # never more than once.
+        # never more than once. Never live: the words are the model's, so
+        # what they ask for is not something the person named.
         again = await _turn_pipeline(source, result.text, bridge, None,
-                                     replayed=True)
+                                     replayed=True, at_this_machine=False)
         if isinstance(again, Replay):
             logger.warning("[OFFER] A replayed turn asked to replay again; dropped")
             return None
@@ -1610,7 +1628,8 @@ async def process_text_from_queue(source: str, transcription: str, bridge: Unity
 
 
 async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
-                         stt_ms: int | None = None, replayed: bool = False):
+                         stt_ms: int | None = None, replayed: bool = False,
+                         at_this_machine: bool = False):
     """
     Run Intent → Policy → Action/LLM → TTS → Unity animations
 
@@ -2829,12 +2848,21 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
             _task = _task_store.begin(intent_result.intent, source)
             _tracker.task_id = _task.task_id if _task else None
             _t0_action = _time.monotonic()
-            response_text = await execute_action(
-                intent_result.intent,
-                intent_result.params,
-                llm_response=transcription,
-                bridge=bridge,
-            )
+            # The one dispatch the person asked for. `live_turn` is True only
+            # across this call, and `execute()` clears it before its first
+            # await, so nothing scheduled anywhere can copy it -- see
+            # `core/principal.py:live_turn`. The planner branch above is
+            # deliberately outside it: a plan's steps are not named by anyone.
+            # `tests/test_web_intelligence_live_turn.py` pins that this `with`
+            # holds this call and nothing else.
+            from .core.principal import live_dispatch as _live_dispatch
+            with _live_dispatch(at_this_machine and not replayed):
+                response_text = await execute_action(
+                    intent_result.intent,
+                    intent_result.params,
+                    llm_response=transcription,
+                    bridge=bridge,
+                )
             _tracker.latency_action_ms = int((_time.monotonic() - _t0_action) * 1000)
             _tracker.action_dispatched = intent_result.intent
             # Don't clobber anything a handler reported for itself.
@@ -3299,6 +3327,27 @@ def _raise_context_for_item(item: tuple) -> "_actions_module.RaiseContext | None
     return None
 
 
+def _at_this_machine_for_item(item: tuple) -> bool:
+    """Was this queued item asked for by a person at this machine?
+
+    What `core.principal.live_turn` is set from, for the one dispatch the turn
+    makes (`live_dispatch` in `_turn_pipeline`). Decided the way
+    `_principal_for_item` decides, by allow-list:
+
+    - Local sources ("stt", "chat") are the person here: True.
+    - Studio is True only when its sixth slot is `True` itself, which
+      `_StudioDispatch.submit` writes only when `routes/chat.py` saw the
+      request arrive on the loopback-only `local` listener. A tunnel device,
+      raised or not, never has it.
+    - Any other source -- one nobody has added yet -- is False.
+    """
+    if item[0] in _LOCAL_SOURCES:
+        return True
+    if item[0] == "studio":
+        return len(item) > 5 and item[5] is True
+    return False
+
+
 async def _process_one_queued_item(item: tuple, bridge: UnityBridge) -> None:
     """Handle exactly one item already pulled off `_input_queue`.
 
@@ -3340,7 +3389,8 @@ async def _process_one_queued_item(item: tuple, bridge: UnityBridge) -> None:
     try:
         await process_text_from_queue(source, text, bridge, stt_ms=stt_ms,
                                       grants=grants, principal=principal,
-                                      raise_context=raise_context)
+                                      raise_context=raise_context,
+                                      at_this_machine=_at_this_machine_for_item(item))
     finally:
         _publish_turn_status(source, StatusPhase.IDLE)
         if source == "studio" and _studio_dispatch is not None:

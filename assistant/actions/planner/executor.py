@@ -10,6 +10,7 @@ import logging
 import re
 
 from ...core import private_output
+from ...core.principal import not_live
 from ...core.step_params import build_step_params
 
 logger = logging.getLogger("planner")
@@ -350,7 +351,10 @@ async def execute_step(
             # Snapshot pending states BEFORE the step runs
             pending_before = _snapshot_pending_states()
 
-            with private_output.watching() as watch:
+            # `not_live()`: a step the plan chose is not one the person named,
+            # so it never reads as a live request (`core/principal.py`).
+            # `_from_planner=True` is the second, separate reason it cannot.
+            with private_output.watching() as watch, not_live():
                 try:
                     result = await _actions_mod.execute(
                         intent=step.tool,

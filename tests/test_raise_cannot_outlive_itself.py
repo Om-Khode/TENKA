@@ -333,7 +333,12 @@ async def test_dispatch_allows_a_durable_install(turn, intent, monkeypatch):
     monkeypatch.setattr(actions.tool_registry, "get",
                         lambda _i: (lambda *a, **k: ran.append(1) or "ok"))
 
-    await actions.execute(intent, {"goal": "every morning"})
+    # The operator at the keyboard is a live dispatch; without it a
+    # `LIVE_TURN_ONLY` intent is refused by that gate, which is not the one
+    # this test is about (`test_web_intelligence_live_turn.py` is).
+    from assistant.core.principal import live_dispatch
+    with live_dispatch(True):
+        await actions.execute(intent, {"goal": "every morning"})
     assert ran, f"{intent} was refused at the keyboard, holding {required.value}"
 
 

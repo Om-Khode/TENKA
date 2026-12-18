@@ -39,6 +39,7 @@ from .recording import (
 from .voice import handle_enroll_voice, handle_forget_voice
 from .browser_extension_setup import handle_browser_extension_setup
 from .browser_tabs import handle_browser_tabs
+from .web_intelligence import handle_web_intelligence
 from .camera import (
     handle_pending_camera_settings, handle_camera_look,
     handle_pending_forget_face, handle_meet_face,
@@ -148,7 +149,7 @@ import dataclasses as _dataclasses
 from ..core.capabilities import Capability
 from ..core.abort import UserAborted
 from ..core.intent_capabilities import (
-    DEFAULT_REQUIRED, PERSISTS_AUTHORITY, REQUIRED_CAPABILITY,
+    DEFAULT_REQUIRED, LIVE_TURN_ONLY, PERSISTS_AUTHORITY, REQUIRED_CAPABILITY,
 )
 
 current_grants: _contextvars.ContextVar["frozenset[Capability] | None"] = \
@@ -204,6 +205,7 @@ def set_grants(grants: "frozenset[Capability]") -> "_contextvars.Token":
 from ..core.principal import (  # noqa: F401  (re-exported by design)
     LOCAL_PRINCIPAL, current_principal, set_principal,
 )
+from ..core.principal import live_turn as _live_turn
 
 
 # ─── What a raise could do for the turn in flight ────────────────────────
@@ -357,6 +359,10 @@ _REFUSAL_NO_RAISE_CONTEXT = (
 _REFUSAL_NOT_DURABLE = (
     "A raised {cap} can't install something that keeps running after the "
     "raise ends. Do it from the keyboard.")
+# No `{cap}`: holding a capability is not what is missing. `str.format`
+# ignores the unused keyword, so it renders like the others.
+_REFUSAL_NOT_LIVE = (
+    "I only do that when you ask me yourself, at this computer.")
 
 _REFUSAL_TEMPLATES: "tuple[str, ...]" = (
     _REFUSAL_NOT_HELD,
@@ -364,6 +370,7 @@ _REFUSAL_TEMPLATES: "tuple[str, ...]" = (
     _REFUSAL_NEVER_CARRIED,
     _REFUSAL_NO_RAISE_CONTEXT,
     _REFUSAL_NOT_DURABLE,
+    _REFUSAL_NOT_LIVE,
 )
 """Every sentence this module returns to say no, as data.
 
@@ -430,11 +437,17 @@ def _note_refusal(required: Capability) -> None:
     bookkeeping failure must not turn one into an exception at a security
     boundary.
     """
+    _note_refused(required.value)
+
+
+def _note_refused(label: str) -> None:
+    """`_note_refusal`'s ledger write, for a refusal that is not about a
+    capability (`live_turn_refusal`)."""
     try:
         from .. import telemetry as _telemetry
         tracker = _telemetry.get_current_tracker()
         if tracker is not None:
-            tracker.refused_capabilities.add(required.value)
+            tracker.refused_capabilities.add(label)
     except Exception:      # pragma: no cover - bookkeeping is never fatal
         pass
 
@@ -569,6 +582,35 @@ def durable_capability_refusal(required: Capability) -> "str | None":
     )
     _note_refusal(required)
     return _refuse(required)
+
+
+def live_turn_refusal(intent: str, *, live: bool,
+                      from_planner: bool) -> "str | None":
+    """May this dispatch of `intent` run, given whether it was asked for live?
+
+    A third question beside the two above. They ask what the caller holds;
+    this asks whether the person at this machine asked for *this dispatch*, in
+    a live turn. A scheduled run, a fired monitor, a plan step and a procedure
+    hold `LOCAL_GRANTS` legitimately, so only `live_turn` tells them apart.
+
+    `live` is the value `execute()` read off `core.principal.live_turn` before
+    clearing it. `from_planner` refuses on its own: a step a plan chose is not
+    one the person named, whatever the flag says. Two separate reasons, so
+    that losing one does not open the door.
+
+    Applies only to `core.intent_capabilities.LIVE_TURN_ONLY`. Returns `None`
+    when the dispatch may run, else the refusal sentence.
+    """
+    if intent not in LIVE_TURN_ONLY:
+        return None
+    if live is True and not from_planner:
+        return None
+    logger.info(
+        f"Refused '{intent}': not a live request from this machine "
+        f"(live={live!r}, from_planner={from_planner!r})"
+    )
+    _note_refused("live_turn")
+    return _REFUSAL_NOT_LIVE
 
 
 # â"€â"€â"€ Preference-Aware Defaults â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€
@@ -750,6 +792,14 @@ async def execute(intent: str, params: dict, llm_response: str = "",
     Returns:
         A human-readable response string describing what happened.
     """
+    # The live-turn flag is read once and cleared, before the first `await`,
+    # so `True` reaches exactly this dispatch and nothing it starts: a nested
+    # dispatch, a task or a thread made by the handler sees `False`
+    # (`core/principal.py:live_turn`). Not restored: the caller's
+    # `live_dispatch()` resets it to what it was before the window anyway.
+    _live = _live_turn.get()
+    _live_turn.set(False)
+
     if intent == "read_file":
         intent = "file_task"
 
@@ -796,6 +846,15 @@ async def execute(intent: str, params: dict, llm_response: str = "",
                 f"the turn, and {_required.value} is not held durably"
             )
             return _durable_refusal
+
+    # ── The live-turn gate ───────────────────────────────────────────────
+    # Third, at the same choke point: some intents are for the person at the
+    # keyboard asking now, and a full grant set does not say that. See
+    # `live_turn_refusal` and `core/intent_capabilities.LIVE_TURN_ONLY`.
+    _live_refusal = live_turn_refusal(intent, live=_live,
+                                      from_planner=_from_planner)
+    if _live_refusal is not None:
+        return _live_refusal
 
     # Apply preference defaults before routing
     params = _apply_preference_defaults(intent, params)

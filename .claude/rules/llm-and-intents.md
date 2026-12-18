@@ -38,7 +38,7 @@ Deterministic paths that already exist and must not be replaced by an LLM call:
 
 ## Intents
 
-`config.INTENTS` is the single source of truth (40 entries); `ALLOWED_INTENTS = set(INTENTS)`
+`config.INTENTS` is the single source of truth (41 entries); `ALLOWED_INTENTS = set(INTENTS)`
 is the policy whitelist.
 
 ```
@@ -47,8 +47,8 @@ find_and_click, code_executor, memory_query, start_recording, stop_recording, ge
 summarize_recording, web_search, browse_url, file_task, set_reminder, cancel_reminder,
 hide_avatar, show_avatar, meet_face, recognize_face, forget_face, camera_look, planner,
 manage_shortcut, manage_procedure, manage_schedule, manage_monitor, manage_backup,
-enroll_voice, forget_voice, browser_extension_setup, browser_tabs, store_memory,
-forget_memory, shutdown, manifest_dispatch, self_knowledge
+enroll_voice, forget_voice, browser_extension_setup, browser_tabs, web_intelligence,
+store_memory, forget_memory, shutdown, manifest_dispatch, self_knowledge
 ```
 
 `browser_action` and `app_action` are registered handlers but **internal routing targets** —
@@ -60,7 +60,9 @@ prompt's catalogue (also `config.py`), `TENKA_Capabilities.md`,
 `PERSISTS_AUTHORITY` / `TRANSIENT_AUTHORITY` — and `core/intent_scopes.py` when the intent
 only makes sense in one scope. The capability entries are required by the fail-closed
 default: an unclassified intent requires `EXECUTE` and is refused over every transport, and
-the authority pair is exhaustive with no default in either direction.
+the authority pair is exhaustive with no default in either direction. An intent that must
+come from the person at this machine, asking now, also goes in `LIVE_TURN_ONLY`
+(`ARCHITECTURE.md` §20.6a).
 
 **A new row competes with the ones already there.** `browser_tabs` first claimed an `open`
 action; `open_browser` already opened a URL in the user's default browser, so two rows

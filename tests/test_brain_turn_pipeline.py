@@ -155,8 +155,10 @@ def pipeline(monkeypatch):
 
     seen: dict = {}
 
-    async def _probe(source, transcription, bridge, stt_ms=None):
+    async def _probe(source, transcription, bridge, stt_ms=None,
+                     at_this_machine=False):
         seen["args"] = (source, transcription, bridge, stt_ms)
+        seen["at_this_machine"] = at_this_machine
         seen["grants"] = A.current_grants.get()
         seen["principal"] = A.current_principal.get()
         seen["raise_context"] = A.current_raise_context.get()

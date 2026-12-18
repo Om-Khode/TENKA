@@ -983,7 +983,8 @@ async def test_a_normal_turn_through_the_consumer_seam_still_clears_busy(monkeyp
     # changed under it -- which is exactly how this test went red in the first
     # place, and the failure was worth having.
     async def _fake_process(source, text, bridge, stt_ms=None, grants=None,
-                            principal=None, raise_context=None):
+                            principal=None, raise_context=None,
+                            at_this_machine=False):
         return None
 
     monkeypatch.setattr(m, "process_text_from_queue", _fake_process)
@@ -1014,7 +1015,8 @@ async def test_the_seam_does_not_clear_busy_before_the_turn_actually_finishes(mo
     # Same reason as the fake above: the seam's real signature is mirrored
     # explicitly, so a future argument breaks this loudly instead of silently.
     async def _slow_process(source, text, bridge, stt_ms=None, grants=None,
-                            principal=None, raise_context=None):
+                            principal=None, raise_context=None,
+                            at_this_machine=False):
         await release.wait()
 
     monkeypatch.setattr(m, "process_text_from_queue", _slow_process)

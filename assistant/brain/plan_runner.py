@@ -482,11 +482,15 @@ async def _bypass(tool: str, step_goal: str, goal: str, params: dict,
     """Dispatch a one-step "plan" straight to its tool and phrase the result."""
     from .. import actions as _actions
     from ..automation import verification as _ver
+    from ..core.principal import not_live
 
-    result = await _actions.execute(
-        tool, {**params, "goal": step_goal}, llm_response, bridge,
-        _from_planner=True,
-    )
+    # A one-step plan is still the plan's choice of tool, not the person's:
+    # never a live request (`core/principal.py:live_turn`).
+    with not_live():
+        result = await _actions.execute(
+            tool, {**params, "goal": step_goal}, llm_response, bridge,
+            _from_planner=True,
+        )
 
     if _ver.parse_verify_failed(result or ""):
         from ..automation import outcome as _outcome

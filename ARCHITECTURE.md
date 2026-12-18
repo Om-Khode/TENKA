@@ -289,6 +289,8 @@ assistant/
                              #   page_adapter, dom_query_vendor, dom, dom_executor,
                              #   dom_filler, dom_mapper, dom_orchestrator, dom_planner, setup
     vision/                  # Last-resort loop: agent, verifier, todo_classifier, _parsing
+    web_intelligence/        # session: asks the Web Intelligence add-on about the one
+                             #   watched tab, and checks every field of the answer
 
   brain/                     # Coordination: turns, tasks, running plans.
     turn.py                  # The one place a turn's authority is installed
@@ -468,7 +470,7 @@ channel_registry.register("telegram", TelegramAdapter())
 
 ## 10. Intents
 
-`config.INTENTS` is the single source of truth (40 intents). `ALLOWED_INTENTS = set(INTENTS)` is the policy whitelist — anything not listed is denied.
+`config.INTENTS` is the single source of truth (41 intents). `ALLOWED_INTENTS = set(INTENTS)` is the policy whitelist — anything not listed is denied.
 
 ```
 small_talk, unknown, create_note, open_browser, get_time, computer_task, read_screen,
@@ -477,7 +479,8 @@ get_recording, summarize_recording, web_search, browse_url, file_task, set_remin
 cancel_reminder, hide_avatar, show_avatar, meet_face, recognize_face, forget_face,
 camera_look, planner, manage_shortcut, manage_procedure, manage_schedule,
 manage_monitor, manage_backup, enroll_voice, forget_voice, browser_extension_setup,
-browser_tabs, store_memory, forget_memory, shutdown, manifest_dispatch, self_knowledge
+browser_tabs, web_intelligence, store_memory, forget_memory, shutdown,
+manifest_dispatch, self_knowledge
 ```
 
 Two additional handlers are registered but are **internal routing targets**, not user-facing intents, and correctly absent from `INTENTS`: `browser_action`, `app_action` (dispatched by `automation/router.py`).
@@ -1026,6 +1029,30 @@ flag to a saved turn; `session.py`'s `_exclude_security_skips()` drops those tur
 summariser by exclusion, deterministically, rather than asking a model to interpret a flag
 correctly. Covers the capability-shortfall skip the same way — one code path, one
 principal, both sides of the check.
+
+### 20.6a Live-only intents — the person here, asking now
+
+Grants say *what* a turn may do and the principal says *who* owns its questions. Neither
+says whether a person asked for this dispatch at all: the scheduler and a fired monitor
+run with `LOCAL_GRANTS` and `LOCAL_PRINCIPAL`, exactly as voice does. For an intent that
+reads the person's own browsing (`web_intelligence`), that is not enough.
+
+`core/intent_capabilities.LIVE_TURN_ONLY` lists such intents. `actions.execute()` refuses
+one unless `core.principal.live_turn` reads `True` for that dispatch and it is not a planner
+step — two independent conditions. The flag defaults to `False` (fail closed) and is set by
+exactly one site: `main.py` wraps the turn's one direct dispatch in `live_dispatch(...)`,
+`True` only when the queued item came from voice, the console, or Studio on the `local`
+listener (read off the listener the request arrived on, never a header), and never for an
+offer replay, whose words are the model's. It is a window around one call, not the whole
+turn: `execute()` reads it and sets it `False` before its first `await`, so a nested
+dispatch, a task or a thread started by a handler copies `False`. `brain/turn.run_turn`
+starts every turn not live; planner steps, one-step plans and taught procedures run under
+`not_live()` as well. The refusal sentence is one of `_REFUSAL_TEMPLATES`, so the planner
+and the turn outcome read it as a refusal. `tests/test_web_intelligence_live_turn.py` pins
+each path and that the window holds that one call.
+
+`at_this_machine` grants nothing. It narrows; a device on the loopback listener has the same
+trust here as everything else on that listener.
 
 ### 20.8 Routes 6b adds
 

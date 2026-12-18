@@ -300,8 +300,12 @@ async def run_procedure_detailed(proc: dict, original_text: str) -> ProcedureRes
     so the lock is taken here, for every caller: the replay branch, the
     scheduler, and whichever comes next.
     """
+    from .core.principal import not_live
     from .io.ui_bus import ui_bus
-    with ui_bus.acting():
+    # A taught procedure's steps were not asked for one by one, so none of
+    # them may read as a live request (`core/principal.py:live_turn`). No step
+    # dispatches an intent today; this is for the one that someday does.
+    with ui_bus.acting(), not_live():
         return await _run_procedure_steps(proc, original_text)
 
 

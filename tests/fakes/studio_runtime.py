@@ -34,6 +34,10 @@ class FakeChatRuntime:
         self.sent_issued: list[frozenset] = []
         self.sent_raisable: list[frozenset] = []
         self.sent_ceilings: list[frozenset] = []
+        # Whether the route said the request came from this machine (the
+        # loopback-only `local` listener). The one thing that lets a Studio
+        # turn's dispatch count as live; a tunnel request must record False.
+        self.sent_at_this_machine: list[bool] = []
         self.aborted = 0
         self._messages = [
             ChatMessage("m1", "user", "what did I ask you yesterday", "2026-08-07T09:00:00Z"),
@@ -44,9 +48,11 @@ class FakeChatRuntime:
     async def send(self, text: str, grants: frozenset, principal: str,
                    issued: frozenset | None = None,
                    raisable: frozenset | None = None,
-                   ceiling: frozenset | None = None) -> TurnRef:
+                   ceiling: frozenset | None = None,
+                   at_this_machine: bool = False) -> TurnRef:
         if self.busy:
             return TurnRef("", "c1", accepted=False, reason="busy")
+        self.sent_at_this_machine.append(at_this_machine)
         self.sent.append(text)
         self.sent_grants.append(grants)
         self.sent_principals.append(principal)

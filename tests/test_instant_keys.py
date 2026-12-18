@@ -86,7 +86,7 @@ def test_no_intent_was_added_and_the_capability_is_unchanged():
     from assistant import config
     from assistant.core.capabilities import Capability
     from assistant.core.intent_capabilities import REQUIRED_CAPABILITY
-    assert len(config.INTENTS) == 40
+    assert len(config.INTENTS) == 41
     assert REQUIRED_CAPABILITY["computer_task"] == Capability.EXECUTE
 
 

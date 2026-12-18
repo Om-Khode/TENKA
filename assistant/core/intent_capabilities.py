@@ -48,6 +48,9 @@ REQUIRED_CAPABILITY: dict[str, Capability] = {
     # rather than splitting the read from the write: one intent, one
     # capability, and the stronger of the two.
     "browser_tabs": Capability.EXECUTE,
+    # Reads what a watched tab loaded, and mints the add-on's credential.
+    # Also in LIVE_TURN_ONLY below: holding EXECUTE is not enough.
+    "web_intelligence": Capability.EXECUTE,
     "manage_procedure": Capability.EXECUTE,
     "manage_monitor": Capability.EXECUTE,
     "manage_schedule": Capability.EXECUTE,
@@ -152,6 +155,10 @@ PERSISTS_AUTHORITY: frozenset[str] = frozenset({
     # TENKA with permanent reach into the user's logged-in sessions long after
     # the raise expired. Standing EXECUTE at the keyboard, not a raise.
     "browser_extension_setup",
+    # Its `setup` mode (when no token exists) and its `new_token` mode mint the
+    # Web Intelligence add-on's credential: the same durable gain as the line
+    # above, bought the same way.
+    "web_intelligence",
 })
 
 TRANSIENT_AUTHORITY: frozenset[str] = frozenset({
@@ -168,4 +175,24 @@ TRANSIENT_AUTHORITY: frozenset[str] = frozenset({
     "meet_face", "recognize_face", "forget_face", "camera_look", "planner",
     "enroll_voice", "forget_voice", "store_memory", "browser_tabs",
     "forget_memory", "shutdown", "manifest_dispatch", "self_knowledge",
+})
+
+
+# ─── Only for the person at the keyboard, asking now ─────────────────────────
+#
+# A third question, which neither table above can answer: was this dispatch
+# asked for by the person at this machine, in a live turn? A scheduled run, a
+# fired monitor, a planner step and a taught procedure all hold `LOCAL_GRANTS`
+# and the local principal, legitimately, so a capability cannot tell them apart
+# from the person speaking. `core.principal.live_turn` can, and
+# `actions.execute()` refuses an intent listed here unless it reads `True`.
+#
+# Membership is a decision about the intent, not a default: an intent missing
+# from this set is governed by the two tables above alone.
+
+LIVE_TURN_ONLY: frozenset[str] = frozenset({
+    # Answers from what a browser tab loaded. Nothing a page, a model, a plan
+    # or a background trigger says may cause it. The person speaking a
+    # shortcut of their own, live, counts as asking: it is their words, now.
+    "web_intelligence",
 })

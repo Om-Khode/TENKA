@@ -109,10 +109,12 @@ _STICKY_CARDS = frozenset({"confirm", "attention", "private"})
 # ─── Private cards ───────────────────────────────────────────────────────────
 # Secret kinds -> the tab's label. Unknown kinds are drawn plainly.
 _PRIVATE_LABELS = {"recovery_phrase": "Key", "studio_token": "Token",
-                   "extension_token": "Token", "pairing": "Pairing"}
+                   "extension_token": "Token", "webintel_token": "Token",
+                   "pairing": "Pairing"}
 _KEEP_FIRST = frozenset({"recovery_phrase"})  # Done only after a save or copy
 _SAVABLE = frozenset({"recovery_phrase"})
-_COPYABLE = frozenset({"recovery_phrase", "studio_token", "extension_token"})
+_COPYABLE = frozenset({"recovery_phrase", "studio_token", "extension_token",
+                       "webintel_token"})
 PRIVATE_HINT = "Shown only here in the notch. Open it to see it."
 
 # Clipboard formats Windows reads to keep an entry out of clipboard history,
