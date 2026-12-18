@@ -275,7 +275,7 @@ duplicate their content here — conflicting instructions get resolved arbitrari
 | --- | --- | --- |
 | `security.md` | `io/api/`, `core/capabilities.py`, `core/intent_capabilities.py`, `core/principal.py`, `actions/__init__.py`, `pending.py`, `main.py`, `scheduler.py`, `event_bus.py` | the capability/authority model, the two enforcement points, the four turn entry points, fail-closed rules |
 | `automation.md` | `automation/`, `code_executor/`, `actions/planner/`, `da_handlers.py` | the four tiers, routing order, verification tiers, Terminator/Playwright gotchas |
-| `llm-and-intents.md` | `llm/`, `config.py`, `intent.py`, `actions/`, `personality.py`, `reflection.py` | dispatch through `contracts.py`, the model table, the 40 intents, handler conventions, personality-vs-truth |
+| `llm-and-intents.md` | `llm/`, `config.py`, `intent.py`, `actions/`, `personality.py`, `reflection.py` | dispatch through `contracts.py`, the model table, the 41 intents, handler conventions, personality-vs-truth |
 | `storage.md` | `storage/`, the domain facades, `io/backup/` | one connection, migrations, the eleven durable stores, provenance |
 | `testing.md` | `tests/`, `pyproject.toml` | never-run-the-whole-suite, mutation discipline, the vacuous-test shapes, the existing structural sweeps |
 

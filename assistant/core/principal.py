@@ -15,7 +15,9 @@ read as the pair they are at every call site that installs them.
 """
 from __future__ import annotations
 
+import contextlib
 import contextvars
+from typing import Iterator
 
 current_principal: contextvars.ContextVar["str | None"] = \
     contextvars.ContextVar("tenka_current_principal", default=None)
@@ -58,6 +60,64 @@ def set_principal(principal: "str | None") -> "contextvars.Token":
     means "nobody said" -- it owns nothing, which is the fail-closed answer.
     """
     return current_principal.set(principal)
+
+
+# ─── Is the person at this machine asking for this, now? ──────────────────
+
+live_turn: contextvars.ContextVar[bool] = \
+    contextvars.ContextVar("tenka_live_turn", default=False)
+"""True only while the one dispatch a person at this machine asked for, in a
+live turn, is being decided.
+
+Grants and principal cannot answer this. The scheduler and the event bus run
+with `LOCAL_GRANTS` and `LOCAL_PRINCIPAL` on purpose, and a planner step or a
+taught procedure runs inside the very turn that holds them. Some intents are
+for the person at the keyboard only (`core.intent_capabilities.LIVE_TURN_ONLY`),
+and the question they need answered is not *who* or *what* but *was this asked
+for, just now, by someone here*.
+
+**Default `False`, and `False` refuses.** The same fail-closed rule as
+`current_principal`: a path nobody thought about is a path that never set it.
+
+**Set for one dispatch, not for the turn.** `main.py` sets it with
+`live_dispatch()` around exactly one `execute_action(...)` call, and
+`actions.execute()` reads it and sets it `False` before its first `await`. So
+the value `True` exists only between those two lines, where nothing can be
+scheduled, and every task, thread or nested dispatch started from a handler
+copies `False`. A turn-wide `True` would be copied into whatever the turn
+spawned -- a context is copied when a task is created, and resetting it in the
+parent does not reach the copy -- and a task that ran later would still read
+`True`.
+"""
+
+
+@contextlib.contextmanager
+def live_dispatch(at_this_machine: bool) -> Iterator[None]:
+    """Mark the dispatch inside as asked for by the person at this machine.
+
+    `at_this_machine` is stated by the caller, which is the only place that
+    knows where the turn came from. Anything but `True` itself installs `False`.
+    """
+    token = live_turn.set(at_this_machine is True)
+    try:
+        yield
+    finally:
+        live_turn.reset(token)
+
+
+@contextlib.contextmanager
+def not_live() -> Iterator[None]:
+    """Run the body as a dispatch nobody at the keyboard asked for.
+
+    For the places that run steps the person did not name one by one: a plan,
+    a taught procedure. Redundant with `actions.execute()` consuming the flag,
+    on purpose -- each is a separate reason a step cannot read `True`.
+    """
+    token = live_turn.set(False)
+    try:
+        yield
+    finally:
+        live_turn.reset(token)
 
 
 def installer_label() -> str:

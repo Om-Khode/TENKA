@@ -80,11 +80,12 @@ def test_prompt_char_size_reasonable():
     kept low enough that a pasted-in section still trips it.
 
     Raised again to 13000 at 12.7k, for later intents and the rules that keep
-    quizzes and word games in chat.
+    quizzes and word games in chat. And to 13500 at 13.2k, for one catalogue
+    row (`web_intelligence`) with no rule and no few-shot.
     """
     prompt = config.INTENT_SYSTEM_PROMPT
-    assert len(prompt) < 13000, (
-        f"Prompt too large: {len(prompt)} chars (limit 13000). "
+    assert len(prompt) < 13500, (
+        f"Prompt too large: {len(prompt)} chars (limit 13500). "
         f"Did someone add verbose examples or a new section?"
     )
 

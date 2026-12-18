@@ -79,11 +79,19 @@ async def send_chat(body: ChatRequest, request: Request,
     # this is two more already-known facts, not a new read. Neither is new
     # information to the device that owns it: both are visible on its own
     # `GET /v1/session` response already.
+    #
+    # `at_this_machine` is read off the listener the request was accepted on,
+    # which `authenticate()` resolved from the socket's own local port -- never
+    # from a header. Only `local` is loopback-only (its HostGate accepts
+    # loopback names alone, KI-17), so only it says the caller is at this
+    # machine. It grants nothing; it lets the turn's one dispatch count as
+    # asked for live (`core/principal.py:live_turn`).
     ref = await request.app.state.runtime.chat.send(
         body.text, device.grants, f"device:{device.device_id}",
         issued=request.state.issued_grants,
         raisable=request.state.policy.raisable,
-        ceiling=request.state.policy.ceiling)
+        ceiling=request.state.policy.ceiling,
+        at_this_machine=request.state.policy.name == "local")
     if not ref.accepted:
         # Deliberately generic: a caller that cannot authenticate any further
         # than "holds a read token" should not learn *what* she is doing --

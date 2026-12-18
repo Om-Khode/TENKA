@@ -306,11 +306,17 @@ class ChatRuntime(Protocol):
     # device's pre-ceiling grant set (`request.state.issued_grants`);
     # `raisable` is this listener's fixed `ListenerPolicy.raisable`. Neither
     # tells a device anything `GET /v1/session` does not already.
+    #
+    # `at_this_machine` is True only when the request arrived on the
+    # loopback-only `local` listener. It grants nothing; it lets the turn's one
+    # dispatch count as asked for live by the person here
+    # (`core/principal.py:live_turn`). Default False, which is "not here".
     async def send(self, text: str, grants: frozenset[Capability],
                    principal: str,
                    issued: "frozenset[Capability] | None" = None,
                    raisable: "frozenset[Capability] | None" = None,
                    ceiling: "frozenset[Capability] | None" = None,
+                   at_this_machine: bool = False,
                    ) -> TurnRef: ...
     async def conversations(self) -> list[ConversationRef]: ...
     async def conversation(self, conversation_id: str) -> ConversationDetail | None: ...

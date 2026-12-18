@@ -61,6 +61,7 @@ class ChatDispatch(Protocol):
                      issued: "frozenset[Capability] | None" = None,
                      raisable: "frozenset[Capability] | None" = None,
                      ceiling: "frozenset[Capability] | None" = None,
+                     at_this_machine: bool = False,
                      ) -> tuple[str, str, bool, str]: ...
     async def abort(self) -> bool: ...
     # Whether a submitted turn is currently in flight -- read by
@@ -107,6 +108,7 @@ class LiveChatRuntime:
                    issued: "frozenset[Capability] | None" = None,
                    raisable: "frozenset[Capability] | None" = None,
                    ceiling: "frozenset[Capability] | None" = None,
+                   at_this_machine: bool = False,
                    ) -> TurnRef:
         # `grants` and `principal` travel with the text rather than being read
         # from anywhere here: the route is the only place that knows *which
@@ -130,6 +132,11 @@ class LiveChatRuntime:
             kwargs["issued"] = issued
             kwargs["raisable"] = raisable
             kwargs["ceiling"] = ceiling
+        # Passed on only when True, for the reason the three above are passed
+        # only when given: a dispatch that predates it keeps working, and
+        # "not said" already means "not at this machine".
+        if at_this_machine is True:
+            kwargs["at_this_machine"] = True
         turn_id, conversation_id, accepted, reason = await self._dispatch.submit(
             text, grants, principal, **kwargs)
         return TurnRef(turn_id, conversation_id, accepted, reason)

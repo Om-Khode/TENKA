@@ -80,6 +80,11 @@ instead of beside it as something a caller could ask.
   sets `conversations.security_skip = 1` and is excluded from session summarisation (KI-28:
   she said "I've cancelled that deletion" while it was still armed, and the sentence was
   persisted as fact).
+- **Live-only means one dispatch, not one turn.** `core.principal.live_turn` is `True`
+  only inside `main.py`'s single `live_dispatch(...)` around the direct dispatch, and
+  `actions.execute()` clears it before its first `await`. Never set it around a wider region
+  and never set it anywhere else: a task copies its context, so a wider window is a way for
+  background work to read as the person asking (`ARCHITECTURE.md` §20.6a).
 - **`DANGEROUS_PATTERNS` stays deleted.** Do not reintroduce a word deny-list. If a new
   class of harm needs blocking, the boundary is a capability enforced at dispatch.
 

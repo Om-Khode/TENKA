@@ -25,4 +25,7 @@ ALWAYS_AVAILABLE = {
     "file_task", "set_reminder", "cancel_reminder", "manage_shortcut",
     "manage_procedure", "enroll_voice", "forget_voice", "shutdown",
     "manage_schedule", "manage_monitor",
+    # Not `browser_mode`: that scope follows the Drover extension, and the
+    # Web Intelligence add-on connects on its own.
+    "web_intelligence",
 }

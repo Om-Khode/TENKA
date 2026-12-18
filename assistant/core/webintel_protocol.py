@@ -55,3 +55,5 @@ class Err:
     UNAUTHORIZED: Final[int] = 1007
     UNKNOWN_METHOD: Final[int] = 1008
     INTERNAL: Final[int] = 1009
+    #: The call itself is wrong; asking again will not help.
+    BAD_PARAMS: Final[int] = 1010
