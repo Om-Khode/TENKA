@@ -47,23 +47,11 @@ _ID_MAP_VERSION = 1
 _MIN_SIMILARITY = 0.25
 
 
-def for_models(turns: list[dict]) -> list[dict]:
-    """`turns` as a model may be shown them.
-
-    A turn saved with `security_skip` keeps the person's words and loses
-    TENKA's reply (`response` becomes ""). Two kinds of turn are marked: one a
-    security control refused or skipped, whose reply may describe something
-    that did not happen (KI-28), and one whose reply carries text TENKA did
-    not write -- a web page's -- which a later prompt must not read as hers
-    (`core.private_output.keep_out_of_history`). The stored row is untouched:
-    the person's own transcript still shows it.
-
-    Every reader that hands recent turns to a model goes through this, or
-    checks `security_skip` itself; `tests/test_kept_out_of_history.py` lists
-    them.
-    """
-    return [({**t, "response": ""} if t.get("security_skip") else t)
-            for t in turns]
+#: The SQL condition every reader that hands conversation turns to a model
+#: applies: a page-derived turn (Web Intelligence `explain`; schema V26) is
+#: dropped whole, question and reply. `tests/test_kept_out_of_history.py`
+#: lists every reader and fails on a new one.
+MODEL_VISIBLE = "page_derived = 0"
 
 
 class MemoryRepo:
@@ -243,7 +231,8 @@ class MemoryRepo:
             placeholder = ",".join(["?"] * len(self._id_map)) if self._id_map else "-1"
             new_rows = self._db.fetchall(
                 f"SELECT id, user_input, response FROM conversations "
-                f"WHERE id NOT IN ({placeholder}) ORDER BY id ASC",
+                f"WHERE id NOT IN ({placeholder}) AND {MODEL_VISIBLE} "
+                f"ORDER BY id ASC",
                 tuple(self._id_map),
             )
             if new_rows:
@@ -385,7 +374,7 @@ class MemoryRepo:
     # ─── Conversation Storage ───────────────────────────────────────────
 
     def save_turn(self, user_input: str, intent: str, response: str, session_id: str,
-                  security_skip: bool = False) -> int:
+                  security_skip: bool = False, page_derived: bool = False) -> int:
         """Persist one conversation turn.
 
         `security_skip` marks a turn a pending-handler control skipped this
@@ -413,26 +402,38 @@ class MemoryRepo:
         # Over-redaction here is unrecoverable -- this is her memory.
         cur = self._db.execute(
             "INSERT INTO conversations "
-            "(timestamp, user_input, intent, response, session_id, security_skip) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
+            "(timestamp, user_input, intent, response, session_id, security_skip, "
+            "page_derived) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (datetime.now().isoformat(), redact_secrets(user_input), intent,
-             redact_secrets(response), session_id, int(security_skip)),
+             redact_secrets(response), session_id, int(security_skip),
+             int(page_derived is True)),
         )
         row_id = cur.lastrowid
         self._db.commit()
         logger.debug(f"[MEMORY] Saved turn: intent={intent}, session={session_id}")
-        self._index_new_turn(row_id, user_input, response)
+        if page_derived is not True:
+            # A page-derived turn is never embedded: the index is a reader.
+            self._index_new_turn(row_id, user_input, response)
         return row_id
 
-    def get_recent(self, n: int = 10, session_id: str = "") -> list[dict]:
+    def get_recent(self, n: int = 10, session_id: str = "",
+                   include_page_derived: bool = False) -> list[dict]:
+        """The last `n` turns, oldest first.
+
+        Page-derived turns are left out unless `include_page_derived` is True,
+        which only a display of the person's own transcript passes: every
+        other caller hands these turns to a model (`MODEL_VISIBLE`)."""
+        visible = "1 = 1" if include_page_derived is True else MODEL_VISIBLE
         if session_id:
             rows = self._db.fetchall(
-                "SELECT * FROM conversations WHERE session_id = ? ORDER BY id DESC LIMIT ?",
+                f"SELECT * FROM conversations WHERE session_id = ? AND {visible} "
+                "ORDER BY id DESC LIMIT ?",
                 (session_id, n),
             )
         else:
             rows = self._db.fetchall(
-                "SELECT * FROM conversations ORDER BY id DESC LIMIT ?", (n,)
+                f"SELECT * FROM conversations WHERE {visible} "
+                "ORDER BY id DESC LIMIT ?", (n,)
             )
         return [dict(row) for row in reversed(rows)]
 
@@ -495,16 +496,13 @@ class MemoryRepo:
         unscrubbed. This is the last point before the bytes leave the machine.
         """
         try:
-            turns = for_models(self.get_recent(limit, session_id=session_id))
+            turns = self.get_recent(limit, session_id=session_id)
             if not turns:
                 return ""
             lines: list[str] = []
             for t in turns:
                 lines.append(f"User: {redact_secrets_strict(t['user_input'])}")
-                # A turn kept out of model history has no reply here at all,
-                # not an empty one: "Assistant: " would read as her saying
-                # nothing.
-                if not user_only and not t.get("security_skip"):
+                if not user_only:
                     lines.append(f"Assistant: {redact_secrets_strict(t['response'])}")
 
             # Fenced, because both callers put this into a *prompt* and neither
@@ -532,13 +530,15 @@ class MemoryRepo:
 
     def summarize_session(self, session_id: str) -> str:
         rows = self._db.fetchall(
-            "SELECT * FROM conversations WHERE session_id = ? ORDER BY id ASC",
+            f"SELECT * FROM conversations WHERE session_id = ? AND {MODEL_VISIBLE} "
+            "ORDER BY id ASC",
             (session_id,),
         )
         if not rows:
             return f"No conversations found for session '{session_id}'."
         lines = []
-        for r in for_models([dict(row) for row in rows]):
+        for row in rows:
+            r = dict(row)
             lines.append(
                 f"[{r['timestamp']}] User: {r['user_input']}\n"
                 f"  → ({r['intent']}) {r['response']}"
@@ -563,7 +563,8 @@ class MemoryRepo:
                             continue
                         row_id = self._id_map[idx]
                         row = self._db.fetchone(
-                            "SELECT * FROM conversations WHERE id = ?", (row_id,)
+                            f"SELECT * FROM conversations WHERE id = ? "
+                            f"AND {MODEL_VISIBLE}", (row_id,)
                         )
                         if row:
                             res = dict(row)
@@ -582,14 +583,14 @@ class MemoryRepo:
             pattern = f"%{query}%"
             rows = self._db.fetchall(
                 "SELECT * FROM conversations "
-                "WHERE user_input LIKE ? OR response LIKE ? "
+                f"WHERE (user_input LIKE ? OR response LIKE ?) AND {MODEL_VISIBLE} "
                 "ORDER BY id DESC LIMIT ?",
                 (pattern, pattern, limit),
             )
             results = [dict(row) for row in rows]
             for r in results:
                 r["similarity_score"] = 0.0
-        return for_models(results)
+        return results
 
     def search_recording_sessions(self, query: str, limit: int = 3) -> list[dict]:
         results = []
@@ -876,15 +877,14 @@ class MemoryRepo:
             pattern = f"%{query}%"
             rows = self._db.fetchall(
                 "SELECT * FROM conversations "
-                "WHERE user_input LIKE ? OR response LIKE ? "
+                f"WHERE (user_input LIKE ? OR response LIKE ?) AND {MODEL_VISIBLE} "
                 "ORDER BY id DESC LIMIT ?",
                 (pattern, pattern, limit),
             )
             results = [dict(row) for row in rows]
             for r in results:
                 r["rrf_score"] = 0.0
-            # Search results go to a model (`memory_query`): see `for_models`.
-            return for_models(results)
+            return results
 
         fused = self._rrf_fuse(semantic_results, fts_results, limit=limit * 2)
         if not fused:
@@ -895,7 +895,8 @@ class MemoryRepo:
 
         placeholders = ",".join(["?"] * len(fused_ids))
         rows = self._db.fetchall(
-            f"SELECT * FROM conversations WHERE id IN ({placeholders})",
+            f"SELECT * FROM conversations WHERE id IN ({placeholders}) "
+            f"AND {MODEL_VISIBLE}",
             tuple(fused_ids),
         )
 
@@ -908,7 +909,7 @@ class MemoryRepo:
         results.sort(key=lambda x: x["rrf_score"], reverse=True)
         final = results[:limit]
         logger.info(f"[MEMORY] Hybrid convos: returning {len(final)}")
-        return for_models(final)
+        return final
 
     # ─── Recording Storage ──────────────────────────────────────────────
 

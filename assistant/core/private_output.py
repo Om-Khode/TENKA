@@ -50,10 +50,11 @@ def session_has_private() -> bool:
 # ─── A turn whose reply must not be replayed to a model ──────────────────────
 # Some replies carry text TENKA did not write -- words from a web page's own
 # files, or the name of a file it loaded. The reply is still shown and saved
-# (it is the person's transcript), but it is saved with `security_skip`, and
-# every reader of recent turns that hands history to a model leaves TENKA's
-# side of such a turn out. `main.py` opens one note per turn and reads it at
-# both places a turn is saved; a handler, however deep, marks it.
+# (it is the person's transcript), but it is saved with `page_derived`, and
+# every reader that hands turns to a model drops such a turn whole
+# (`storage.repos.memory.MODEL_VISIBLE`). Its text is not logged either
+# (`loggable_reply`). `main.py` opens one note per turn and reads it at both
+# places a turn is saved; a handler, however deep, marks it.
 
 class HistoryNote:
     """Whether the turn in flight asked to be kept out of model history."""
@@ -78,7 +79,8 @@ def end_turn_history(token: "contextvars.Token") -> None:
 
 
 def keep_out_of_history() -> None:
-    """Save the turn in flight with `security_skip`.
+    """Save the turn in flight with `page_derived`, and keep its reply out of
+    the log.
 
     A no-op outside a turn: nothing saves a conversation row there."""
     note = _history_note.get()
@@ -90,3 +92,13 @@ def kept_out_of_history() -> bool:
     """Did anything in the turn in flight ask to be kept out?"""
     note = _history_note.get()
     return note is not None and note.kept_out
+
+
+#: What the log shows in place of a reply carrying page text.
+PAGE_REPLY = "<page-derived reply>"
+
+
+def loggable_reply(text):
+    """`text`, or a placeholder when the turn in flight is kept out: the page
+    may have written it, and `debug.log` is not the person's transcript."""
+    return PAGE_REPLY if kept_out_of_history() else text

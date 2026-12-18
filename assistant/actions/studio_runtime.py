@@ -160,7 +160,11 @@ class LiveChatRuntime:
 
     async def conversation(self, conversation_id: str) -> ConversationDetail | None:
         from .. import memory
-        turns = await asyncio.to_thread(memory.get_recent, 200, conversation_id)
+        # The person's own transcript, so page-derived turns are shown; it is
+        # a display, never a prompt.
+        turns = await asyncio.to_thread(
+            lambda: memory.get_recent(200, conversation_id,
+                                      include_page_derived=True))
         if not turns:
             return None
         messages: list[ChatMessage] = []

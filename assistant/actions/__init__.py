@@ -894,7 +894,8 @@ async def execute(intent: str, params: dict, llm_response: str = "",
                     result = await handler(params, llm_response, bridge)
             else:
                 result = handler(params, llm_response)
-            logger.info(f"Executed '{intent}': {result}")
+            from ..core.private_output import loggable_reply
+            logger.info(f"Executed '{intent}': {loggable_reply(result)}")
 
             # Track successful preference application
             # If a preference was applied and the handler completed without

@@ -244,18 +244,18 @@ def _load_recent_turns(memory_module) -> list[dict]:
         from .storage.db import get_db
         db = get_db()
         rows = db.execute(
-            "SELECT timestamp, user_input, intent, response, security_skip "
+            "SELECT timestamp, user_input, intent, response "
             "FROM conversations WHERE substr(user_input, 1, ?) != ? "
+            # A page-derived turn is the page's words, never the person's
+            # (`storage.repos.memory.MODEL_VISIBLE`).
+            "AND page_derived = 0 "
             "ORDER BY id DESC LIMIT ?",
             # A replayed offer's text is the analyzer's own words: learning
             # it back as user history would let her suggest it to herself.
             (len(REPLAY_MARKER), REPLAY_MARKER, _MAX_TURNS),
         ).fetchall()
-        # Return chronological order (oldest first). The offer composer is a
-        # model: a turn kept out of model history keeps the person's words
-        # only (`memory.for_models`).
-        from . import memory as _memory
-        return _memory.for_models([dict(r) for r in reversed(rows)])
+        # Return chronological order (oldest first)
+        return [dict(r) for r in reversed(rows)]
     except Exception as e:
         logger.warning(f"[PROACTIVE] Failed to load turns: {e}")
         return []

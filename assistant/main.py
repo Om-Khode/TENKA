@@ -2442,6 +2442,9 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                 logger.info(f"[{label}] Skipped: answerable only at this "
                             f"machine, live")
                 if state.active:
+                    # Counted for the owner, exactly as a foreign answer is
+                    # below: somebody not at this machine reached for it.
+                    state.note_foreign_attempt()
                     _security_skip_this_turn = True
                 continue
             if state.active and not state.owned_by(_principal):
@@ -2506,7 +2509,10 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                     else:
                         parsed_emotion = "neutral"
                 if source in _LOCAL_SOURCES:
-                    await tts.speak(resp, bridge, emotion=parsed_emotion)
+                    # A reply built from page text is spoken, never logged.
+                    await tts.speak(
+                        resp, bridge, emotion=parsed_emotion,
+                        private=_private_output.kept_out_of_history())
 
                 # A pending handler (e.g. backup restore) can request a
                 # graceful exit. A restore replaces the database at the next
@@ -2528,7 +2534,7 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                 memory.save_turn(
                     _recorded, mem_intent, resp,
                     session_mod.get_current_session_id(),
-                    security_skip=_private_output.kept_out_of_history(),
+                    page_derived=_private_output.kept_out_of_history(),
                 )
                 pending_handled = True
                 pending_response = resp
@@ -2543,7 +2549,11 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
             _tracker.action_outcome = "success"
             # If a planner plan is suspended, resume it now
             from .brain import plan_runner as _plan_runner
-            if _plan_runner.has_suspended_plan():
+            # Not with a reply carrying page text: a plan is a model's input,
+            # and that reply is the page's words (`keep_out_of_history`). The
+            # plan stays suspended for its own question's answer.
+            if (_plan_runner.has_suspended_plan()
+                    and not _private_output.kept_out_of_history()):
                 logger.info("[PLANNER] Resuming suspended plan after interaction")
                 with ui_bus.acting():
                     resume_result = await _plan_runner.resume(pending_response)
@@ -2939,7 +2949,8 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
             except Exception as e:  # never lose a reply to the filter
                 logger.debug(f"[CLAIMS] filter skipped: {e}")
 
-            logger.info(f'Response: "{response_text}"')
+            logger.info(
+                f'Response: "{_private_output.loggable_reply(response_text)}"')
 
         # Step 5: Save conversation turn to memory
         # (Deferred until after Step 6 for streaming — text isn't available yet)
@@ -2972,12 +2983,13 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
             _refused = getattr(_tracker, "refused_capabilities", None)
             _refused_anywhere = bool(_refused) and isinstance(
                 _refused, (set, frozenset, list, tuple))
+            _skip_this_turn = _security_skip_this_turn or _refused_anywhere
             # A handler that put text it did not write into the reply -- a
-            # web page's, say -- asked for this turn to stay out of what later
-            # turns hand a model (`private_output.keep_out_of_history`).
+            # web page's -- asked for this turn to be dropped whole from what
+            # later turns hand a model (`private_output.keep_out_of_history`,
+            # schema V26). Separate from `security_skip`, which keeps a turn's
+            # words.
             _kept_out = _private_output.kept_out_of_history()
-            _skip_this_turn = (_security_skip_this_turn or _refused_anywhere
-                               or _kept_out)
             if _refused_anywhere and not _security_skip_this_turn:
                 logger.info(
                     f"[SECURITY] Turn marked security_skip: refusal(s) for "
@@ -2990,6 +3002,7 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                     response=clean_response,
                     session_id=session_id,
                     security_skip=_skip_this_turn,
+                    page_derived=_kept_out,
                 )
             except Exception as e:
                 logger.warning(f"Failed to save conversation turn: {e}")
@@ -3172,7 +3185,8 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                 except Exception as e:  # never lose a reply to the filter
                     logger.debug(f"[CLAIMS] filter skipped: {e}")
 
-                logger.info(f'Response: "{response_text}"')
+                logger.info(f'Response: '
+                            f'"{_private_output.loggable_reply(response_text)}"')
                 _save_turn(response_text)
 
                 # Deferred fact extraction — runs after audio finishes
@@ -3222,7 +3236,10 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
                         await tts.speak(spoken_lead(response_text), bridge,
                                         emotion=emotion, publish=False)
                     else:
-                        await tts.speak(response_text, bridge, emotion=emotion)
+                        # A reply built from page text is spoken, never logged.
+                        await tts.speak(
+                            response_text, bridge, emotion=emotion,
+                            private=_private_output.kept_out_of_history())
                     _tracker.latency_tts_ms = int(
                         (_time.monotonic() - _t0_tts) * 1000)
                 await bridge.send_command("set_expression", value="neutral")
@@ -3686,8 +3703,7 @@ async def _build_conversation_messages() -> tuple[list[dict], str | None]:
             from .llm.contracts import ask_for_context_compression
             to_compress = turns[:-10]
             logger.debug(f"[CC] Compressing {len(to_compress)} old turns, keeping {len(turns[-10:])} verbatim")
-            summary = await ask_for_context_compression(
-                memory.for_models(to_compress))
+            summary = await ask_for_context_compression(to_compress)
             logger.debug(f"[CC] Compression result: {summary[:120] if summary else '(empty)'}...")
             _compression_cache = {
                 "summary": summary,
@@ -3726,13 +3742,6 @@ async def _build_conversation_messages() -> tuple[list[dict], str | None]:
 
     for t in verbatim_turns:
         _add_user(redact_secrets_strict(t["user_input"]))
-
-        if t.get("security_skip"):
-            # Kept out of model history (`memory.for_models`): a reply a
-            # control refused or skipped, or one carrying a web page's text.
-            # No assistant message at all, for the reason the pre-switch
-            # branch below gives -- a placeholder is an example to copy.
-            continue
 
         if since and t.get("timestamp", "") < since:
             # Said before the personality was switched: keep WHAT was
@@ -4616,7 +4625,9 @@ async def async_main():
             if sid:
                 rows = memory._get_repo()._db.fetchall(
                     "SELECT user_input, response, session_id, security_skip "
-                    "FROM conversations WHERE session_id = ? ORDER BY id ASC",
+                    # Page-derived turns never reach the summarizer (V26).
+                    "FROM conversations WHERE session_id = ? AND page_derived = 0 "
+                    "ORDER BY id ASC",
                     (sid,),
                 )
                 if rows:

@@ -135,6 +135,69 @@ def test_ordinary_code_is_not_mistaken_for_an_address():
     assert gate.without_addresses(code) == code
 
 
+@pytest.mark.parametrize("text", [
+    'fetch("api.example.com/v1/orders")',       # host and path, no scheme
+    "see api.example.com/v1 please",            # the same, in a question
+    "cdn.example.net:8443",                     # host and port
+    "load api.example.io/v1/items now",         # host and path, any TLD
+    'const host = "api.example.com";',          # bare host, generic TLD
+    "shop.example.org is down",
+    'fetch("/api/v2/users")',                   # path from the site's root
+    "go('/login?next=1')",
+    "fetch(`/checkout?step=2`)",
+])
+def test_scheme_less_hosts_and_root_paths_are_replaced(text):
+    out = gate.without_addresses(text)
+    assert gate.ADDRESS in out, out
+    for piece in ("example.com", "example.net", "example.org", "example.io/",
+                  "/api/", "/login",
+                  "/checkout"):
+        assert piece not in out, out
+    assert gate.has_address(text)
+
+
+@pytest.mark.parametrize("code", [
+    "this.state.items.map(x => x.id)",
+    "window.location.href",
+    "Math.max(a.b, c.d)",
+    'import x from "./app.js"',
+    'import y from "../lib/util.js"',
+    "a.length / 2",
+    "x.length/2",
+    "config.api.baseUrl",
+    't("cart.items.title")',
+    '"jquery.min.js"',
+    'path.join(dir, "/")',
+    "r = /ab+c/i",
+    "x = cond ? a.b : 80",
+])
+def test_ordinary_code_chains_and_module_paths_are_left_alone(code):
+    assert gate.without_addresses(code) == code
+    assert not gate.has_address(code)
+
+
+@pytest.mark.parametrize("text, why", [
+    ("obj.count/total", "a property divided by a name with no space: scrubbed"),
+])
+def test_the_scrub_errs_toward_scrubbing(text, why):
+    assert gate.ADDRESS in gate.without_addresses(text), why
+
+
+@pytest.mark.parametrize("text", [
+    'const host = "api.example.io";',     # a bare host whose TLD is not generic
+    "api.example.io",
+    "user@example.com",                   # a mail address
+    "fetch(base + '2024/report')",        # a path not from the root
+    "fetch(`${base}/orders`)",            # a path after a template expression
+    "10.0.0.7",                           # a bare IP address
+])
+def test_what_the_address_scrub_still_lets_through(text):
+    """Pinned so the gap is a decision, not a surprise. None of these is sent
+    without the add-on finding the file public and the secret check passing;
+    the person's yes is the control for everything else (design 6.1)."""
+    assert gate.without_addresses(text) == text
+
+
 def test_what_the_model_gets_names_the_file_and_line_and_nothing_else():
     p = gate.Place(name=None, line=7, column=1,
                    snippet="load('https://api.example/x')", reason=None)

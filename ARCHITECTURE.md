@@ -36,7 +36,7 @@ Ports 7777/7778 open only with `unity_enabled` true (default false; a stored or 
 | TTS | Kokoro + optional vocal post-processing (pitch shift, EQ, tremolo) |
 | Wake word | openWakeWord (ONNX/TFLite) |
 | Speaker verification | ECAPA-TDNN (SpeechBrain) |
-| Storage | SQLite (single DB, current schema: v25) + FAISS |
+| Storage | SQLite (single DB, current schema: v26) + FAISS |
 | Browser automation | Drover browser extension (any browser) + Playwright (bundled Chromium) fallback |
 | Native automation | Terminator (Rust/PyO3, Windows UI Automation tree) |
 | Vision automation | pyautogui + LLM vision (fallback only) |
@@ -225,7 +225,7 @@ assistant/
     providers/               # base, gemini, groq, cerebras, ollama — self-register on import
 
   storage/                   # Single SQLite connection + per-domain repos. 14 repos.
-    db.py                    # Singleton, WAL mode, versioned migrations (current schema: v25)
+    db.py                    # Singleton, WAL mode, versioned migrations (current schema: v26)
     repos/                   # personality, preference, procedure, settings, shortcut, memory,
                              #   knowledge_graph, schedule, monitor, session, telemetry,
                              #   automation_cache, app_manifest_index
@@ -402,8 +402,9 @@ Extraction runs after every meaningful turn, gated by noise filters (path/URL-sh
 Schema history: `event_at` + `invalid_at` landed in **v16**; provenance in **v17**;
 `kg_commitments` in **v18**; a facts/conversations FTS trigger fix in **v19**; the
 `security_skip` marker (§20.7) in **v20**; who installed anything that runs later in
-**v21**; tasks in **v22**; telemetry columns in **v23**–**v25**. Migrations are sequential in
-`storage/db.py` — `_migrate_v1` … `_migrate_v25`.
+**v21**; tasks in **v22**; telemetry columns in **v23**–**v25**; the `page_derived` marker
+(§20.6b) in **v26**. Migrations are sequential in `storage/db.py` — `_migrate_v1` …
+`_migrate_v26`.
 
 Helper scripts: `scripts/kg_check.py`, `scripts/kg_probe_cosine.py`, `scripts/kg_wipe.py`.
 
@@ -1073,11 +1074,19 @@ explaining model has no tools and its output is cleaned text, never parsed; file
 in the reply come from the add-on. A reply built from a non-public piece carries no
 explanation (it goes on a private card) and marks the session private.
 
-A reply that carries any page text is saved with `security_skip`
-(`core.private_output.keep_out_of_history`). Every reader that hands recent turns to a
-model drops TENKA's side of such a turn (`storage.repos.memory.for_models`, or its own
-check); the list, and a sweep that fails on a new reader, is
-`tests/test_kept_out_of_history.py`. Refused or skipped turns are dropped the same way.
+The yes is the whole reply, from the same closed sets an offer is answered from; anything
+else drops the question and is handled as an ordinary turn. The question is not asked
+while another pending question is open.
+
+A reply that carries any page text is saved `page_derived` (schema v26,
+`core.private_output.keep_out_of_history`) and dropped **whole**, question and reply, from
+every model prompt, summary, memory search and index: one SQL condition,
+`storage.repos.memory.MODEL_VISIBLE`, which `get_recent` applies unless a display of the
+person's own transcript asks otherwise. It is never embedded, never ingested into the
+knowledge graph, never used to resume a suspended plan, and never logged (spoken with
+`private`, logged as a placeholder). `security_skip` keeps its own, older meaning (§20.7).
+The reader list, and sweeps that fail on a new reader or an unfiltered
+`FROM conversations`, are `tests/test_kept_out_of_history.py`.
 
 ### 20.8 Routes 6b adds
 

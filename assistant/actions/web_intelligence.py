@@ -36,7 +36,6 @@ Modes:
 """
 
 import logging
-import re
 from collections import Counter
 
 from .registry import tool_registry
@@ -71,7 +70,6 @@ NO_WATCH = ("Nothing is being watched. Press the Web Intelligence button on "
             "the page, choose Watch this tab, then ask again.")
 NOTHING_TO_UNDO = ("Nothing has been changed on any page, so there's nothing "
                    "to undo. Web Intelligence only reads.")
-REASK = "Send what's on the private card to the model? Say yes or no."
 CANT_ASK_NOW = ("Another question is waiting on an answer, so I sent nothing. "
                 "Ask me again after it.")
 UNKNOWN_MODE = ("I can set up Web Intelligence, check the watch, list the "
@@ -324,8 +322,13 @@ def _deliver(result) -> str:
         private_output.mark_private()
     if result.held is not None:
         import assistant.actions as _act
-        from ..pending import try_arm
-        if not try_arm(_act.pending_web_snippet, result.held):
+        from ..pending import pending_registry, try_arm
+        state = _act.pending_web_snippet
+        # Not while another question is open: whichever row of the pending
+        # loop comes first would take this question's "yes" as its own.
+        if pending_registry.any_active(exclude={state.name}):
+            return CANT_ASK_NOW
+        if not try_arm(state, result.held):
             return CANT_ASK_NOW
         _show("Web Intelligence: send this to the model?",
               _places_card(result.held.places), SNIPPETS_CARD)
@@ -382,12 +385,6 @@ async def _explain(question: str) -> str:
     return await _run_explain(lambda: ex.explain(question))
 
 
-# Whole words, and a refusal wins: "don't send it" contains "send". A yes
-# must open a short reply: "sure, but first what does the banner do" is a
-# new question, not consent to send page text.
-_NO = re.compile(r"\b(no|not|nope|nah|cancel|don'?t|stop|never ?mind|forget it)\b")
-_YES = re.compile(r"(yes|yeah|yep|sure|ok|okay|send( it)?|go ahead|do it)\b")
-_YES_WORDS = 6
 
 
 async def handle_pending_web_snippet(text: str) -> "str | None":
@@ -396,12 +393,18 @@ async def handle_pending_web_snippet(text: str) -> "str | None":
     Reached only from `main.py`'s pending loop, which lets through only the
     person who armed it, in a live turn at this machine
     (`PendingState.live_only`). A yes sends what was held -- if the watch it
-    came from is still the one being watched. No, an unrelated message, the
-    timeout and Stop all send nothing; the first two end the question here.
+    came from is still the one being watched.
+
+    Consent is the whole reply, never a word in it: the same closed sets an
+    offer is answered from (`pending_handlers._OFFER_ACCEPT`), so "okay open
+    youtube" is a command and "sure is cold today" is small talk. Every
+    answer ends the question. Anything that is not a yes or a no sends
+    nothing and returns None, so the turn goes on with its own words.
     """
     import assistant.actions as _act
     from ..automation.web_intelligence import explain as ex
     from ..pending import try_clear
+    from .pending_handlers import _OFFER_ACCEPT, _OFFER_DECLINE, _answer_words
 
     held = _act.pending_web_snippet.payload
     if held is None:
@@ -409,24 +412,18 @@ async def handle_pending_web_snippet(text: str) -> "str | None":
         _close(SNIPPETS_CARD)
         return None
 
-    words = text.strip().lower()
-    is_no = bool(_NO.search(words))
-    is_yes = (not is_no and len(words.split()) <= _YES_WORDS
-              and bool(_YES.match(words)))
-
-    if is_yes or is_no or len(words.split()) > 3:
-        # Ended before anything is awaited, so a second answer finds nothing.
-        try_clear(_act.pending_web_snippet)
-        _close(SNIPPETS_CARD)
-    if is_yes:
+    # Ended before anything is awaited, so a second answer finds nothing.
+    try_clear(_act.pending_web_snippet)
+    _close(SNIPPETS_CARD)
+    words = _answer_words(text)
+    if words in _OFFER_ACCEPT:
         logger.info("[ACTIONS] web intelligence: the person approved sending")
         return await _run_explain(lambda: ex.explain_held(held))
-    if is_no:
+    if words in _OFFER_DECLINE:
         logger.info("[ACTIONS] web intelligence: the person declined sending")
         return _deliver(ex.declined(held))
-    if len(words.split()) > 3:
-        return None
-    return REASK
+    logger.info("[ACTIONS] web intelligence: not an answer; nothing sent")
+    return None
 
 
 # ─── Modes ───────────────────────────────────────────────────────────────────

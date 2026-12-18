@@ -20,7 +20,8 @@ both model contracts faked and everything handed to them recorded:
   - junk or empty search words, and nothing found, end in "I couldn't find
     it" within three rounds; a watch that ended is said as that;
   - ESC stops between rounds;
-  - a turn whose reply carries page text is saved with `security_skip`.
+  - a turn whose reply carries page text is saved `page_derived`, its reply
+    is spoken but never logged, and no suspended plan is resumed with it.
 
 Run with:  py -3.11 -m pytest tests/test_web_intelligence_explain.py -v
 """
@@ -48,6 +49,7 @@ from assistant.automation.web_intelligence import gate, session  # noqa: E402
 from assistant.core import private_output  # noqa: E402
 from assistant.core import webintel_protocol as proto  # noqa: E402
 from assistant.core.abort import abort  # noqa: E402
+from assistant.core.capabilities import Capability  # noqa: E402
 from assistant.io.api import webintel_ws  # noqa: E402
 
 # The harness that runs one real turn through main.py, edges stubbed.
@@ -363,7 +365,7 @@ def test_yes_sends_it_and_the_reply_never_quotes_it(addon, models, cards):
     assert held() is None
 
 
-@pytest.mark.parametrize("text", ["no", "no, don't send it", "nope", "don't"])
+@pytest.mark.parametrize("text", ["no", "No.", "nope", "no thanks", "cancel"])
 def test_no_sends_nothing_and_says_where(addon, models, cards, text):
     _arm(addon, models, cards)
     reply = answer(text)
@@ -375,34 +377,64 @@ def test_no_sends_nothing_and_says_where(addon, models, cards, text):
     assert not private_output.session_has_private()
 
 
-def test_an_unrelated_reply_sends_nothing_and_ends_the_question(addon, models, cards):
-    _arm(addon, models, cards)
-    assert answer("what time is it in tokyo right now") is None
-    assert models.syntheses == [] and held() is None
-
-
-@pytest.mark.parametrize("text", [
+#: Sentences that open with, or contain, a word a yes is made of. Each is a
+#: command or small talk; none is consent to send page text.
+NOT_CONSENT = [
+    "okay open youtube",
+    "ok what time is it",
+    "send me the weather",
+    "send an email to sam",
+    "sure is cold today",
+    "do it later please",
+    "go ahead and close this tab",
     "sure, but first tell me what the cookie banner does",
     "what happens if I say yes",
     "is it okay",
-])
-def test_a_yes_inside_another_sentence_is_not_consent(addon, models, cards, text):
+    "yes but only the public one",
+    "hmm",
+]
+
+
+@pytest.mark.parametrize("text", NOT_CONSENT)
+def test_anything_but_a_plain_answer_sends_nothing_and_lets_the_turn_go_on(
+        addon, models, cards, text):
+    """Nothing sent, the question dropped, and None -- so the pending loop
+    hands the words on as an ordinary turn instead of swallowing them."""
     _arm(addon, models, cards)
-    answer(text)
+    assert answer(text) is None
     assert models.syntheses == []
+    assert held() is None and wi.SNIPPETS_CARD in cards.closed
 
 
-@pytest.mark.parametrize("text", ["yes", "yes please", "okay, send it", "go ahead"])
+@pytest.mark.parametrize("text", ["yes", "Yes, please.", "okay", "go ahead", "sure"])
 def test_a_plain_yes_is_consent(addon, models, cards, text):
     _arm(addon, models, cards)
     answer(text)
     assert len(models.syntheses) == 1
 
 
-def test_an_unclear_short_reply_asks_again(addon, models, cards):
-    _arm(addon, models, cards)
-    assert answer("hmm") == wi.REASK
-    assert models.syntheses == [] and held() is not None
+def test_the_consent_words_are_the_offer_sets():
+    """One closed list of what counts as yes, shared with the offer answer --
+    a second, looser list is how "okay open youtube" became consent."""
+    import inspect
+    from assistant.actions import pending_handlers
+    src = inspect.getsource(wi.handle_pending_web_snippet)
+    assert "_OFFER_ACCEPT" in src and "_answer_words" in src
+    assert "go ahead and close this tab" not in pending_handlers._OFFER_ACCEPT
+
+
+def test_it_is_not_asked_while_another_question_is_open(addon, models, cards):
+    """Whichever pending row comes first in the loop would take this
+    question's yes as its own."""
+    other = actions.pending_offer
+    other.set(object())
+    try:
+        addon(searches=[found(result(public=False))])
+        assert explain() == wi.CANT_ASK_NOW
+        assert held() is None and models.syntheses == []
+        assert cards.shown(wi.SNIPPETS_CARD) == []
+    finally:
+        other.clear()
 
 
 def test_a_timeout_sends_nothing(addon, models, cards):
@@ -483,14 +515,25 @@ def quiet_turn(turn, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_voice_yes_at_this_machine_sends_it(addon, models, cards, quiet_turn):
-    """The permitted path, end to end: armed by voice, answered by voice."""
+async def test_a_voice_yes_at_this_machine_sends_it(addon, models, cards, quiet_turn,
+                                                    monkeypatch):
+    """The permitted path, end to end: armed by voice, answered by voice. The
+    reply names the add-on's file, so it is spoken `private` -- never logged."""
+    from assistant import main as m
+    speaks: list = []
+
+    async def _speak(text, *a, **k):
+        speaks.append(k.get("private"))
+
+    monkeypatch.setattr(m.tts, "speak", _speak)
     await _arm_for(actions.LOCAL_PRINCIPAL, addon, models, cards)
     await _yes_turn(source="stt", principal=actions.LOCAL_PRINCIPAL,
                     at_this_machine=True)
     assert len(models.syntheses) == 1
     saved = [k for _, k in quiet_turn.saved]
-    assert saved and saved[-1].get("security_skip") is True, saved
+    assert saved and saved[-1].get("page_derived") is True, saved
+    assert not saved[-1].get("security_skip"), "a page turn is not a refusal"
+    assert speaks == [True], speaks
 
 
 @pytest.mark.asyncio
@@ -508,6 +551,93 @@ async def test_the_same_device_over_a_tunnel_cannot(addon, models, cards, quiet_
     await _yes_turn(source="studio", principal="device:a", at_this_machine=False)
     assert models.syntheses == []
     assert held() is not None, "a skipped answer must leave the question armed"
+
+
+@pytest.mark.asyncio
+async def test_a_tunnel_attempt_is_counted_for_the_owner(addon, models, cards, quiet_turn):
+    """Skipped, and counted -- the owner learns another device reached for it
+    when she next answers (KI-13's notice)."""
+    await _arm_for(actions.LOCAL_PRINCIPAL, addon, models, cards)
+    await _yes_turn(source="studio", principal="device:a", at_this_machine=False)
+    assert models.syntheses == []
+    assert actions.pending_web_snippet.take_foreign_attempts() == 1
+
+
+@pytest.mark.asyncio
+async def test_an_unrelated_reply_is_handled_as_its_own_command(
+        addon, models, cards, quiet_turn, monkeypatch):
+    """Through the real loop: the question is dropped, nothing is sent, and
+    the words go on to intent detection like any other turn."""
+    from assistant import main as m
+    from assistant.intent import IntentResult
+    classified: list = []
+
+    async def _detect(text, *a, **k):
+        classified.append(text)
+        return IntentResult(intent="small_talk", response="", params={})
+
+    monkeypatch.setattr(m, "detect_intent", _detect)
+    await _arm_for(actions.LOCAL_PRINCIPAL, addon, models, cards)
+
+    class _Bridge:
+        async def send_command(self, *a, **k):
+            pass
+
+        async def send_thought(self, *a, **k):
+            pass
+
+    await asyncio.wait_for(m.process_text_from_queue(
+        "stt", "okay open youtube", _Bridge(), grants=actions.LOCAL_GRANTS,
+        principal=actions.LOCAL_PRINCIPAL, raise_context=actions.LOCAL_RAISE_CONTEXT,
+        at_this_machine=True), 30)
+    assert models.syntheses == [] and held() is None
+    assert any("open youtube" in str(t) for t in classified), classified
+
+
+@pytest.mark.asyncio
+async def test_a_suspended_plan_is_not_resumed_with_page_text(
+        addon, models, cards, quiet_turn, monkeypatch):
+    from assistant.brain import plan_runner
+    resumed: list = []
+
+    async def _resume(text=""):
+        resumed.append(text)
+        return None
+
+    monkeypatch.setattr(plan_runner, "has_suspended_plan", lambda: True)
+    monkeypatch.setattr(plan_runner, "resume", _resume)
+    await _arm_for(actions.LOCAL_PRINCIPAL, addon, models, cards)
+    await _yes_turn(source="stt", principal=actions.LOCAL_PRINCIPAL, at_this_machine=True)
+    assert len(models.syntheses) == 1
+    assert resumed == []
+
+
+@pytest.mark.asyncio
+async def test_a_suspended_plan_is_still_resumed_by_other_answers(quiet_turn, monkeypatch):
+    """The control: an ordinary pending answer resumes the plan as before."""
+    from assistant import main as m
+    from assistant.brain import plan_runner
+    resumed: list = []
+
+    async def _resume(text=""):
+        resumed.append(text)
+        return None
+
+    async def _handler(text):
+        return "Done."
+
+    monkeypatch.setattr(plan_runner, "has_suspended_plan", lambda: True)
+    monkeypatch.setattr(plan_runner, "resume", _resume)
+    state = actions.pending_offer
+    row = (_handler, "TESTROW", "small_talk", False, Capability.OBSERVE, state)
+    monkeypatch.setattr(m, "_PENDING_HANDLERS", [row])
+    state.set(object())
+    try:
+        await _yes_turn(source="stt", principal=actions.LOCAL_PRINCIPAL,
+                        at_this_machine=True)
+    finally:
+        state.clear()
+    assert resumed == ["Done."]
 
 
 @pytest.mark.asyncio
@@ -833,7 +963,7 @@ def test_a_turn_with_page_text_is_kept_out_but_a_status_turn_is_not(addon, model
 
 
 @pytest.mark.asyncio
-async def test_the_explain_turn_is_saved_with_security_skip(addon, models, cards, turn,
+async def test_the_explain_turn_is_saved_page_derived(addon, models, cards, turn,
                                                             monkeypatch):
     """Through the real dispatch: a public explanation is page text, so the
     saved row is marked -- the reply carries words a page's file wrote."""
@@ -862,7 +992,51 @@ async def test_the_explain_turn_is_saved_with_security_skip(addon, models, cards
         raise_context=actions.LOCAL_RAISE_CONTEXT, at_this_machine=True), 30)
     assert len(models.syntheses) == 1
     rows = [k for _, k in turn.saved]
-    assert rows and rows[-1]["security_skip"] is True, rows
+    assert rows and rows[-1]["page_derived"] is True, rows
+    assert rows[-1]["security_skip"] is False, "a page turn is not a refusal"
+
+
+@pytest.mark.asyncio
+async def test_a_page_reply_is_spoken_but_never_logged(addon, models, cards, quiet_turn,
+                                                     monkeypatch, caplog):
+    """Through the real turn and the real yes: the explanation and the reply
+    reach no log line -- not `Executed`, not `Response:`, not TTS's
+    `Speaking:` (which is told `private`)."""
+    from assistant import main as m
+    from assistant.intent import IntentResult
+    caplog.set_level(logging.DEBUG)
+    speaks: list = []
+
+    async def _speak(text, *a, **k):
+        speaks.append((text, k.get("private")))
+
+    monkeypatch.setattr(m.tts, "speak", _speak)
+
+    async def _detect(*a, **k):
+        return IntentResult(intent="web_intelligence", response="",
+                            params={"mode": "explain"})
+
+    monkeypatch.setattr(m, "detect_intent", _detect)
+    addon(searches=[found(result())])
+    models.explanation = f"It reads {MARK} and doubles it."
+
+    class _Bridge:
+        async def send_command(self, *a, **k):
+            pass
+
+        async def send_thought(self, *a, **k):
+            pass
+
+    await asyncio.wait_for(m.process_text_from_queue(
+        "stt", "where is the upgrade cost set", _Bridge(),
+        grants=actions.LOCAL_GRANTS, principal=actions.LOCAL_PRINCIPAL,
+        raise_context=actions.LOCAL_RAISE_CONTEXT, at_this_machine=True), 30)
+    assert len(models.syntheses) == 1
+    assert speaks and all(private is True for _, private in speaks), speaks
+    assert any(MARK in text for text, _ in speaks), "the reply was not spoken"
+    logged = "\n".join(r.getMessage() for r in caplog.records)
+    assert "Executed 'web_intelligence'" in logged, "the log line moved"
+    assert MARK not in logged and "app.js" not in logged
 
 
 def test_the_note_is_shared_with_child_tasks_and_reset_after_the_turn():

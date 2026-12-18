@@ -87,9 +87,10 @@ instead of beside it as something a caller could ask.
   background work to read as the person asking (`ARCHITECTURE.md` §20.6a).
 - **A live-only question is answered only from here.** `PendingState(live_only=True)` is
   skipped by `main.py`'s pending loop unless the turn is at this machine and not a replay.
-  Ownership cannot stand in for it. A reply carrying page text calls
-  `private_output.keep_out_of_history()`; a new reader of recent turns that feeds a model
-  must drop such turns' replies (`tests/test_kept_out_of_history.py` fails until it does).
+  Ownership cannot stand in for it; a skipped attempt is still counted for the owner. Consent
+  is a whole reply from a closed set, never a word in a sentence. A reply carrying page text
+  calls `private_output.keep_out_of_history()`: saved `page_derived`, dropped whole from
+  every model-facing reader, never logged (`tests/test_kept_out_of_history.py`).
 - **`DANGEROUS_PATTERNS` stays deleted.** Do not reintroduce a word deny-list. If a new
   class of harm needs blocking, the boundary is a capability enforced at dispatch.
 

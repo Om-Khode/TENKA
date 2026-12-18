@@ -448,8 +448,7 @@ async def handle_file_task(params: dict, llm_response: str, bridge=None,
     recent = _mem.get_recent(n=2)
     context_hint = ""
     if recent:
-        # A turn kept out of model history keeps only the person's words.
-        last = _mem.for_models(recent)[-1]
+        last = recent[-1]
         context_hint = (
             f"\nFor context, the previous exchange was:\n"
             f"  User: {last.get('user_input', '')}\n"

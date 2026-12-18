@@ -836,7 +836,9 @@ def why_do_you_think_that(
             conv_id = None
         if conv_id is not None:
             conv_row = db.fetchone(
-                "SELECT * FROM conversations WHERE id = ?", (conv_id,),
+                # Page-derived turns are never shown as provenance (V26).
+                "SELECT * FROM conversations WHERE id = ? AND page_derived = 0",
+                (conv_id,),
             )
     return {
         "source_turn_id": tid,

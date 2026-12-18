@@ -87,7 +87,8 @@ def test_the_column_exists_after_migration(db, column):
 
 
 def test_the_schema_version_moved(db):
-    assert db._get_version() == 25
+    # At least V25, which added these columns; later migrations move it on.
+    assert db._get_version() >= 25
 
 
 def test_context_bytes_are_recorded_by_the_real_builder(tracker):

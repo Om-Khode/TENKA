@@ -189,7 +189,8 @@ async def recover_crashed_session() -> None:
 
     rows = repo._db.fetchall(
         "SELECT user_input, response, timestamp, security_skip FROM conversations "
-        "WHERE session_id = ? ORDER BY id ASC",
+        # Page-derived turns never reach the summarizer (schema V26).
+        "WHERE session_id = ? AND page_derived = 0 ORDER BY id ASC",
         (crashed_id,),
     )
     if not rows:

@@ -29,13 +29,34 @@ from ...core.redact import redact_secrets_strict
 #: Said in place of an address, inside anything sent to a model.
 ADDRESS = "[address]"
 
-# An address in text: a scheme, `www.`, or a host after `//` as code writes a
-# same-protocol link. Generic grammar, never a site.
+# An address in text. Generic grammar, never a site. Caught:
+#   - a scheme (`https://...`, `wss://...`) or `www.`;
+#   - a host after `//`, as code writes a same-protocol link;
+#   - a dotted host followed by a path that starts with a letter, or by a
+#     port (`api.example.com/v1`, `cdn.example.net:8443`). A property chain
+#     divided by a number (`x.length/2`) is left alone; one divided by a name
+#     with no space (`obj.count/total`) is scrubbed -- the cheap mistake;
+#   - a bare dotted name ending in one of a few generic top-level domains;
+#   - a quoted string that is a path from the site's root (`"/api/v2/orders"`,
+#     `'/login?next=1'`) -- not `./` or `../`, which is how code names its own
+#     modules.
+# What still passes is listed in `tests/test_web_intelligence_gate.py`
+# (`test_what_the_address_scrub_still_lets_through`).
+_HOST = r"(?:[a-z0-9](?:[a-z0-9\-]*[a-z0-9])?\.)+[a-z]{2,24}"
+_TLDS = r"(?:com|net|org|edu|gov)"
+_TAIL = r"[^\s\"'`<>)\]]*"
 _URL = re.compile(
     r"(?:\b[a-z][a-z0-9+.\-]*://[^\s\"'`<>)\]]+"
     r"|\bwww\.[^\s\"'`<>)\]]+"
-    r"|(?<![:\w/])//[a-z0-9\-]+(?:\.[a-z0-9\-]+)+(?:[/:][^\s\"'`<>)\]]*)?)",
+    r"|(?<![:\w/])//[a-z0-9\-]+(?:\.[a-z0-9\-]+)+(?:[/:][^\s\"'`<>)\]]*)?"
+    rf"|(?<![\w.@/]){_HOST}(?:/[a-z_~%]{_TAIL}|:\d{{2,5}}\b{_TAIL})"
+    rf"|(?<![\w.@/])(?:[a-z0-9\-]+\.)+{_TLDS}\b(?![.\w(])"
+    r")",
     re.IGNORECASE)
+
+# A quoted path from the site's root. The quotes are kept.
+_ROOT_PATH = re.compile(r"""(["'`])/(?![/.])(?=[^"'`\s]*[a-z0-9])[^"'`\s]*\1""",
+                        re.IGNORECASE)
 
 # What a file name may be, to be said and shown: short, no spaces, no address.
 _NAME = re.compile(r"[\w.\-+@~/]{1,80}")
@@ -43,11 +64,12 @@ _NAME = re.compile(r"[\w.\-+@~/]{1,80}")
 
 def without_addresses(text: str) -> str:
     """`text` with every address replaced by `ADDRESS`."""
-    return _URL.sub(ADDRESS, text)
+    text = _URL.sub(ADDRESS, text)
+    return _ROOT_PATH.sub(lambda m: m.group(1) + ADDRESS + m.group(1), text)
 
 
 def has_address(text: str) -> bool:
-    return bool(_URL.search(text))
+    return bool(_URL.search(text) or _ROOT_PATH.search(text))
 
 
 # ─── The decision ────────────────────────────────────────────────────────────
