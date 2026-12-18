@@ -558,8 +558,12 @@ def _live_dispatch_violations(found: "dict[str, tuple[list[str], int]]") -> list
             if calls or kinds != ["definition"]:
                 bad.append(f"{path}: {kinds}, {calls} call(s)")
         elif path == "assistant/main.py":
-            if calls != 1:
-                bad.append(f"{path}: {calls} calls, expected exactly 1")
+            # Exactly one import and one use of the imported name, and that use
+            # is the call: `ld2 = _live_dispatch` or handing it to another
+            # module would add a reference and is refused here.
+            if calls != 1 or sorted(kinds) != ["import", "name"]:
+                bad.append(f"{path}: {kinds}, {calls} call(s); expected one "
+                           f"import and one call")
         else:
             bad.append(f"{path}: reaches live_dispatch ({kinds}, {calls} call(s))")
     if "assistant/core/principal.py" not in found:
@@ -600,6 +604,55 @@ def test_a_second_call_in_main_is_caught():
     kinds, calls = found["assistant/main.py"]
     found["assistant/main.py"] = (kinds, calls + 1)
     assert _live_dispatch_violations(found)
+
+
+@pytest.mark.parametrize("planted", [
+    # Rebound, then called twice -- still "one" call through the alias.
+    "from .core.principal import live_dispatch as _live_dispatch\n"
+    "ld2 = _live_dispatch\n"
+    "with _live_dispatch(True):\n    pass\n",
+    # Handed to another module.
+    "from .core.principal import live_dispatch as _live_dispatch\n"
+    "with _live_dispatch(True):\n    pass\n"
+    "helper.install(_live_dispatch)\n",
+])
+def test_main_may_only_import_it_and_call_it_once(planted):
+    found = _tree_references("live_dispatch")
+    found["assistant/main.py"] = _references(ast.parse(planted), "live_dispatch")
+    assert any("main.py" in v for v in _live_dispatch_violations(found))
+
+
+_LIVE_TURN_READERS = frozenset({"assistant/core/principal.py",
+                                "assistant/actions/__init__.py"})
+
+
+def _live_turn_violations(found) -> list[str]:
+    bad = [f"{p}: reaches live_turn ({kinds})"
+           for p, (kinds, _) in found.items() if p not in _LIVE_TURN_READERS]
+    bad += [f"{p} no longer reaches live_turn" for p in _LIVE_TURN_READERS
+            if p not in found]
+    return bad
+
+
+def test_only_principal_and_dispatch_touch_the_flag_itself():
+    """The ContextVar can be set directly under any name. Only the module that
+    owns it and the one that consumes it may reach it at all; everyone else
+    goes through `live_dispatch` / `not_live`."""
+    found = _tree_references("live_turn")
+    assert found, "walked nothing"
+    assert _live_turn_violations(found) == []
+
+
+@pytest.mark.parametrize("planted", [
+    "from ..core.principal import live_turn as flag\nflag.set(True)\n",
+    "from ..core import principal\nprincipal.live_turn.set(True)\n",
+    "from ..core import principal\ngetattr(principal, 'live_turn').set(True)\n",
+])
+def test_the_flag_sweep_sees_a_planted_setter(planted):
+    found = _tree_references("live_turn")
+    found["assistant/automation/event_bus.py"] = _references(
+        ast.parse(planted), "live_turn")
+    assert any("event_bus.py" in v for v in _live_turn_violations(found))
 
 
 def test_the_not_live_sites_are_all_still_there():

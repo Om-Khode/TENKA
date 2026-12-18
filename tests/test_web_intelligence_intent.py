@@ -524,7 +524,9 @@ def test_stop_stops_and_closes_the_card(addon, cards):
                     proto.Rpc.WATCH_STOP: watch("idle")})
     reply = ask("stop")
     assert proto.Rpc.WATCH_STOP in conn.methods()
+    # Both cards: the dropped data must not stay on screen either way.
     assert wi.DETAILS_CARD in cards.closed
+    assert wi.STATUS_CARD in cards.closed
     assert "Stopped" in reply
 
 

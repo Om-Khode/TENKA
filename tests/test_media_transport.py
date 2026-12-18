@@ -239,7 +239,7 @@ def test_the_capability_gate_and_intent_count_are_unchanged():
     from assistant import config
     from assistant.core.capabilities import Capability
     from assistant.core.intent_capabilities import REQUIRED_CAPABILITY
-    assert len(config.INTENTS) == 40
+    assert len(config.INTENTS) == 41
     assert "media_control" not in config.INTENTS
     assert REQUIRED_CAPABILITY["code_executor"] is Capability.EXECUTE
 

@@ -155,8 +155,9 @@ PERSISTS_AUTHORITY: frozenset[str] = frozenset({
     # TENKA with permanent reach into the user's logged-in sessions long after
     # the raise expired. Standing EXECUTE at the keyboard, not a raise.
     "browser_extension_setup",
-    # Its `setup` mode mints the Web Intelligence add-on's credential: the same
-    # durable gain as the line above, bought the same way.
+    # Its `setup` mode (when no token exists) and its `new_token` mode mint the
+    # Web Intelligence add-on's credential: the same durable gain as the line
+    # above, bought the same way.
     "web_intelligence",
 })
 
