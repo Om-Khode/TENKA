@@ -112,3 +112,31 @@ def test_the_turn_pipeline_asks_before_the_classifier():
             if name in ("claims", "detect_intent"):
                 calls.setdefault(name, node.lineno)
     assert calls["claims"] < calls["detect_intent"]
+
+
+@pytest.mark.parametrize("said", (
+    "forget what you sent", "Forget what you sent.", "drop what you just sent",
+    "okay, forget everything you sent to the model",
+))
+def test_forgetting_what_was_sent_is_ours_while_something_is_held(
+        said, monkeypatch):
+    monkeypatch.setattr(route.sent, "current", lambda: object())
+    assert route.forgets_sent(said) is True
+    monkeypatch.setattr(route.sent, "current", lambda: None)
+    assert route.forgets_sent(said) is False
+
+
+@pytest.mark.parametrize("said", (
+    "forget what I said", "forget about my address",
+    "delete what you sent to mom", "forget what you sent to mom",
+    "show me what you sent",
+))
+def test_other_forgetting_stays_with_memory(said, monkeypatch):
+    monkeypatch.setattr(route.sent, "current", lambda: object())
+    assert route.forgets_sent(said) is False
+
+
+def test_the_memory_rules_are_asked_after_the_forget_check():
+    src = (_ROOT / "assistant" / "main.py").read_text(encoding="utf-8")
+    assert (src.index("_webintel_route.forgets_sent(")
+            < src.index("regex_router.pre_route(intent_input)"))
