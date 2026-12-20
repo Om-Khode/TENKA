@@ -765,6 +765,13 @@ async def handle_web_intelligence(
     if bridge:
         await bridge.send_thought("thinking")
 
+    # "Why does X happen? use web intelligence" is classified as setup: the
+    # sentence names the feature. A question is answered, not given steps.
+    if mode == "setup" and params.get("question"):
+        from ..automation.web_intelligence import route
+        if route.asks(_question(params, llm_response)):
+            mode = "explain"
+
     if mode not in MODES:
         msg = UNKNOWN_MODE
     elif mode in ("setup", "new_token"):

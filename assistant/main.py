@@ -2283,6 +2283,15 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
         else:
             # Step 1c: Regex pre-router — zero API cost for common commands
             _regex_result = regex_router.pre_route(intent_input)
+            if not _regex_result:
+                # A question about the watched tab: the classifier cannot know
+                # one is being watched (`automation/web_intelligence/route.py`).
+                from .automation.web_intelligence import route as _webintel_route
+                if await _webintel_route.claims(intent_input):
+                    from .intent import IntentResult
+                    _regex_result = IntentResult(
+                        intent="web_intelligence", response=transcription,
+                        params={"mode": "explain", "question": intent_input})
             if _regex_result:
                 logger.info(f"[REGEX] Matched → {_regex_result.intent}")
                 intent_result = _regex_result
