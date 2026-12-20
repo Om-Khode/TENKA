@@ -22,6 +22,7 @@ The secret check is a backstop that can miss things, not a guarantee (design
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 from ...core.redact import redact_secrets_strict
@@ -61,10 +62,13 @@ ADDRESS = "[address]"
 #     `'/login?next=1'`) -- not `./` or `../`, which is how code names its own
 #     modules.
 # Left alone on purpose, though e10bdb6 replaced them:
-#   - one dot, a last label all in capitals, then a slash: a constant divided
-#     by something (`Math.PI/scale`). A host written that way passes too;
-#   - right after `?`, one dot, a port and no path: a ternary's value
+#   - one dot, a last label all in capitals, a slash and one plain name: a
+#     constant divided by something (`Math.PI/scale`). A host written that
+#     way passes too;
+#   - right after `?`, one dot, a port: a ternary's value
 #     (`a?cfg.timeout:30`). A host written that way passes too.
+#   Either only with nothing address-like after it (see `_CODE_END`):
+#   `EVIL.IO/users/S` and `?db.internal:5432#pw=S` are replaced.
 # An address another pattern finds inside such a span is still replaced.
 # What still passes is listed in the gate tests
 # (`test_what_the_address_scrub_still_lets_through`).
@@ -74,9 +78,13 @@ _TLDS = r"(?:com|net|org|edu|gov)"
 _TAIL = r"[^\s\"'`<>)\]]*"
 # Bracketed IPv6, with a zone id as a URL writes it (`[fe80::1%25eth0]`).
 _V6 = r"\[[0-9a-f]*:[0-9a-f:.]*(?:%(?:25)?[\w.\-]+)?\]"
-# The two shapes above, as they look from the start of a dotted host.
-_CONSTANT_AT = rf"(?-i:[A-Za-z][A-Za-z0-9]*\.[A-Z]{{2,24}}){_SL}"
-_TERNARY_AT = r"(?<=\?)[a-z0-9\-]+\.[a-z]{2,24}:\d{2,5}(?![\w.:/\\])"
+# The two shapes above, as they look from the start of a dotted host. Each is
+# exempt only when nothing address-like follows it: the end of the text, a
+# space, or `;`, `)`, `}`, `]`.
+_CODE_END = r"(?=$|[\s;)}\]])"
+_CONSTANT_AT = (rf"(?-i:[A-Za-z][A-Za-z0-9]*\.[A-Z]{{2,24}}){_SL}"
+                rf"[a-z_$][\w$]*{_CODE_END}")
+_TERNARY_AT = rf"(?<=\?)[a-z0-9\-]+\.[a-z]{{2,24}}:\d{{2,5}}{_CODE_END}"
 
 
 def _p(pattern: str) -> "re.Pattern[str]":
@@ -92,12 +100,18 @@ def _p(pattern: str) -> "re.Pattern[str]":
 #: that: a piece is at most `session.MAX_SNIPPET` (1,000), and the rest are a
 #: question, search words, a model's sentences and file names.
 #: `tests/test_web_intelligence_gate.py` times every shape found.
+#:
+#: A pattern's match is cut short by a stop character (`_STOP`), and only an
+#: IPv6 address's `]` is ever taken inside one; `_TAKES_STOP` names the
+#: patterns that may. That is what decides where the next search resumes
+#: (`_every_match`).
 _PATTERNS: "tuple[re.Pattern[str], ...]" = (
     # A scheme, and the whole run of scheme characters before it: tried only
     # where such a run starts, and read once (possessive), so a long
     # `a.a.a...` costs one pass, not one per dot.
-    _p(rf"(?<![a-z0-9+.\-])[a-z0-9+.\-]++:{_SL}{_SL}"
-       rf"(?:{_V6})?[^\s\"'`<>)\]]*"),
+    _p(rf"(?<![a-z0-9+.\-])[a-z0-9+.\-]++:{_SL}{_SL}[^\s\"'`<>)\]]*"),
+    # The same, with a bracketed IPv6 host (`http://[::1]/x`).
+    _p(rf"(?<![a-z0-9+.\-])[a-z0-9+.\-]++:{_SL}{_SL}{_V6}[^\s\"'`<>)\]]*"),
     # `www.` and all that follows it.
     _p(r"\bwww\.[^\s\"'`<>)\]]+"),
     # A same-protocol link, its slashes plain or JSON escaped, with all that
@@ -116,6 +130,9 @@ _PATTERNS: "tuple[re.Pattern[str], ...]" = (
     # A bare name under a generic top-level domain.
     _p(rf"(?<![\w.@/])(?:[a-z0-9\-]+\.)+{_TLDS}\b(?![.\w(])"),
 )
+_STOP = "\t\n\v\f\r \"'`<>)]"
+#: The two with an IPv6 address in them, which takes a `]`.
+_TAKES_STOP = frozenset({1, 9})
 
 #: The scrub of e10bdb6, verbatim but for its first branch, the scheme
 #: (`\b[a-z][a-z0-9+.\-]*://[^\s"'`<>)\]]+`). That branch alone costs one
@@ -137,22 +154,48 @@ _E10BDB6 = _p(
 _DELIBERATE = _p(rf"{_CONSTANT_AT}|{_TERNARY_AT}")
 
 # A quoted path from the site's root, its slashes plain or JSON escaped. Its
-# inside (group 2) is replaced; the quotes are kept.
+# inside (group 2) is replaced; the quotes are only looked at, never taken, so
+# one string's closing quote can open the next.
 _ROOT_PATH = _p(
-    r"""(["'`])((?:/(?![/.])|\\/(?!\\?/|\.))(?=[^"'`\s]*[a-z0-9])[^"'`\s]*)\1""")
+    r"""(?<=(["'`]))((?:/(?![/.])|\\/(?!\\?/|\.))(?=[^"'`\s]*[a-z0-9])[^"'`\s]*)(?=\1)""")
 
 # What a file name may be, to be said and shown: short, no spaces, no address.
 _NAME = re.compile(r"[\w.\-+@~/]{1,80}")
 
 
+def _every_match(pattern: "re.Pattern[str]", text: str,
+                 takes_stop: bool = False) -> "Iterator[re.Match[str]]":
+    """Every match of the pattern that `finditer` would hide behind another.
+
+    `finditer` resumes after each match, so a match can hide the pattern's
+    own next one: when a match may take a stop character (an IPv6 address's
+    `]`), the tail before it eats the start of the next match, and what
+    followed is kept (`/[::1]/[fe80::2]/secret`). For such a pattern the next
+    search resumes one place after each match's start, which finds a match at
+    every place one starts (a match is decided by where it starts, not by
+    where the search began). Any other resumes at the match's end, which
+    keeps a long run of starts (`www.www.www...`) from being read once per
+    start: a later match of the same pattern that began inside this one and
+    ended beyond it would have to take the stop character this one ended at.
+    (e10bdb6 is one alternation, so its `//www.x.io` hides its own `www.`
+    branch; the `www.` pattern finds that on its own.) The gate tests hold
+    the union to every pattern's match at every start, so a hidden match
+    any pattern can still find is a failing test, not a leak."""
+    at = 0
+    while (m := pattern.search(text, at)) is not None:
+        yield m
+        at = m.start() + 1 if takes_stop else max(m.end(), m.start() + 1)
+
+
 def pattern_spans(text: str) -> "list[tuple[str, list[tuple[int, int]]]]":
     """Each pattern's own spans in `text`, by name, before the union: what
     the tests hold the union to."""
-    out = [(f"pattern {i}", [m.span() for m in p.finditer(text)])
+    out = [(f"pattern {i}",
+            [m.span() for m in _every_match(p, text, i in _TAKES_STOP)])
            for i, p in enumerate(_PATTERNS)]
-    out.append(("e10bdb6", [m.span() for m in _E10BDB6.finditer(text)
+    out.append(("e10bdb6", [m.span() for m in _every_match(_E10BDB6, text)
                             if not _DELIBERATE.match(text, m.start())]))
-    out.append(("root path", [m.span(2) for m in _ROOT_PATH.finditer(text)]))
+    out.append(("root path", [m.span(2) for m in _every_match(_ROOT_PATH, text)]))
     return out
 
 

@@ -276,6 +276,35 @@ def test_what_the_address_scrub_still_lets_through(text):
     assert gate.without_addresses(text) == text
 
 
+@pytest.mark.parametrize("text, gone", [
+    # a ternary's value, with something address-like after the number
+    ("?evil.example:8080?key=S", "key"),
+    ("?db.internal:5432#pw=S", "pw"),
+    ("a?shop.io:80%2Fadmin%3Ftoken%3DS", "token"),
+    ("a?shop.io:80/admin", "admin"),
+    ("a?shop.io:80@x", "shop"),
+    ("a?shop.io:80,token=S", "token"),
+    # the constant shape, with more than one plain name after the slash
+    ("EVIL.IO/users/S", "users"),
+    ("A.IO/x,token=S", "token"),
+    ("Shop.COM/reset?t=S", "reset"),
+    ("Shop.COM/x#t=S", "t=S"),
+    ("Shop.COM/x.y", "Shop"),
+    ("Shop.COM\\/x\\/y", "Shop"),
+    ("x=EVIL.IO/users/S;", "users"),
+])
+def test_the_code_shapes_are_exempt_only_with_nothing_address_like_after(text, gone):
+    out = gate.without_addresses(text)
+    assert gone not in out, out
+
+
+@pytest.mark.parametrize("code", ["Math.PI/scale;", "(Math.PI/scale)", "Math.PI/scale ",
+                                  "a?cfg.timeout:30}", "[a?cfg.timeout:30]",
+                                  "a?cfg.timeout:30)"])
+def test_the_code_shapes_still_pass_where_code_ends_them(code):
+    assert gate.without_addresses(code) == code
+
+
 # ─── the scrub of e10bdb6 is a floor ─────────────────────────────────────────
 #
 # Public pieces reach a model with no yes, so the scrub is their only control:
@@ -462,20 +491,60 @@ def test_everything_the_later_rounds_replaced_is_still_replaced(url):
 
 # ─── the scrub is a union ────────────────────────────────────────────────────
 
+# A pattern's match that takes the start of its own next one (`[fe80::2]`
+# begins inside the first address's tail, and `]` stops it).
+_SELF_OVERLAP = [
+    "http://x.example/[::1]/[fe80::2]/secret-id",
+    "[::1]/[fe80::2]/secret-id",
+    "[::1]/a[fe80::2]:8443/secret-id",
+    "x://a/b://[::1]/secret-id",
+    "http://[::1]/x[::2]/secret-id",
+    '"/a"/secret-id"',
+    "//www.shop.io?token=S",
+    "//cdn.www.shop.io?token=S",
+]
+
+
+@pytest.mark.parametrize("text", _SELF_OVERLAP)
+def test_a_pattern_cannot_hide_its_own_next_match(text):
+    out = gate.without_addresses(text)
+    assert "secret" not in out and "token" not in out, out
+
+
+def test_only_the_patterns_named_as_taking_a_stop_character_take_one():
+    """`_every_match` resumes at a match's end for every other pattern; that
+    is safe only while their matches never take one."""
+    taken = set()
+    for text in list(_corpus()) + _ADVERSE_SMALL + _SELF_OVERLAP:
+        for i, p in enumerate(gate._PATTERNS):
+            for m in p.finditer(text):
+                if any(c in gate._STOP for c in m.group()):
+                    taken.add(i)
+                    assert i in gate._TAKES_STOP, (i, text, m.group())
+    assert taken == set(gate._TAKES_STOP), "walked nothing"
+
 def test_every_pattern_s_own_matches_are_replaced_whatever_the_others_match():
     """The property, generically: for every pattern and every corpus string,
     the result covers that pattern's own matches -- so no pattern can hide
     another's, and adding one can only remove more."""
+    def every_start(p, text):
+        """The pattern's match at every place one starts -- so a pattern
+        whose match hides its own next one is held to that one too."""
+        at = 0
+        while (m := p.search(text, at)) is not None:
+            yield m
+            at = m.start() + 1
+
     def own_spans(text):
         """Each pattern alone, computed here -- not by the code under test."""
         for i, p in enumerate(gate._PATTERNS):
-            yield f"pattern {i}", [m.span() for m in p.finditer(text)]
-        yield "e10bdb6", [m.span() for m in gate._E10BDB6.finditer(text)
+            yield f"pattern {i}", [m.span() for m in every_start(p, text)]
+        yield "e10bdb6", [m.span() for m in every_start(gate._E10BDB6, text)
                           if not gate._DELIBERATE.match(text, m.start())]
-        yield "root path", [m.span(2) for m in gate._ROOT_PATH.finditer(text)]
+        yield "root path", [m.span(2) for m in every_start(gate._ROOT_PATH, text)]
 
     walked = 0
-    for text in list(_corpus()) + _ADVERSE_SMALL:
+    for text in list(_corpus()) + _ADVERSE_SMALL + _SELF_OVERLAP:
         merged = gate.address_spans(text)
         for name, spans in own_spans(text):
             for a, b in spans:
@@ -573,6 +642,14 @@ _ADVERSE_SMALL = ["a." * 200 + "/", "//a" * 200, "\\/" * 300 + "a.b", "1." * 300
     lambda n: "\\/\\/a." * (n // 3),
     lambda n: "a" * n + "://" + "b" * n,
     lambda n: "(a:12/" * (n // 3),
+    # where a pattern resumes inside its own match
+    lambda n: "[::1]/" * (n // 6),
+    lambda n: "http://a/" + "[::1]/" * (n // 6),
+    lambda n: "a://" * (n // 4) + "]",
+    lambda n: "a://[::1]/" * (n // 10),
+    lambda n: '"/a"' * (n // 4),
+    lambda n: "www." * (n // 4) + "]",
+    lambda n: "[" + "0:" * (n // 2) + "]/",
 ], ids=lambda f: "adverse")
 def test_large_adversarial_input_is_scrubbed_in_bounded_time(make):
     """Grown in steps, so a quadratic pattern goes red at a small size

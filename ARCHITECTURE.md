@@ -1094,7 +1094,9 @@ The scrub's own floor is every earlier round, compared by position, not only the
 scrub is the **union** of its patterns' spans: each pattern runs alone, overlapping spans are
 merged and each merged span is replaced once, so adding a pattern can only remove more. The
 two code shapes it keeps (`Math.PI/scale`, `a?cfg.timeout:30`) are exempted only from the
-patterns that would take them, never from another pattern's match.
+patterns that would take them, never from another pattern's match, and only with nothing
+address-like after them. A pattern whose match can take a stop character (an IPv6 `]`) is
+also searched again from inside each of its matches, so it cannot hide its own next one.
 
 **A yes sends only what is in front of the person.** The notch shows one private card, the
 newest open one; `UiBus` keeps its cards in the same order (a card opened again moves to the
