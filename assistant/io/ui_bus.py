@@ -89,6 +89,9 @@ class UiBus:
         self._awaiting: dict[str, tuple[tuple[str, ...], object | None]] = {}
         self._outbox: collections.deque[dict] = collections.deque()
         self._draining = False
+        # Says whether a private card can be seen right now: the notch's
+        # manager installs it while it runs (`set_viewer`). None = nobody.
+        self._viewer: "Callable[[], bool] | None" = None
 
     # ─── Subscribers ─────────────────────────────────────────────────────────
 
@@ -193,6 +196,32 @@ class UiBus:
                 for card_id, (_, armed_in) in list(self._awaiting.items()):
                     if armed_in is marker:
                         del self._awaiting[card_id]
+
+    # ─── Who can see a private card ──────────────────────────────────────────
+
+    def set_viewer(self, is_showing: "Callable[[], bool] | None") -> None:
+        """Install (or, with None, remove) the check that a private card
+        reaches a screen now. The notch's manager installs its own `is_ready`.
+        """
+        with self._lock:
+            self._viewer = is_showing
+
+    def can_show_private(self) -> bool:
+        """Would a private card opened now be shown to the person?
+
+        Fails closed: no viewer installed (the notch is switched off, or has
+        given up and gone silent), a viewer that says no (not started, not yet
+        ready, restarting), or one that raises -- all False. A caller that
+        asks the person about what is on a card asks only when this is True.
+        """
+        with self._lock:
+            viewer = self._viewer
+        if viewer is None:
+            return False
+        try:
+            return viewer() is True
+        except Exception:
+            return False
 
     # ─── Cards ───────────────────────────────────────────────────────────────
 

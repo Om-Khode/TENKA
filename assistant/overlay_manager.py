@@ -216,6 +216,10 @@ class OverlayManager:
             if not self._wired:
                 status.attach_ipc(self.send)
                 ui_bus.subscribe(self.send)
+                # Private cards are shown only while a child is up and ready;
+                # with the notch off or gone silent nothing is installed and
+                # `ui_bus.can_show_private()` says False.
+                ui_bus.set_viewer(self.is_ready)
                 self._wired = True
             self._start_sweeper()
             if not self._atexit_registered:

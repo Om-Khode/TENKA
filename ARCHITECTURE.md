@@ -1084,6 +1084,14 @@ else drops the question and is handled as an ordinary turn. A yes or no asked ba
 question ("Yes?") sends nothing and says so. The question is not asked
 while another pending question is open.
 
+**A yes is asked for only about what the person can see.** `UiBus.can_show_private()` says
+whether a private card reaches a screen now: the notch's manager installs `is_ready` as the
+check while it runs, so with the notch switched off, not yet ready, or given up for the run
+(silent mode) it says no. Then nothing is armed and nothing that needs a yes is sent; the
+reply says why and what to turn on. A yes that arrives once the notch is gone sends nothing.
+No Web Intelligence reply says something is on a private card unless `_show` put it there.
+The scrub's own floor is every earlier round, compared by position, not only the first.
+
 A reply that carries any page text is saved `page_derived` (schema v26,
 `core.private_output.keep_out_of_history`) and dropped **whole**, question and reply, from
 every model prompt, summary, memory search and index: one SQL condition,

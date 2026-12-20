@@ -38,12 +38,13 @@ import assistant.actions as actions  # noqa: E402
 from assistant.actions import web_intelligence as wi  # noqa: E402
 from assistant.automation.web_intelligence import explain as ex  # noqa: E402
 from assistant.automation.web_intelligence import gate, sent, session  # noqa: E402
+from assistant.core import private_output  # noqa: E402
 from assistant.core.principal import live_dispatch  # noqa: E402
 
 # The explain file's fakes: the add-on, both model contracts, the private
 # cards, and the singletons reset around every test (autouse).
 from tests.test_web_intelligence_explain import (  # noqa: E402,F401
-    MARK, PAGE_URL, _arm, addon, answer, cards, clean_state, explain, found,
+    EXPLANATION, MARK, PAGE_URL, _arm, addon, answer, cards, clean_state, explain, found,
     held, models, result, run, watch,
 )
 
@@ -349,6 +350,115 @@ async def test_only_a_live_turn_at_this_machine_can_ask(addon, models, cards):
     with local(), live_dispatch(True):
         shown = await actions.execute("web_intelligence", {"mode": "sent"}, "", None)
     assert shown == wi.SENT_SHOWN and cards.shown(wi.SENT_CARD)
+
+
+# ─── no notch: nothing asked about, nothing claimed ──────────────────────────
+#
+# With the notch off, gone silent or not ready, a private card reaches no
+# screen. A yes may be asked for only about pieces the person can see, and no
+# reply may say something is on a card that is not.
+
+def _claims_a_card(reply: str) -> bool:
+    return "card" in reply.lower()
+
+
+def test_without_the_notch_nothing_is_asked_and_nothing_sent(addon, models, cards):
+    cards.showing = False
+    addon(searches=[found(result(public=False))])
+    reply = explain()
+    assert held() is None, "a yes was armed about pieces nobody can see"
+    assert cards.shown(wi.SNIPPETS_CARD) == []
+    assert models.syntheses == []
+    assert wi.HELD_NOT_SHOWN in reply and wi.TURN_ON_NOTCH in reply
+    assert "app.js, line 12" in reply, "where it is still comes from the add-on"
+    assert MARK not in reply and not _claims_a_card(reply)
+    # The file name is page text: the turn stays out of model history.
+    assert private_output.kept_out_of_history()
+    # A "yes" now answers nothing, and sends nothing.
+    assert answer("yes") is None
+    assert models.syntheses == [] and sent.current() is None
+
+
+def test_a_yes_after_the_notch_went_away_sends_nothing(addon, models, cards):
+    _arm(addon, models, cards)
+    cards.showing = False
+    reply = answer("yes")
+    assert reply == f"{wi.YES_NOT_SHOWN} {wi.TURN_ON_NOTCH}"
+    assert models.syntheses == [] and sent.current() is None
+    assert not _claims_a_card(reply)
+
+
+def test_a_card_lost_between_the_check_and_the_show_takes_the_question_back(
+        addon, models, cards, monkeypatch):
+    addon(searches=[found(result(public=False))])
+    monkeypatch.setattr(cards, "secret", lambda *a, **k: (_ for _ in ()).throw(
+        RuntimeError("pipe gone")))
+    reply = explain()
+    assert held() is None and models.syntheses == []
+    assert wi.HELD_NOT_SHOWN in reply and not _claims_a_card(reply)
+
+
+def test_an_explanation_whose_card_vanished_is_not_said_to_be_on_one(
+        addon, models, cards, monkeypatch):
+    import assistant.llm.contracts as contracts
+    _arm(addon, models, cards)
+    synth = contracts.ask_for_synthesis
+
+    async def _notch_goes(prompt, **kw):
+        cards.showing = False
+        return await synth(prompt, **kw)
+
+    monkeypatch.setattr(contracts, "ask_for_synthesis", _notch_goes)
+    reply = answer("yes")
+    assert len(models.syntheses) == 1
+    assert reply.startswith(wi.EXPLANATION_NOT_SHOWN) and wi.TURN_ON_NOTCH in reply
+    assert MARK not in reply and EXPLANATION not in reply
+    assert not _claims_a_card(reply)
+    assert cards.shown(wi.EXPLAIN_CARD) == []
+
+
+def _many():
+    return [result(name=f"f{i}.js", line=i + 1) for i in range(5)]
+
+
+def test_where_it_is_says_the_rest_are_on_a_card_only_when_they_are(
+        addon, models, cards):
+    addon(searches=[found(*_many())])
+    shown = explain()
+    assert shown.endswith(wi.REST_ON_CARD) and cards.shown(wi.DETAILS_CARD)
+    cards.showing = False
+    addon(searches=[found(*_many())])
+    hidden = explain()
+    assert not _claims_a_card(hidden) and "2 more" in hidden
+
+
+def test_what_was_sent_is_not_said_to_be_on_a_card_without_the_notch(
+        addon, models, cards):
+    addon(searches=[found(result())])
+    explain()
+    cards.showing = False
+    reply = ask("sent")
+    assert reply == f"{wi.SENT_NOT_SHOWN} {wi.TURN_ON_NOTCH}"
+    assert cards.shown(wi.SENT_CARD) == []
+    assert sent.current() is not None, "the record is not dropped by not showing it"
+    assert not _claims_a_card(reply)
+
+
+def test_the_bus_says_no_card_shows_unless_a_viewer_says_so():
+    from assistant.io.ui_bus import UiBus
+    bus = UiBus()
+    assert bus.can_show_private() is False, "no viewer, yet a card 'shows'"
+    bus.set_viewer(lambda: True)
+    assert bus.can_show_private() is True
+    bus.set_viewer(lambda: 1)
+    assert bus.can_show_private() is False, "only True is a yes"
+
+    def _boom():
+        raise RuntimeError("x")
+    bus.set_viewer(_boom)
+    assert bus.can_show_private() is False
+    bus.set_viewer(None)
+    assert bus.can_show_private() is False
 
 
 # ─── setup when the Studio daemon is off ─────────────────────────────────────

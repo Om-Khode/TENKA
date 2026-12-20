@@ -303,6 +303,49 @@ def _old_spans(text: str) -> list[str]:
             + [m.group(0)[1:-1] for m in _OLD_ROOT.finditer(text)])
 
 
+# The 7b63075 scrub, copied as it was: a later round may not lose what any
+# earlier one removed, so the floor is every earlier round, not only the first.
+_R1_SL = r"\\?/"
+_R1_V6 = r"\[[0-9a-f]*:[0-9a-f:.]*\]"
+_R1_CONSTANT = rf"(?!(?-i:[A-Za-z][A-Za-z0-9]*\.[A-Z]{{2,24}}){_R1_SL})"
+_R1_TERNARY = r"(?!(?<=\?)[a-z0-9\-]+\.[a-z]{2,24}:\d{2,5}(?![\w.:/\\]))"
+_R1_URL = re.compile(
+    rf"(?:\b[a-z][a-z0-9+.\-]*:{_R1_SL}{_R1_SL}(?:{_R1_V6})?[^\s\"'`<>)\]]*"
+    r"|\bwww\.[^\s\"'`<>)\]]+"
+    rf"|(?<![:\w/\\]){_R1_SL}{_R1_SL}[a-z0-9\-]+(?:\.[a-z0-9\-]+)+(?:(?:{_R1_SL}|:){_OLD_TAIL})?"
+    rf"|(?<![\w.@/]){_R1_CONSTANT}{_R1_TERNARY}{_OLD_HOST}"
+    rf"(?:{_R1_SL}[a-z_~%]{_OLD_TAIL}|:\d{{2,5}}\b{_OLD_TAIL})"
+    rf"|(?<![^\s\"'`(=])[a-z][a-z0-9\-]*:\d{{2,5}}{_R1_SL}{_OLD_TAIL}"
+    r"|\blocalhost:\d{2,5}\b"
+    r"""|(?<=["'`])[a-z][a-z0-9\-]*:\d{2,5}(?=["'`])"""
+    rf"|(?<![\w.])(?:\d{{1,3}}\.){{3}}\d{{1,3}}(?::\d{{2,5}}\b|{_R1_SL}){_OLD_TAIL}"
+    rf"|{_R1_V6}(?::\d{{2,5}}\b|{_R1_SL}){_OLD_TAIL}"
+    rf"|(?<![\w.@/])(?:[a-z0-9\-]+\.)+(?:com|net|org|edu|gov)\b(?![.\w(])"
+    r")",
+    re.IGNORECASE)
+_R1_ROOT = re.compile(
+    r"""(["'`])(?:/(?![/.])|\\/(?!\\?/|\.))(?=[^"'`\s]*[a-z0-9])[^"'`\s]*\1""",
+    re.IGNORECASE)
+
+
+def _covered(text: str, url: "re.Pattern", root: "re.Pattern") -> None:
+    """Every character an earlier scrub replaced is replaced now.
+
+    Compared by position, not by "the old span no longer appears": a match
+    that stops early (`[address]\\/users/secret-id`) also removes the old
+    span as a string, and keeps the part that mattered."""
+    new = [(m.start(), m.end()) for m in gate._URL.finditer(text)]
+    for m in url.finditer(text):
+        for i in range(m.start(), m.end()):
+            assert any(a <= i < b for a, b in new), (
+                f"{text!r}: an earlier scrub replaced {m.group(0)!r}, now "
+                f"{gate.without_addresses(text)!r}")
+    out = gate.without_addresses(text)
+    for m in root.finditer(text):
+        assert m.group(0)[1:-1] not in out, (
+            f"{text!r}: an earlier scrub replaced {m.group(0)!r}, now {out!r}")
+
+
 _PREFIXES = ["", " ", "x?", "url:", "a:", "(", "=", "'", '"', "`", "{", ",", "\n",
              "fetch(", "src=", "@"]
 _HOSTS = ["api.example.io", "printer.local", "svc.internal", "nas.lan",
@@ -316,9 +359,14 @@ _PATHS = ['"/api/v2/orders"', "'/login?next=1'", "`/checkout?step=2`", '"/a"',
           "//cdn.example/lib.js", "www.example.org/help", "git+ssh://h.example/r",
           "see https://a.example.", "ws://localhost:9000/socket",
           'x="a\\//cdn.example.com/lib.js"', "?:\\//api.example.io/v1",
-          "\\\\//cdn.example.io/lib.js"]
+          "\\\\//cdn.example.io/lib.js",
+          "//cdn.example.com\\/users\\/secret-id",
+          '"//cdn.example.com\\/users\\/secret-id"',
+          "x=//api.example.io\\/v1\\/key"]
 #: Every prefix, and a backslash or two, before a same-protocol link.
-_LINKS = ["//cdn.example.com/lib.js", "//api.example.io/v1", "//a.example:8443/x"]
+_LINKS = ["//cdn.example.com/lib.js", "//api.example.io/v1", "//a.example:8443/x",
+          "//cdn.example.com\\/users\\/secret-id", "//a.example:8443\\/x",
+          "\\/\\/cdn.example.com\\/lib.js"]
 _LINK_PREFIXES = ["\\", "a\\", "\\\\", "?:\\", "=\\"]
 
 
@@ -347,10 +395,28 @@ def test_everything_the_old_scrub_replaced_is_still_replaced():
         if not spans or _deliberately_left(text):
             continue
         checked += 1
-        out = gate.without_addresses(text)
-        for span in spans:
-            assert span not in out, f"{text!r}: e10bdb6 replaced {span!r}, now {out!r}"
+        _covered(text, _OLD_URL, _OLD_ROOT)
     assert checked > 500, f"compared only {checked} cases"
+
+
+def test_everything_the_7b63075_scrub_replaced_is_still_replaced():
+    """The second round's floor: nothing it removed comes back."""
+    checked = 0
+    for text in _corpus():
+        if not (_R1_URL.search(text) or _R1_ROOT.search(text)):
+            continue
+        checked += 1
+        _covered(text, _R1_URL, _R1_ROOT)
+    assert checked > 500, f"compared only {checked} cases"
+
+
+@pytest.mark.parametrize("text", ["//cdn.example.com\\/users\\/secret-id",
+                                  'x="//cdn.example.com\\/users\\/secret-id"',
+                                  "//a.example:8443\\/x"])
+def test_a_same_protocol_link_with_escaped_slashes_goes_whole(text):
+    out = gate.without_addresses(text)
+    assert "secret-id" not in out and "users" not in out and "8443" not in out, out
+    assert gate.ADDRESS in out
 
 
 @pytest.mark.parametrize("text", ["Math.PI/scale", "Example.IO/v1",

@@ -70,9 +70,11 @@ _TERNARY = r"(?!(?<=\?)[a-z0-9\-]+\.[a-z]{2,24}:\d{2,5}(?![\w.:/\\]))"
 _URL = re.compile(
     rf"(?:\b[a-z][a-z0-9+.\-]*:{_SL}{_SL}(?:{_V6})?[^\s\"'`<>)\]]*"
     r"|\bwww\.[^\s\"'`<>)\]]+"
-    # The e10bdb6 same-protocol link, kept as it was, and its JSON-escaped
-    # form beside it.
-    r"|(?<![:\w/])//[a-z0-9\-]+(?:\.[a-z0-9\-]+)+(?:[/:][^\s\"'`<>)\]]*)?"
+    # The e10bdb6 same-protocol link, and its JSON-escaped form beside it.
+    # Alternation takes the first that matches, not the longest, so both end
+    # in the same tail: where both start, the first reads as far as the
+    # second would (`//host\/path` goes whole, not just its host).
+    rf"|(?<![:\w/])//[a-z0-9\-]+(?:\.[a-z0-9\-]+)+(?:(?:{_SL}|:){_TAIL})?"
     rf"|(?<![:\w/\\]){_SL}{_SL}[a-z0-9\-]+(?:\.[a-z0-9\-]+)+(?:(?:{_SL}|:){_TAIL})?"
     rf"|(?<![\w.@/]){_CONSTANT}{_TERNARY}{_HOST}"
     rf"(?:{_SL}[a-z_~%]{_TAIL}|:\d{{2,5}}\b{_TAIL})"

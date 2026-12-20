@@ -50,7 +50,8 @@ MAX_ROUNDS = 3
 QUESTION_CHARS = 500
 #: Of the model's explanation, kept. Spoken replies are meant to be short.
 EXPLANATION_CHARS = 450
-#: Places named in a spoken reply; the rest are on the card.
+#: Places named in a spoken reply; the rest are counted (and listed on a
+#: private card, when one can be shown -- the handler says so, not this).
 REPLY_PLACES = 3
 
 # ─── Sentences ───────────────────────────────────────────────────────────────
@@ -266,7 +267,7 @@ def where(places: "tuple[gate.Place, ...]") -> str:
         return ""
     more = len(places) - len(said)
     text = said[0] if len(said) == 1 else ", ".join(said[:-1]) + " and " + said[-1]
-    tail = f", and {more} more on the card" if more > 0 else ""
+    tail = f", and {more} more" if more > 0 else ""
     return f"It's in {text}{tail}."
 
 
