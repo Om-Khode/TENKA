@@ -278,12 +278,16 @@ def requests_card(watch: dict, listing) -> str:
                      + _tail(rows, listing.omitted + listing.unreadable))
 
 
-def _show(title: str, body: str, card_id: str = DETAILS_CARD) -> None:
-    """Details to the person only: the notch's private card and the console.
-    Never a log line -- the body holds what the page's addresses say."""
+def _show(title: str, body: str, card_id: str = DETAILS_CARD, *,
+          console: bool = True) -> None:
+    """Details to the person only: the notch's private card and, unless
+    `console` is False, the console. Never a log line -- the body holds what
+    the page's addresses say. A card that can be dropped on request is not
+    printed: the console's scrollback would keep what was dropped."""
     if not body:
         return
-    print(f"\n  {title}\n{body}\n")
+    if console:
+        print(f"\n  {title}\n{body}\n")
     try:
         from ..io.ui_bus import ui_bus
         ui_bus.secret(card_id, "web_intelligence", title, body, [])
@@ -449,7 +453,7 @@ async def _show_sent() -> str:
     if record is None:
         return NOTHING_SENT
     _show("Web Intelligence: what I sent to the model", sent_card(record),
-          SENT_CARD)
+          SENT_CARD, console=False)
     return SENT_SHOWN
 
 

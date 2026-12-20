@@ -29,57 +29,63 @@ from ...core.redact import redact_secrets_strict
 #: Said in place of an address, inside anything sent to a model.
 ADDRESS = "[address]"
 
-# An address in text. Generic grammar, never a site. Caught:
-#   - a scheme (`https://...`, `wss://...`) or `www.`;
+# An address in text. Generic grammar, never a site.
+#
+# **Public pieces reach a model with no yes, so this is their only control.**
+# Every shape the scrub of e10bdb6 replaced is still replaced, except two code
+# shapes left alone on purpose (below); `tests/test_web_intelligence_gate.py`
+# compares the two over a corpus to hold that. Caught:
+#   - a scheme (`https://...`, `wss://...`, `http://[::1]/x`) or `www.`;
 #   - a host after `//`, as code writes a same-protocol link;
-#   - any of the above, or a path, with its slashes escaped the way JSON
-#     writes them (`https:\/\/x.io\/p`, `"\/api\/v2"`);
-#   - a dotted host whose last label is lower case, followed by a path that
-#     starts with a letter (`api.example.com/v1`). A property chain divided by
-#     a number (`x.length/2`) or ending in a capital (`Math.PI/scale`) is left
-#     alone; one divided by a lower-case name with no space (`obj.count/total`)
-#     is scrubbed -- the cheap mistake;
-#   - a dotted host with a port: followed by a path, always; with no path,
-#     only when it has two dots, or ends in a two-letter or generic top-level
-#     domain (`cdn.example.net:8443`, `api.example.io:8443`). A ternary or
-#     an object value (`cfg.timeout:30`, `a?b.c:80`) is left alone;
+#   - any of these, or a path, with its slashes escaped the way JSON writes
+#     them (`https:\/\/x.io\/p`, `"\/api\/v2"`);
+#   - a dotted host followed by a path that starts with a letter, or by a
+#     port (`api.example.com/v1`, `printer.local:631`), in any case;
 #   - a dotless host with a port and a path (`localhost:8080/api`), where it
 #     starts text, a word, a string or an argument -- not after `{` or `,`,
 #     where minified code writes `{w:100/e}`; with no path, only `localhost`
 #     or a whole quoted string (`"devbox:9000"`);
-#   - an IPv4 address with a port or a path, a bracketed IPv6 one with a port;
+#   - an IPv4 address with a port or a path; a bracketed IPv6 address with a
+#     port or a path;
 #   - a bare dotted name ending in one of a few generic top-level domains;
 #   - a quoted string that is a path from the site's root (`"/api/v2/orders"`,
 #     `'/login?next=1'`) -- not `./` or `../`, which is how code names its own
 #     modules.
-# What still passes is listed in `tests/test_web_intelligence_gate.py`
+# Left alone on purpose, though e10bdb6 replaced them:
+#   - one dot, a last label all in capitals, then a slash: a constant divided
+#     by something (`Math.PI/scale`). A host written that way passes too;
+#   - right after `?`, one dot, a port and no path: a ternary's value
+#     (`a?cfg.timeout:30`). A host written that way passes too.
+# What still passes is listed in the gate tests
 # (`test_what_the_address_scrub_still_lets_through`).
 _SL = r"\\?/"                       # a slash, or one JSON escaped
-_LABEL = r"[a-z0-9](?:[a-z0-9\-]*[a-z0-9])?"
-_HOST = rf"(?:{_LABEL}\.)+(?-i:[a-z]{{2,24}})"
+_HOST = r"(?:[a-z0-9](?:[a-z0-9\-]*[a-z0-9])?\.)+[a-z]{2,24}"
 _TLDS = r"(?:com|net|org|edu|gov)"
-_HOST_WITH_PORT = (rf"(?:(?:{_LABEL}\.){{2,}}(?-i:[a-z]{{2,24}})"
-                   rf"|{_LABEL}\.(?-i:[a-z]{{2}}|{_TLDS}))")
 _TAIL = r"[^\s\"'`<>)\]]*"
+_V6 = r"\[[0-9a-f]*:[0-9a-f:.]*\]"
+# The two shapes above, as lookaheads at the start of a dotted host.
+_CONSTANT = rf"(?!(?-i:[A-Za-z][A-Za-z0-9]*\.[A-Z]{{2,24}}){_SL})"
+_TERNARY = r"(?!(?<=\?)[a-z0-9\-]+\.[a-z]{2,24}:\d{2,5}(?![\w.:/\\]))"
 _URL = re.compile(
-    rf"(?:\b[a-z][a-z0-9+.\-]*:{_SL}{_SL}[^\s\"'`<>)\]]+"
+    rf"(?:\b[a-z][a-z0-9+.\-]*:{_SL}{_SL}(?:{_V6})?[^\s\"'`<>)\]]*"
     r"|\bwww\.[^\s\"'`<>)\]]+"
     rf"|(?<![:\w/\\]){_SL}{_SL}[a-z0-9\-]+(?:\.[a-z0-9\-]+)+(?:(?:{_SL}|:){_TAIL})?"
-    rf"|(?<![\w.@/?:]){_HOST}(?:{_SL}[a-z_~%]{_TAIL}|:\d{{2,5}}{_SL}{_TAIL})"
-    rf"|(?<![\w.@/?:]){_HOST_WITH_PORT}:\d{{2,5}}\b(?![.\w])"
+    rf"|(?<![\w.@/]){_CONSTANT}{_TERNARY}{_HOST}"
+    rf"(?:{_SL}[a-z_~%]{_TAIL}|:\d{{2,5}}\b{_TAIL})"
     rf"|(?<![^\s\"'`(=])[a-z][a-z0-9\-]*:\d{{2,5}}{_SL}{_TAIL}"
     r"|\blocalhost:\d{2,5}\b"
     r"""|(?<=["'`])[a-z][a-z0-9\-]*:\d{2,5}(?=["'`])"""
     rf"|(?<![\w.])(?:\d{{1,3}}\.){{3}}\d{{1,3}}(?::\d{{2,5}}\b|{_SL}){_TAIL}"
-    r"|\[[0-9a-f]*:[0-9a-f:]*\]:\d{2,5}\b"
+    rf"|{_V6}(?::\d{{2,5}}\b|{_SL}){_TAIL}"
     rf"|(?<![\w.@/])(?:[a-z0-9\-]+\.)+{_TLDS}\b(?![.\w(])"
     r")",
     re.IGNORECASE)
 
 # A quoted path from the site's root, its slashes plain or JSON escaped. The
 # quotes are kept.
-_ROOT_PATH = re.compile(r"""(["'`])\\?/(?!\\?/|\.)(?=[^"'`\s]*[a-z0-9])[^"'`\s]*\1""",
-                        re.IGNORECASE)
+_ROOT_PATH = re.compile(
+    r"""(["'`])(?:/(?![/.])|\\/(?!\\?/|\.))(?=[^"'`\s]*[a-z0-9])[^"'`\s]*\1""",
+    re.IGNORECASE)
 
 # What a file name may be, to be said and shown: short, no spaces, no address.
 _NAME = re.compile(r"[\w.\-+@~/]{1,80}")

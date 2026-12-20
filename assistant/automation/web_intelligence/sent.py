@@ -12,8 +12,12 @@ also dropped by:
 
 - `drop()` -- the person asked, or Stop;
 - a newer send, which replaces it (only the last explanation is kept);
-- the watch it came from ending or being replaced: every answer the add-on
-  gives about its watch passes through `note_watch`;
+- the watch it came from ending or being replaced -- **as soon as TENKA next
+  asks the add-on about its watch** (any question that reads it: status,
+  failures, requests, explain, "what did you send", Stop). The add-on pushes
+  nothing, so until then the record stays. Every answer about the watch
+  passes through `note_watch`. A watch that stopped recording but still
+  holds its data (`held`) is the same watch: the record stays with it;
 - `TTL_S` after it was sent: refused on the next look (`current`), and let go
   by a timer even if nobody looks.
 

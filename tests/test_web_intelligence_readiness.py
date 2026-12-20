@@ -208,6 +208,27 @@ def test_a_watch_that_ended_or_was_replaced_drops_it(addon, models, cards, now):
     assert sent.current() is None and wi.SENT_CARD in cards.closed
 
 
+def test_a_watch_that_stopped_recording_but_still_holds_its_data_keeps_it(
+        addon, models, cards):
+    """The add-on's `held` state: the same watch, still holding what it
+    recorded. The record stays until that watch is dropped (documented)."""
+    conn = addon(searches=[found(result())])
+    explain()
+    conn.status = [watch("held")]
+    assert ask("sent") == wi.SENT_SHOWN
+
+
+def test_a_changed_watch_is_seen_only_when_tenka_next_asks(addon, models, cards):
+    """The add-on pushes nothing: a new watch drops the record when TENKA next
+    hears about the watch, not before (documented)."""
+    conn = addon(searches=[found(result())])
+    explain()
+    conn.status = [watch(started=2000)]
+    assert sent.current() is not None, "dropped without asking -- update the docs"
+    run(session.watch_state())
+    assert sent.current() is None
+
+
 def test_any_look_at_the_watch_drops_it_once_the_watch_changed(addon, models, cards):
     """Not only the "sent" question: a status question sees the new watch too."""
     conn = addon(searches=[found(result())])
@@ -273,6 +294,17 @@ def test_nothing_of_it_reaches_a_log_or_the_reply(addon, models, cards, caplog):
     assert MARK not in text and "upgrade cost" not in text
     for reply in replies:
         assert MARK not in reply and "app.js" not in reply
+
+
+def test_the_sent_card_is_not_printed_to_the_console(addon, models, cards, capsys):
+    """Forget must be able to drop it: scrollback would keep it."""
+    addon(searches=[found(result())])
+    explain()
+    capsys.readouterr()
+    ask("sent")
+    assert MARK in _sent_card(cards), "the card is not shown -- proves nothing"
+    printed = capsys.readouterr().out
+    assert MARK not in printed and "upgrade cost" not in printed
 
 
 def test_the_sent_reply_is_not_kept_out_of_history(addon, models, cards):

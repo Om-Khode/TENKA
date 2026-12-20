@@ -1072,7 +1072,9 @@ file public and the strict secret check leaves the window *around* the piece unc
 anything else waits for the person's yes (`pending_web_snippet`, live-only, 60 s). Pieces
 and questions pass an address scrub (`gate.without_addresses`) before any model sees them;
 it is generic grammar, misses some shapes, and its known gaps are pinned in
-`tests/test_web_intelligence_gate.py` -- the person's yes is the control. The
+`tests/test_web_intelligence_gate.py`. A public piece goes without a yes, so for it the
+scrub is the only control on addresses: a change may add shapes, never lose one, and a test
+compares it with the scrub it replaced. The
 explaining model has no tools and its output is cleaned text, never parsed; file and line
 in the reply come from the add-on. A reply built from a non-public piece carries no
 explanation (it goes on a private card) and marks the session private.
@@ -1102,9 +1104,13 @@ paired device did not ask for them and cannot (`LIVE_TURN_ONLY`).
 text, `automation/web_intelligence/sent.py` records exactly what the prompt holds: the
 question and each piece as sent, and which needed a yes. "Show me what you sent"
 (`web_intelligence` mode `sent`) puts it on a private card; `forget_sent` drops it. It is
-held in process memory only -- nothing is written or logged -- and is also dropped by Stop,
-by any add-on answer showing the watch ended or was replaced, and ten minutes after sending
-(refused on the next look and let go by a timer). Dropping the copy does not unsend anything.
+held in process memory only -- nothing is written, logged or printed to the console -- and
+is also dropped by Stop, ten minutes after sending (refused on the next look and let go by a
+timer), and when the watch it came from has ended or been replaced. That last one happens
+when TENKA next asks the add-on about its watch (any Web Intelligence question does); the
+add-on pushes nothing, so until then the copy stays. A watch that stopped recording but still
+holds its data (`held`) is the same watch, and the copy stays with it. Dropping the copy
+does not unsend anything.
 
 **Schema v26 is the floor for this feature's data.** The `page_derived` column is what
 keeps those turns out of prompts. A build older than v26 does not know the column: it

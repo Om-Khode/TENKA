@@ -39,11 +39,13 @@ Run with:  py -3.11 -m pytest tests/test_kept_out_of_history.py -v
 """
 from __future__ import annotations
 
+import ast
 import asyncio
 import pathlib
 import re
 import sqlite3
 import sys
+import warnings
 
 import pytest
 
@@ -376,21 +378,88 @@ def test_every_conversations_query_filters_page_turns():
     assert statements > 8, "walked nothing"
 
 
+_PASS_THROUGH = {"assistant/storage/repos/memory.py", "assistant/memory.py"}
+_DISPLAY = "assistant/actions/studio_runtime.py"
+#: Readers that take the flag, and how many positional arguments come before it.
+_FLAG_TAKERS = {"get_recent": 2, "list_conversation_sessions": 1}
+
+
+def _flag_violations(sources) -> list[str]:
+    """Every way a file could ask for page turns back, outside the two that
+    define and pass the argument through: only the Studio transcript may,
+    and only with `here`, which it may only set to `at_this_machine is True`.
+
+    Caught: the keyword with any other value or in any other file; the name
+    as a string anywhere (`**{"include_page_derived": True}`, `getattr`);
+    `**` into a reader that takes it, where the value cannot be seen; and the
+    flag passed by position."""
+    bad: list[str] = []
+    for rel, text in sources:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SyntaxWarning)
+            warnings.simplefilter("ignore", DeprecationWarning)
+            tree = ast.parse(text)
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Constant) and node.value == "include_page_derived"
+                    and rel not in _PASS_THROUGH):
+                bad.append(f"{rel}:{node.lineno} names the flag as a string")
+            if not isinstance(node, ast.Call):
+                continue
+            name = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
+            if name in _FLAG_TAKERS:
+                if any(kw.arg is None for kw in node.keywords):
+                    bad.append(f"{rel}:{node.lineno} passes ** to {name}")
+                if len(node.args) > _FLAG_TAKERS[name]:
+                    bad.append(f"{rel}:{node.lineno} passes the flag to {name} by position")
+            for kw in node.keywords:
+                if kw.arg != "include_page_derived":
+                    continue
+                value = ast.unparse(kw.value)
+                if rel in _PASS_THROUGH and value == "include_page_derived":
+                    continue
+                if rel == _DISPLAY and value == "here":
+                    continue
+                bad.append(f"{rel}:{node.lineno} include_page_derived={value}")
+        if rel == _DISPLAY:
+            sets = [ast.unparse(n.value) for n in ast.walk(tree)
+                    if isinstance(n, ast.Assign)
+                    and any(isinstance(t, ast.Name) and t.id == "here" for t in n.targets)]
+            sets += [rel for n in ast.walk(tree)
+                     if isinstance(n, (ast.AugAssign, ast.AnnAssign, ast.NamedExpr))
+                     and getattr(getattr(n, "target", None), "id", None) == "here"]
+            if not sets or any(v != "at_this_machine is True" for v in sets):
+                bad.append(f"{rel}: `here` is set to {sets}")
+    return bad
+
+
 def test_only_a_display_asks_for_page_turns_back():
-    """Outside the repo and its facade, which pass the argument through, the
-    only file that names it is the Studio transcript -- and it never passes
-    a literal True: only `here`, which is True only at this machine."""
-    passes = re.compile(r"include_page_derived\s*=\s*(?!include_page_derived\b)([^,)\s]+)")
-    callers = {}
-    for rel, text in _sources():
-        if rel in ("assistant/storage/repos/memory.py", "assistant/memory.py"):
-            continue
-        found = passes.findall(text)
-        if found:
-            callers[rel] = found
-    assert callers, "walked nothing"
-    assert set(callers) == {"assistant/actions/studio_runtime.py"}, callers
-    assert set(callers["assistant/actions/studio_runtime.py"]) == {"here"}, callers
+    sources = list(_sources())
+    display = [t for r, t in sources if r == _DISPLAY]
+    assert display and "include_page_derived=here" in display[0], "walked nothing"
+    assert _flag_violations(sources) == []
+
+
+@pytest.mark.parametrize("plant, rel", [
+    ('memory.get_recent(5, "s", **{"include_page_derived": True})', "assistant/x.py"),
+    ('memory.get_recent(5, "s", **opts)', "assistant/x.py"),
+    ('memory.get_recent(5, "s", True)', "assistant/x.py"),
+    ("memory.list_conversation_sessions(20, True)", "assistant/x.py"),
+    ("memory.get_recent(5, include_page_derived=True)", "assistant/x.py"),
+    ("memory.get_recent(5, include_page_derived=here)", "assistant/x.py"),
+    ('getattr(m, "include_page_derived")', "assistant/x.py"),
+    ("here = True\nmemory.get_recent(5, include_page_derived=here)", _DISPLAY),
+    ("here = bool(at_this_machine)\nmemory.get_recent(5, include_page_derived=here)",
+     _DISPLAY),
+    ("here = at_this_machine is True\nmemory.get_recent(5, include_page_derived=True)",
+     _DISPLAY),
+])
+def test_the_flag_sweep_sees_a_planted_way_around(plant, rel):
+    assert _flag_violations([(rel, plant)]), plant
+
+
+def test_the_flag_sweep_passes_the_shape_it_allows():
+    ok = "here = at_this_machine is True\nmemory.get_recent(5, 's', include_page_derived=here)"
+    assert _flag_violations([(_DISPLAY, ok)]) == []
 
 
 def test_the_condition_is_the_column():

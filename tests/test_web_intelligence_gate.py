@@ -173,21 +173,38 @@ def test_scheme_less_hosts_and_root_paths_are_replaced(text):
     ("fetch('10.1.2.3:3000/x')", "10.1"),
     ("[::1]:8080", "::1"),
     ("[fe80::1]:443", "fe80"),
-    # A dotted host with a port and no path.
+    # A dotted host with a port and no path, any last label.
     ("api.example.io:8443", "example"),
     ("svc.internal.example:8443", "internal"),
+    ("printer.local:631", "printer"),
+    ("svc.internal:8080", "internal"),
+    ("nas.lan:5000", "nas"),
+    ("staging.app:3000", "staging"),
+    ("example.dev:8443", "example"),
+    # A host after `?` or `:`, with a path or a deeper name.
+    ("x?api.example.io/v1", "example"),
+    ("url:api.example.io/v1", "example"),
+    ("a?api.example.io:8443/x", "example"),
+    ("a:b.example.io:8443", "example"),
+    # Mixed case.
+    ("api.Example.IO/v1", "Example"),
+    ("API.EXAMPLE.IO/v1", "EXAMPLE"),
+    # Bracketed IPv6 with a path, and inside a scheme.
+    ("[2001:db8::1]/x", "2001"),
+    ("http://[::1]/x", "::1"),
+    ("fetch('https://[2001:db8::1]:8443/v1')", "2001"),
 ])
 def test_escaped_dotless_and_numeric_addresses_are_replaced(text, gone):
     out = gate.without_addresses(text)
     assert gate.ADDRESS in out and gone not in out, out
+    assert "]" not in out.replace(gate.ADDRESS, ""), f"a piece is left over: {out}"
     assert gate.has_address(text)
 
 
 @pytest.mark.parametrize("code", [
-    "Math.PI/scale",                 # a constant ends in capitals; hosts do not
+    "Math.PI/scale",                 # deliberate: one dot, capitals, a slash
     "x=Math.PI/scale",
-    "cfg.timeout:30",                # an object value or a ternary, not a port
-    "a?cfg.timeout:30",
+    "a?cfg.timeout:30",              # deliberate: a ternary's value
     "c?x.y:80",
     "c?a.b.c:80",                    # a ternary whose value is a deeper chain
     "ok?cfg.id:30",
@@ -230,6 +247,8 @@ def test_ordinary_code_chains_and_module_paths_are_left_alone(code):
     (" b:100/e", "a name after a space, a number, a slash: read as host:port/path"),
     ('"key:30"', "a whole quoted name:number string: read as host:port"),
     ("x ? cfg.id:30", "a two-letter last label after a space: read as host:port"),
+    ("cfg.timeout:30", "a one-dot name and a number, not after `?`: read as host:port"),
+    ("this.ratio:30", "the same"),
 ])
 def test_the_scrub_errs_toward_scrubbing(text, why):
     assert gate.ADDRESS in gate.without_addresses(text), why
@@ -243,7 +262,8 @@ def test_the_scrub_errs_toward_scrubbing(text, why):
     "fetch(`${base}/orders`)",            # a path after a template expression
     "10.0.0.7",                           # a bare IP address
     "intranet:8080",                      # a dotless host and port, unquoted, no path
-    "API.EXAMPLE.IO/v1",                  # a host written in capitals, non-generic TLD
+    "Example.IO/v1",                      # one dot, capitals, a path: the Math.PI shape
+    "a?printer.local:631",                # after `?`, one dot, a port: the ternary shape
     "https:\\u002F\\u002Fx.io",           # slashes escaped as \u002F
     "{host:'api',port:8080}",             # an address built from parts
 ])
@@ -252,6 +272,84 @@ def test_what_the_address_scrub_still_lets_through(text):
     without the add-on finding the file public and the secret check passing;
     the person's yes is the control for everything else (design 6.1)."""
     assert gate.without_addresses(text) == text
+
+
+# ─── the scrub of e10bdb6 is a floor ─────────────────────────────────────────
+#
+# Public pieces reach a model with no yes, so the scrub is their only control:
+# a change to it may add, never lose. This is the e10bdb6 scrub, copied as it
+# was, and everything it replaced must still be replaced -- except the two code
+# shapes left alone on purpose, each pinned below as a real difference.
+import re  # noqa: E402
+
+_OLD_HOST = r"(?:[a-z0-9](?:[a-z0-9\-]*[a-z0-9])?\.)+[a-z]{2,24}"
+_OLD_TAIL = r"[^\s\"'`<>)\]]*"
+_OLD_URL = re.compile(
+    r"(?:\b[a-z][a-z0-9+.\-]*://[^\s\"'`<>)\]]+"
+    r"|\bwww\.[^\s\"'`<>)\]]+"
+    r"|(?<![:\w/])//[a-z0-9\-]+(?:\.[a-z0-9\-]+)+(?:[/:][^\s\"'`<>)\]]*)?"
+    rf"|(?<![\w.@/]){_OLD_HOST}(?:/[a-z_~%]{_OLD_TAIL}|:\d{{2,5}}\b{_OLD_TAIL})"
+    r"|(?<![\w.@/])(?:[a-z0-9\-]+\.)+(?:com|net|org|edu|gov)\b(?![.\w(])"
+    r")",
+    re.IGNORECASE)
+_OLD_ROOT = re.compile(r"""(["'`])/(?![/.])(?=[^"'`\s]*[a-z0-9])[^"'`\s]*\1""",
+                       re.IGNORECASE)
+
+
+def _old_spans(text: str) -> list[str]:
+    return ([m.group(0) for m in _OLD_URL.finditer(text)]
+            + [m.group(0)[1:-1] for m in _OLD_ROOT.finditer(text)])
+
+
+_PREFIXES = ["", " ", "x?", "url:", "a:", "(", "=", "'", '"', "`", "{", ",", "\n",
+             "fetch(", "src=", "@"]
+_HOSTS = ["api.example.io", "printer.local", "svc.internal", "nas.lan",
+          "staging.app", "example.dev", "api.Example.IO", "API.EXAMPLE.IO",
+          "cdn.example.net", "a.b.c", "shop.example.org", "x-1.example.co",
+          "obj.count", "Math.PI", "cfg.timeout"]
+_SUFFIXES = ["", "/v1", ":8443", ":8443/x", "/", "/v1?x=1", ":80", "/_next",
+             "/%20", "/~u", ":8443'", "/v1)"]
+_PATHS = ['"/api/v2/orders"', "'/login?next=1'", "`/checkout?step=2`", '"/a"',
+          "fetch('/x/y')", "https://shop.example/cart?id=1", "wss://a.example:9/x",
+          "//cdn.example/lib.js", "www.example.org/help", "git+ssh://h.example/r",
+          "see https://a.example.", "ws://localhost:9000/socket"]
+
+
+def _deliberately_left(text: str) -> bool:
+    """The two shapes the new scrub leaves alone on purpose."""
+    return bool(re.search(r"(?<![\w.@/])[A-Za-z][A-Za-z0-9]*\.[A-Z]{2,24}/", text)
+                or re.search(r"\?[a-z0-9\-]+\.[a-z]{2,24}:\d{2,5}(?![\w.:/\\])",
+                             text, re.IGNORECASE))
+
+
+def _corpus():
+    for pre in _PREFIXES:
+        for host in _HOSTS:
+            for suf in _SUFFIXES:
+                yield pre + host + suf
+    yield from _PATHS
+
+
+def test_everything_the_old_scrub_replaced_is_still_replaced():
+    checked = 0
+    for text in _corpus():
+        spans = _old_spans(text)
+        if not spans or _deliberately_left(text):
+            continue
+        checked += 1
+        out = gate.without_addresses(text)
+        for span in spans:
+            assert span not in out, f"{text!r}: e10bdb6 replaced {span!r}, now {out!r}"
+    assert checked > 500, f"compared only {checked} cases"
+
+
+@pytest.mark.parametrize("text", ["Math.PI/scale", "Example.IO/v1",
+                                  "a?cfg.timeout:30", "a?printer.local:631"])
+def test_the_two_deliberate_differences_are_real_and_the_only_ones(text):
+    """Each was replaced by e10bdb6 and is left alone now, on purpose."""
+    assert _old_spans(text), "not a difference -- e10bdb6 left it alone too"
+    assert gate.without_addresses(text) == text
+    assert _deliberately_left(text)
 
 
 def test_what_the_model_gets_names_the_file_and_line_and_nothing_else():
