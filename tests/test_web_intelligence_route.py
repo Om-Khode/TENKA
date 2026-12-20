@@ -68,9 +68,15 @@ def test_everything_else_is_left_to_the_classifier(text, monkeypatch):
     assert _claims(text, monkeypatch) is False
 
 
-@pytest.mark.parametrize("state", ("idle", None))
-def test_nothing_watched_or_no_add_on_takes_nothing(state, monkeypatch):
-    assert _claims(TAKEN[0], monkeypatch, state) is False
+def test_no_add_on_takes_nothing(monkeypatch):
+    assert _claims(TAKEN[0], monkeypatch, None) is False
+
+
+def test_with_nothing_watched_only_browser_words_are_taken(monkeypatch):
+    # "on this page" is told that nothing is watched; "this game" may be one
+    # on the desktop.
+    assert _claims(TAKEN[0], monkeypatch, "idle") is True
+    assert _claims(TAKEN[1], monkeypatch, "idle") is False
 
 
 def test_naming_the_feature_is_enough_with_nothing_watched(monkeypatch):
