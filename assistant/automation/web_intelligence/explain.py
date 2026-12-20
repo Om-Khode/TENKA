@@ -41,7 +41,7 @@ from ...core.fence import render_untrusted_sections
 from ...core.json_utils import extract_json_object
 from ...core.verdict import Outcome
 from ...core.webintel_protocol import Err
-from . import gate, session
+from . import gate, sent, session
 
 logger = logging.getLogger("automation.web_intelligence")
 
@@ -50,7 +50,8 @@ MAX_ROUNDS = 3
 QUESTION_CHARS = 500
 #: Of the model's explanation, kept. Spoken replies are meant to be short.
 EXPLANATION_CHARS = 450
-#: Places named in a spoken reply; the rest are on the card.
+#: Places named in a spoken reply; the rest are counted (and listed on a
+#: private card, when one can be shown -- the handler says so, not this).
 REPLY_PLACES = 3
 
 # ─── Sentences ───────────────────────────────────────────────────────────────
@@ -66,6 +67,10 @@ WATCH_GONE = ("The watch ended, so I sent nothing. Start a new one and ask "
               "again.")
 NOT_SENT = "Okay, nothing was sent."
 MODEL_DOWN = "I couldn't reach the model just now, so I can't explain it."
+#: Files the add-on recorded but kept no copy of: the watch's own total was
+#: used up (`watchFull`). Said apart from the rest, because watching again on
+#: a quieter page is what would fix it.
+WATCH_FULL = "{n} file{s} weren't kept: the watch ran out of room."
 
 #: What `llm.router` answers when no provider could.
 _UNAVAILABLE = "__LLM_UNAVAILABLE__"
@@ -262,7 +267,7 @@ def where(places: "tuple[gate.Place, ...]") -> str:
         return ""
     more = len(places) - len(said)
     text = said[0] if len(said) == 1 else ", ".join(said[:-1]) + " and " + said[-1]
-    tail = f", and {more} more on the card" if more > 0 else ""
+    tail = f", and {more} more" if more > 0 else ""
     return f"It's in {text}{tail}."
 
 
@@ -270,7 +275,10 @@ def _notes(reply: "session.SearchReply | None") -> "tuple[str, ...]":
     if reply is None:
         return ()
     notes = []
-    n = reply.not_searched
+    full = reply.skipped.get("watchFull", 0)
+    if full:
+        notes.append(WATCH_FULL.format(n=full, s="s" if full != 1 else ""))
+    n = reply.not_searched - full
     if n:
         notes.append(f"{n} file{'s' if n != 1 else ''} couldn't be searched.")
     if reply.truncated or reply.unreadable:
@@ -279,22 +287,27 @@ def _notes(reply: "session.SearchReply | None") -> "tuple[str, ...]":
 
 
 async def _explain_from(question: str, places: "tuple[gate.Place, ...]", *,
-                        approved: bool) -> "str | None":
+                        approved: bool,
+                        started_at: "float | None" = None) -> "str | None":
     """The one call that sends page text to a model.
 
     Refuses -- before anything is built -- if a place needs a yes and none was
     given. Inside `sensitive_call`, so no provider logs the reply or an error
-    that could repeat the prompt.
+    that could repeat the prompt. Just before sending, records exactly what
+    the prompt carries (`sent.py`), so the person can see it afterwards;
+    `started_at` is the watch it came from.
     """
     if any(p.needs_yes for p in places) and approved is not True:
         raise NotApproved()
     from ...llm import contracts
     from ...llm.providers.base import sensitive_call
 
+    pieces = tuple(sent.SentPiece(gate.for_model(p), p.reason) for p in places)
     prompt = (f"The user's question: {question}\n\n"
-              + render_untrusted_sections({f"piece_{i}": gate.for_model(p)
-                                           for i, p in enumerate(places, 1)}))
+              + render_untrusted_sections({f"piece_{i}": piece.text
+                                           for i, piece in enumerate(pieces, 1)}))
     abort.raise_if_aborted()
+    sent.remember(question, started_at, pieces)
     with sensitive_call():
         return await contracts.ask_for_synthesis(
             prompt, system_prompt=_EXPLAIN_SYSTEM, max_tokens=300,
@@ -302,10 +315,12 @@ async def _explain_from(question: str, places: "tuple[gate.Place, ...]", *,
 
 
 async def _answer(question: str, places: "tuple[gate.Place, ...]",
-                  notes: "tuple[str, ...]", *, approved: bool) -> Explained:
+                  notes: "tuple[str, ...]", *, approved: bool,
+                  started_at: "float | None") -> Explained:
     private = any(p.needs_yes for p in places)
     try:
-        raw = await _explain_from(question, places, approved=approved)
+        raw = await _explain_from(question, places, approved=approved,
+                                  started_at=started_at)
     except (UserAborted, NotApproved, session.WebIntelError):
         raise
     except Exception as e:      # noqa: BLE001 -- a model failure is not a crash
@@ -396,7 +411,8 @@ async def explain(question: str) -> Explained:
     if any(p.needs_yes for p in places):
         return Explained(Outcome.UNVERIFIED, NEEDS_YES, places=places,
                          held=Held(q, before["started_at"], places, notes))
-    return await _answer(q, places, notes, approved=False)
+    return await _answer(q, places, notes, approved=False,
+                         started_at=before["started_at"])
 
 
 async def explain_held(held: Held) -> Explained:
@@ -406,7 +422,8 @@ async def explain_held(held: Held) -> Explained:
     now = await session.watch_state()
     if not _same_watch({"started_at": held.started_at}, now):
         return Explained(Outcome.FAILED, WATCH_GONE)
-    return await _answer(held.question, held.places, held.notes, approved=True)
+    return await _answer(held.question, held.places, held.notes, approved=True,
+                         started_at=held.started_at)
 
 
 def declined(held: Held) -> Explained:
@@ -419,7 +436,8 @@ def declined(held: Held) -> Explained:
 __all__ = [
     "ASK_WHAT", "EXPLAINED_PRIVATELY", "Explained", "Held", "MAX_ROUNDS",
     "MODEL_DOWN", "ModelUnavailable",
-    "NEEDS_YES", "NOT_FOUND", "NotApproved", "WATCH_GONE", "clean_explanation",
+    "NEEDS_YES", "NOT_FOUND", "NotApproved", "WATCH_FULL", "WATCH_GONE",
+    "clean_explanation",
     "clean_question", "declined", "explain", "explain_held", "parse_terms",
     "search_words", "where",
 ]

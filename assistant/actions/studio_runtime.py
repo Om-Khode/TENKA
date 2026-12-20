@@ -141,13 +141,20 @@ class LiveChatRuntime:
             text, grants, principal, **kwargs)
         return TurnRef(turn_id, conversation_id, accepted, reason)
 
-    async def conversations(self) -> list[ConversationRef]:
+    async def conversations(self, at_this_machine: bool = False,
+                            ) -> list[ConversationRef]:
         from .. import memory
         # list_conversation_sessions groups the `conversations` table (chat
         # turns) by session_id. memory.list_sessions() is a different
         # feature -- it lists recording_sessions, the screen/audio-capture
         # transcript table -- and would silently show the wrong history here.
-        sessions = await asyncio.to_thread(memory.list_conversation_sessions, 20)
+        #
+        # Page-derived turns are counted, and can be the title, only for the
+        # person at this machine: see `conversation()` below.
+        here = at_this_machine is True
+        sessions = await asyncio.to_thread(
+            lambda: memory.list_conversation_sessions(
+                20, include_page_derived=here))
         return [
             ConversationRef(
                 conversation_id=str(s.get("session_id", "")),
@@ -158,13 +165,20 @@ class LiveChatRuntime:
             for s in sessions
         ]
 
-    async def conversation(self, conversation_id: str) -> ConversationDetail | None:
+    async def conversation(self, conversation_id: str,
+                           at_this_machine: bool = False,
+                           ) -> ConversationDetail | None:
         from .. import memory
-        # The person's own transcript, so page-derived turns are shown; it is
-        # a display, never a prompt.
+        # A page-derived turn (`private_output.keep_out_of_history`) holds an
+        # explanation of the person's own browser tab, built from text a web
+        # page wrote. It is shown only to the person at this machine -- the
+        # route says so only for the loopback `local` listener -- and to
+        # nobody who does not say: exactly True, never truthy. A paired
+        # device did not ask for it and cannot have (`LIVE_TURN_ONLY`).
+        here = at_this_machine is True
         turns = await asyncio.to_thread(
             lambda: memory.get_recent(200, conversation_id,
-                                      include_page_derived=True))
+                                      include_page_derived=here))
         if not turns:
             return None
         messages: list[ChatMessage] = []

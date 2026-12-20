@@ -21,6 +21,7 @@ Created by **Om Khode**. Licensed under [Apache 2.0](./LICENSE).
 - **Acts on your desktop.** Books tickets, fills forms, plays music, controls apps — through three escalating tiers (browser → native UI → vision fallback). No app-specific code.
 - **Remembers conversations.** A real knowledge graph (entities, facts, relationships, commitments) backed by SQLite + FAISS. Survives restarts.
 - **Has a personality.** Three swappable bases (warm-honest, tsundere, …) with per-axis modifiers. Nightly self-reflection updates traits from how you actually interact.
+- **Explains a web page you choose to watch.** With the separate Web Intelligence Firefox add-on, she can say which requests on one tab failed, and why or where the page does something, naming the file and line. Pieces of files that aren't public reach a model only after you say yes at the computer, and "show me what you sent" shows exactly what went. It needs the Studio daemon (`/set studio_api_enabled true`, then restart); "set up web intelligence" walks you through it.
 - **Runs on free tiers.** Gemini primary, Groq + Cerebras as fallback. Falls through to local Ollama if everything else fails. You don't need a paid LLM key.
 
 ### Things you can ask her
@@ -36,6 +37,7 @@ Created by **Om Khode**. Licensed under [Apache 2.0](./LICENSE).
 "What did I tell you about my brother?"           → memory_query (KG recall)
 "This is Aarav, my brother"                       → meet_face (enrol identity)
 "Who is this?" (looking at the camera)            → recognize_face
+"Where is the upgrade cost set on this page?"     → web_intelligence (watched tab)
 ```
 
 The full list of ~41 intents — grouped by category with descriptions — lives in **[TENKA_Capabilities.md](./TENKA_Capabilities.md)**.

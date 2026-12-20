@@ -1069,14 +1069,49 @@ listener. `pending_web_snippet` is the first: its yes sends page text to a model
 `web_intelligence` explain is the one place a watched page's content leaves the PC.
 `automation/web_intelligence/gate.py` passes a piece unasked only when the add-on found the
 file public and the strict secret check leaves the window *around* the piece unchanged;
-anything else waits for the person's yes (`pending_web_snippet`, live-only, 60 s). The
+anything else waits for the person's yes (`pending_web_snippet`, live-only, 60 s). Pieces
+and questions pass an address scrub (`gate.without_addresses`) before any model sees them;
+it is generic grammar, misses some shapes, and its known gaps are pinned in
+`tests/test_web_intelligence_gate.py`. A public piece goes without a yes, so for it the
+scrub is the only control on addresses: a change may add shapes, never lose one, and a test
+compares it with the scrub it replaced. The
 explaining model has no tools and its output is cleaned text, never parsed; file and line
 in the reply come from the add-on. A reply built from a non-public piece carries no
 explanation (it goes on a private card) and marks the session private.
 
 The yes is the whole reply, from the same closed sets an offer is answered from; anything
-else drops the question and is handled as an ordinary turn. The question is not asked
+else drops the question and is handled as an ordinary turn. A yes or no asked back as a
+question ("Yes?") sends nothing and says so. The question is not asked
 while another pending question is open.
+
+**A yes is asked for only about what the person can see.** `UiBus.can_show_private()` says
+whether a private card reaches a screen now: the notch's manager installs `is_ready` as the
+check while it runs, so with the notch switched off, not yet ready, or given up for the run
+(silent mode) it says no. Then nothing is armed and nothing that needs a yes is sent; the
+reply says why and what to turn on. A yes that arrives once the notch is gone sends nothing.
+No Web Intelligence reply says something is on a private card unless `_show` put it there.
+The scrub's own floor is every earlier round, compared by position, not only the first. The
+scrub is the **union** of its patterns' spans: each pattern runs alone, overlapping spans are
+merged and each merged span is replaced once, so adding a pattern can only remove more. The
+two code shapes it keeps (`Math.PI/scale`, `a?cfg.timeout:30`) are exempted only from the
+patterns that would take them, never from another pattern's match, and only with nothing
+address-like after them. A pattern whose match can take a stop character (an IPv6 `]`) is
+also searched again from inside each of its matches, so it cannot hide its own next one.
+
+**A yes sends only what is in front of the person.** The notch shows one private card, the
+newest open one; `UiBus` keeps its cards in the same order (a card opened again moves to the
+end, as the notch moves it). `UiBus.private_on_top(card_id, body)` asks whether the pieces
+card, showing exactly those pieces, is that card. If a later private card covers it, the
+person closed it, or it shows something else, a yes sends nothing and says so. A card under
+another can still be read once that one closes. The pieces card lives exactly as long as its
+question: `PendingState.attach_card` ties a card a handler opened under its own id to the
+question, so it closes when the question is answered, cleared or replaced, and the sweeper
+(`close_expired_cards`) closes it when the 60 s lapse with nobody looking. A private card
+scrolls inside the fixed notch window, its buttons pinned below, so every piece on it can be
+read before the yes, from the top on each new card or new text. The attached card is named
+on the question's confirm event (`UiBus.link_private`, field `private`); only that question's
+yes/no card offers "See card", only while that card is the one in front, and the bridge's
+`openPrivateCard` opens nothing else. A question with no card of its own never offers one.
 
 A reply that carries any page text is saved `page_derived` (schema v26,
 `core.private_output.keep_out_of_history`) and dropped **whole**, question and reply, from
@@ -1087,6 +1122,36 @@ knowledge graph, never used to resume a suspended plan, and never logged (spoken
 `private`, logged as a placeholder). `security_skip` keeps its own, older meaning (§20.7).
 The reader list, and sweeps that fail on a new reader or an unfiltered
 `FROM conversations`, are `tests/test_kept_out_of_history.py`.
+
+**The Studio transcript shows page-derived turns only to the person at this machine.**
+`GET /v1/chat/conversations` and `.../{id}` pass `at_this_machine` read off the listener,
+as `POST /v1/chat` does: only the loopback `local` listener says True, and anything but
+exactly True leaves the turns out of the transcript, the list's count and its title. A
+paired device did not ask for them and cannot (`LIVE_TURN_ONLY`).
+
+**What was sent is the person's to see.** Just before the one model call that carries page
+text, `automation/web_intelligence/sent.py` records exactly what the prompt holds: the
+question and each piece as sent, and which needed a yes. "Show me what you sent"
+(`web_intelligence` mode `sent`) puts it on a private card; `forget_sent` drops it. It is
+held in process memory only -- nothing is written, logged or printed to the console -- and
+is also dropped by Stop, ten minutes after sending (refused on the next look and let go by a
+timer), and when the watch it came from has ended or been replaced. That last one happens
+when TENKA next asks the add-on about its watch -- status, failures, requests, explain, "what
+did you send" and Stop do; setup, a new token, undo and forget do not; the
+add-on pushes nothing, so until then the copy stays. A watch that stopped recording but still
+holds its data (`held`) is the same watch, and the copy stays with it. Dropping the copy
+does not unsend anything.
+
+**Schema v26 is the floor for this feature's data.** The `page_derived` column is what
+keeps those turns out of prompts. A build older than v26 does not know the column: it
+would read every saved page-derived turn as an ordinary one and put it into model prompts.
+Rolling back below v26 on a database that holds such turns is therefore not safe; delete
+those turns first.
+
+**The add-on's socket is served by the Studio daemon** (`io/api/server.py`), which is off by
+default. Setup says so and gives the steps (`studio_api_enabled`, restart), the way the
+notch's settings button does (`notch_control.studio_steps`); a port other than the default
+is said too, since the add-on must be given it.
 
 ### 20.8 Routes 6b adds
 

@@ -98,6 +98,10 @@ def cards(monkeypatch):
         def __init__(self):
             self.secrets: list[dict] = []
             self.closed: list[str] = []
+            self.showing = True
+
+        def can_show_private(self):
+            return self.showing
 
         def secret(self, card_id, kind, title, body, forbidden_dirs, **kw):
             self.secrets.append({"id": card_id, "kind": kind, "title": title,
@@ -393,12 +397,15 @@ def _hostile():
 
 
 @pytest.mark.parametrize("mode", ["status", "failures", "requests"])
-def test_page_text_never_reaches_the_reply_or_a_log(addon, cards, caplog, mode):
+def test_page_text_never_reaches_the_reply_or_a_log(addon, cards, caplog, capsys,
+                                                    mode):
     addon(**_hostile())
     caplog.set_level(logging.DEBUG)
     reply = ask(mode)
     assert MARK not in reply and MARK.lower() not in reply
     assert MARK not in caplog.text and MARK.lower() not in caplog.text
+    printed = capsys.readouterr().out
+    assert MARK not in printed and MARK.lower() not in printed, "printed to the console"
     assert reply.isascii(), "a character from the page reached the reply"
     # The card is where it goes -- proving the data was read, not dropped.
     assert any(MARK in c["body"] or MARK.lower() in c["body"]
@@ -496,6 +503,38 @@ def test_new_token_is_the_one_way_to_replace_it(home, cards):
     assert second not in reply and "paste it into the add-on again" in reply
 
 
+@pytest.mark.parametrize("mode,rpc,payload", [
+    ("failures", proto.Rpc.REQUESTS_FAILURES,
+     {"failures": [{"id": 1, "url": "https://a.example/x", "type": "script",
+                    "method": "GET", "status": 500, "error": None,
+                    "headers": {}}], "omitted": 0}),
+    ("requests", proto.Rpc.REQUESTS_LIST,
+     {"requests": [{"id": 1, "url": "https://a.example/", "type": "script",
+                    "status": 200, "fromCache": False, "bytes": 10,
+                    "searchable": True}], "omitted": 0}),
+])
+def test_a_list_is_said_to_be_on_a_card_only_when_one_shows(addon, cards, mode,
+                                                            rpc, payload):
+    addon(**{proto.Rpc.WATCH_STATUS: watch(), rpc: payload})
+    assert wi.SEE_CARD in ask(mode) and cards.secrets
+    cards.secrets.clear()
+    cards.showing = False
+    reply = ask(mode)
+    assert cards.secrets == []
+    assert "card" not in reply.lower()
+    assert wi.CANT_SHOW in reply and wi.TURN_ON_NOTCH in reply
+
+
+def test_a_new_token_without_the_notch_is_said_to_be_in_the_console(home, cards,
+                                                                    capsys):
+    cards.showing = False
+    reply = ask("new_token")
+    token = webintel_ws.read_token(home)
+    assert token in capsys.readouterr().out
+    assert "card" not in reply.lower() and "console" in reply
+    assert token not in reply
+
+
 def test_undo_changes_nothing_and_says_so(addon, cards):
     conn = addon()
     assert ask("undo") == wi.NOTHING_TO_UNDO
@@ -534,7 +573,8 @@ def test_stop_stops_and_closes_the_card(addon, cards):
 
 
 @pytest.mark.parametrize("mode", ["status", "failures", "requests", "stop",
-                                  "undo", "setup", "new_token"])
+                                  "undo", "setup", "new_token", "sent",
+                                  "forget_sent"])
 def test_no_mode_calls_a_model(addon, cards, home, no_model, mode):
     addon(**{proto.Rpc.WATCH_STATUS: watch(),
              proto.Rpc.WATCH_STOP: watch("idle"),

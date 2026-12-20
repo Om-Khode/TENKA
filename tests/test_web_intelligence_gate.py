@@ -156,6 +156,73 @@ def test_scheme_less_hosts_and_root_paths_are_replaced(text):
     assert gate.has_address(text)
 
 
+@pytest.mark.parametrize("text, gone", [
+    # JSON-escaped slashes: a scheme, a same-protocol link, a root path.
+    ('x = "https:\\/\\/api.example.io\\/v1"', "example.io"),
+    ('"\\/\\/cdn.example.io\\/lib.js"', "cdn.example"),
+    ('"\\/api\\/v2\\/orders"', "orders"),
+    # A host with no dot, with a port.
+    ("localhost:8080/api", "8080"),
+    ('fetch("localhost:3000")', "3000"),
+    ("go to localhost:3000 now", "3000"),
+    ("intranet:8080/status", "intranet"),
+    ('"devbox:9000"', "devbox"),
+    # An IP address with a port or a path.
+    ("10.0.0.7:8080", "10.0.0.7"),
+    ("192.168.1.20/admin", "192.168"),
+    ("fetch('10.1.2.3:3000/x')", "10.1"),
+    ("[::1]:8080", "::1"),
+    ("[fe80::1]:443", "fe80"),
+    # A dotted host with a port and no path, any last label.
+    ("api.example.io:8443", "example"),
+    ("svc.internal.example:8443", "internal"),
+    ("printer.local:631", "printer"),
+    ("svc.internal:8080", "internal"),
+    ("nas.lan:5000", "nas"),
+    ("staging.app:3000", "staging"),
+    ("example.dev:8443", "example"),
+    # A host after `?` or `:`, with a path or a deeper name.
+    ("x?api.example.io/v1", "example"),
+    ("url:api.example.io/v1", "example"),
+    ("a?api.example.io:8443/x", "example"),
+    ("a:b.example.io:8443", "example"),
+    # Mixed case.
+    ("api.Example.IO/v1", "Example"),
+    ("API.EXAMPLE.IO/v1", "EXAMPLE"),
+    # Bracketed IPv6 with a path, and inside a scheme.
+    ("[2001:db8::1]/x", "2001"),
+    ("http://[::1]/x", "::1"),
+    ("fetch('https://[2001:db8::1]:8443/v1')", "2001"),
+    # A zone id, as a URL writes it.
+    ("[fe80::1%25eth0]:80/x", "eth0"),
+])
+def test_escaped_dotless_and_numeric_addresses_are_replaced(text, gone):
+    out = gate.without_addresses(text)
+    assert gate.ADDRESS in out and gone not in out, out
+    assert "]" not in out.replace(gate.ADDRESS, ""), f"a piece is left over: {out}"
+    assert gate.has_address(text)
+
+
+@pytest.mark.parametrize("code", [
+    "Math.PI/scale",                 # deliberate: one dot, capitals, a slash
+    "x=Math.PI/scale",
+    "a?cfg.timeout:30",              # deliberate: a ternary's value
+    "c?x.y:80",
+    "c?a.b.c:80",                    # a ternary whose value is a deeper chain
+    "ok?cfg.id:30",
+    "{w:100/e}",                     # minified: a key, a number, a division
+    "{ width:100 }",
+    "{a:1,b:30}",
+    "{[a]:30}",
+    '"1.2.3"',                       # a version, not an address
+    '"12:30"',
+    "time 12:30/day",
+])
+def test_code_that_only_looks_like_a_host_and_port_is_left_alone(code):
+    assert gate.without_addresses(code) == code
+    assert not gate.has_address(code)
+
+
 @pytest.mark.parametrize("code", [
     "this.state.items.map(x => x.id)",
     "window.location.href",
@@ -178,6 +245,12 @@ def test_ordinary_code_chains_and_module_paths_are_left_alone(code):
 
 @pytest.mark.parametrize("text, why", [
     ("obj.count/total", "a property divided by a name with no space: scrubbed"),
+    ("this.width/scale", "the same, with a lower-case last label"),
+    (" b:100/e", "a name after a space, a number, a slash: read as host:port/path"),
+    ('"key:30"', "a whole quoted name:number string: read as host:port"),
+    ("x ? cfg.id:30", "a two-letter last label after a space: read as host:port"),
+    ("cfg.timeout:30", "a one-dot name and a number, not after `?`: read as host:port"),
+    ("this.ratio:30", "the same"),
 ])
 def test_the_scrub_errs_toward_scrubbing(text, why):
     assert gate.ADDRESS in gate.without_addresses(text), why
@@ -190,12 +263,453 @@ def test_the_scrub_errs_toward_scrubbing(text, why):
     "fetch(base + '2024/report')",        # a path not from the root
     "fetch(`${base}/orders`)",            # a path after a template expression
     "10.0.0.7",                           # a bare IP address
+    "intranet:8080",                      # a dotless host and port, unquoted, no path
+    "Example.IO/v1",                      # one dot, capitals, a path: the Math.PI shape
+    "a?printer.local:631",                # after `?`, one dot, a port: the ternary shape
+    "https:\\u002F\\u002Fx.io",           # slashes escaped as \u002F
+    "{host:'api',port:8080}",             # an address built from parts
 ])
 def test_what_the_address_scrub_still_lets_through(text):
     """Pinned so the gap is a decision, not a surprise. None of these is sent
     without the add-on finding the file public and the secret check passing;
     the person's yes is the control for everything else (design 6.1)."""
     assert gate.without_addresses(text) == text
+
+
+@pytest.mark.parametrize("text, gone", [
+    # a ternary's value, with something address-like after the number
+    ("?evil.example:8080?key=S", "key"),
+    ("?db.internal:5432#pw=S", "pw"),
+    ("a?shop.io:80%2Fadmin%3Ftoken%3DS", "token"),
+    ("a?shop.io:80/admin", "admin"),
+    ("a?shop.io:80@x", "shop"),
+    ("a?shop.io:80,token=S", "token"),
+    # the constant shape, with more than one plain name after the slash
+    ("EVIL.IO/users/S", "users"),
+    ("A.IO/x,token=S", "token"),
+    ("Shop.COM/reset?t=S", "reset"),
+    ("Shop.COM/x#t=S", "t=S"),
+    ("Shop.COM/x.y", "Shop"),
+    ("Shop.COM\\/x\\/y", "Shop"),
+    ("x=EVIL.IO/users/S;", "users"),
+])
+def test_the_code_shapes_are_exempt_only_with_nothing_address_like_after(text, gone):
+    out = gate.without_addresses(text)
+    assert gone not in out, out
+
+
+@pytest.mark.parametrize("code", ["Math.PI/scale;", "(Math.PI/scale)", "Math.PI/scale ",
+                                  "a?cfg.timeout:30}", "[a?cfg.timeout:30]",
+                                  "a?cfg.timeout:30)"])
+def test_the_code_shapes_still_pass_where_code_ends_them(code):
+    assert gate.without_addresses(code) == code
+
+
+# ─── the scrub of e10bdb6 is a floor ─────────────────────────────────────────
+#
+# Public pieces reach a model with no yes, so the scrub is their only control:
+# a change to it may add, never lose. This is the e10bdb6 scrub, copied as it
+# was, and everything it replaced must still be replaced -- except the two code
+# shapes left alone on purpose, each pinned below as a real difference.
+import re  # noqa: E402
+
+_OLD_HOST = r"(?:[a-z0-9](?:[a-z0-9\-]*[a-z0-9])?\.)+[a-z]{2,24}"
+_OLD_TAIL = r"[^\s\"'`<>)\]]*"
+_OLD_URL = re.compile(
+    r"(?:\b[a-z][a-z0-9+.\-]*://[^\s\"'`<>)\]]+"
+    r"|\bwww\.[^\s\"'`<>)\]]+"
+    r"|(?<![:\w/])//[a-z0-9\-]+(?:\.[a-z0-9\-]+)+(?:[/:][^\s\"'`<>)\]]*)?"
+    rf"|(?<![\w.@/]){_OLD_HOST}(?:/[a-z_~%]{_OLD_TAIL}|:\d{{2,5}}\b{_OLD_TAIL})"
+    r"|(?<![\w.@/])(?:[a-z0-9\-]+\.)+(?:com|net|org|edu|gov)\b(?![.\w(])"
+    r")",
+    re.IGNORECASE)
+_OLD_ROOT = re.compile(r"""(["'`])/(?![/.])(?=[^"'`\s]*[a-z0-9])[^"'`\s]*\1""",
+                       re.IGNORECASE)
+
+
+def _old_spans(text: str) -> list[str]:
+    return ([m.group(0) for m in _OLD_URL.finditer(text)]
+            + [m.group(0)[1:-1] for m in _OLD_ROOT.finditer(text)])
+
+
+# The 7b63075 scrub, copied as it was: a later round may not lose what any
+# earlier one removed, so the floor is every earlier round, not only the first.
+_R1_SL = r"\\?/"
+_R1_V6 = r"\[[0-9a-f]*:[0-9a-f:.]*\]"
+_R1_CONSTANT = rf"(?!(?-i:[A-Za-z][A-Za-z0-9]*\.[A-Z]{{2,24}}){_R1_SL})"
+_R1_TERNARY = r"(?!(?<=\?)[a-z0-9\-]+\.[a-z]{2,24}:\d{2,5}(?![\w.:/\\]))"
+_R1_URL = re.compile(
+    rf"(?:\b[a-z][a-z0-9+.\-]*:{_R1_SL}{_R1_SL}(?:{_R1_V6})?[^\s\"'`<>)\]]*"
+    r"|\bwww\.[^\s\"'`<>)\]]+"
+    rf"|(?<![:\w/\\]){_R1_SL}{_R1_SL}[a-z0-9\-]+(?:\.[a-z0-9\-]+)+(?:(?:{_R1_SL}|:){_OLD_TAIL})?"
+    rf"|(?<![\w.@/]){_R1_CONSTANT}{_R1_TERNARY}{_OLD_HOST}"
+    rf"(?:{_R1_SL}[a-z_~%]{_OLD_TAIL}|:\d{{2,5}}\b{_OLD_TAIL})"
+    rf"|(?<![^\s\"'`(=])[a-z][a-z0-9\-]*:\d{{2,5}}{_R1_SL}{_OLD_TAIL}"
+    r"|\blocalhost:\d{2,5}\b"
+    r"""|(?<=["'`])[a-z][a-z0-9\-]*:\d{2,5}(?=["'`])"""
+    rf"|(?<![\w.])(?:\d{{1,3}}\.){{3}}\d{{1,3}}(?::\d{{2,5}}\b|{_R1_SL}){_OLD_TAIL}"
+    rf"|{_R1_V6}(?::\d{{2,5}}\b|{_R1_SL}){_OLD_TAIL}"
+    rf"|(?<![\w.@/])(?:[a-z0-9\-]+\.)+(?:com|net|org|edu|gov)\b(?![.\w(])"
+    r")",
+    re.IGNORECASE)
+_R1_ROOT = re.compile(
+    r"""(["'`])(?:/(?![/.])|\\/(?!\\?/|\.))(?=[^"'`\s]*[a-z0-9])[^"'`\s]*\1""",
+    re.IGNORECASE)
+
+
+def _covered(text: str, url: "re.Pattern", root: "re.Pattern") -> None:
+    """Every character an earlier scrub replaced is replaced now.
+
+    Compared by position, not by "the old span no longer appears": a match
+    that stops early (`[address]\\/users/secret-id`) also removes the old
+    span as a string, and keeps the part that mattered."""
+    new = gate.address_spans(text)
+    for m in url.finditer(text):
+        for i in range(m.start(), m.end()):
+            assert any(a <= i < b for a, b in new), (
+                f"{text!r}: an earlier scrub replaced {m.group(0)!r}, now "
+                f"{gate.without_addresses(text)!r}")
+    out = gate.without_addresses(text)
+    for m in root.finditer(text):
+        assert m.group(0)[1:-1] not in out, (
+            f"{text!r}: an earlier scrub replaced {m.group(0)!r}, now {out!r}")
+
+
+_PREFIXES = ["", " ", "x?", "url:", "a:", "(", "=", "'", '"', "`", "{", ",", "\n",
+             "fetch(", "src=", "@"]
+_HOSTS = ["api.example.io", "printer.local", "svc.internal", "nas.lan",
+          "staging.app", "example.dev", "api.Example.IO", "API.EXAMPLE.IO",
+          "cdn.example.net", "a.b.c", "shop.example.org", "x-1.example.co",
+          "obj.count", "Math.PI", "cfg.timeout"]
+_SUFFIXES = ["", "/v1", ":8443", ":8443/x", "/", "/v1?x=1", ":80", "/_next",
+             "/%20", "/~u", ":8443'", "/v1)"]
+_PATHS = ['"/api/v2/orders"', "'/login?next=1'", "`/checkout?step=2`", '"/a"',
+          "fetch('/x/y')", "https://shop.example/cart?id=1", "wss://a.example:9/x",
+          "//cdn.example/lib.js", "www.example.org/help", "git+ssh://h.example/r",
+          "see https://a.example.", "ws://localhost:9000/socket",
+          'x="a\\//cdn.example.com/lib.js"', "?:\\//api.example.io/v1",
+          "\\\\//cdn.example.io/lib.js",
+          "//cdn.example.com\\/users\\/secret-id",
+          '"//cdn.example.com\\/users\\/secret-id"',
+          "x=//api.example.io\\/v1\\/key"]
+#: Every prefix, and a backslash or two, before a same-protocol link.
+_LINKS = ["//cdn.example.com/lib.js", "//api.example.io/v1", "//a.example:8443/x",
+          "//cdn.example.com\\/users\\/secret-id", "//a.example:8443\\/x",
+          "\\/\\/cdn.example.com\\/lib.js",
+          # A query, a fragment or a user part straight after the host: e10bdb6
+          # took all of each through its `www.` branch.
+          "\\/\\/www.shop.io?token=S", "\\/\\/www.shop.io#S", "\\/\\/www.shop.io@x/S",
+          "//www.shop.io?token=S", "//www.shop.io#S", "//www.shop.io@x/S",
+          # Any other character straight after the host (a1c15d9 lost these).
+          "\\/\\/www.shop.io;jsessionid=S", "\\/\\/www.shop.io&token=S",
+          "\\/\\/www.shop.io%3Ftoken%3DS", "\\/\\/www.shop.io\\/users/S",
+          "\\/\\/cdn.shop.io;jsessionid=S", "//cdn.shop.io&token=S",
+          "//www.shop.io;jsessionid=S"]
+_LINK_PREFIXES = ["\\", "a\\", "\\\\", "?:\\", "=\\"]
+
+
+def _deliberately_left(text: str) -> bool:
+    """The two shapes the new scrub leaves alone on purpose."""
+    return bool(re.search(r"(?<![\w.@/])[A-Za-z][A-Za-z0-9]*\.[A-Z]{2,24}/", text)
+                or re.search(r"\?[a-z0-9\-]+\.[a-z]{2,24}:\d{2,5}(?![\w.:/\\])",
+                             text, re.IGNORECASE))
+
+
+def _corpus():
+    for pre in _PREFIXES:
+        for host in _HOSTS:
+            for suf in _SUFFIXES:
+                yield pre + host + suf
+    yield from _PATHS
+    for pre in _PREFIXES + _LINK_PREFIXES:
+        for link in _LINKS:
+            yield pre + link
+
+
+def test_everything_the_old_scrub_replaced_is_still_replaced():
+    checked = 0
+    for text in _corpus():
+        spans = _old_spans(text)
+        if not spans or _deliberately_left(text):
+            continue
+        checked += 1
+        _covered(text, _OLD_URL, _OLD_ROOT)
+    assert checked > 500, f"compared only {checked} cases"
+
+
+def test_everything_the_7b63075_scrub_replaced_is_still_replaced():
+    """The second round's floor: nothing it removed comes back."""
+    checked = 0
+    for text in _corpus():
+        if not (_R1_URL.search(text) or _R1_ROOT.search(text)):
+            continue
+        checked += 1
+        _covered(text, _R1_URL, _R1_ROOT)
+    assert checked > 500, f"compared only {checked} cases"
+
+
+def _alternation_of(*, tail_start: str, escaped_lookbehind: str) -> "re.Pattern":
+    """The bf18b0d and a1c15d9 scrubs, copied as they were: they differed from
+    each other only in the two same-protocol branches."""
+    sl, host, tail = r"\\?/", _OLD_HOST, _OLD_TAIL
+    v6 = r"\[[0-9a-f]*:[0-9a-f:.]*(?:%(?:25)?[\w.\-]+)?\]"
+    constant = rf"(?!(?-i:[A-Za-z][A-Za-z0-9]*\.[A-Z]{{2,24}}){sl})"
+    ternary = r"(?!(?<=\?)[a-z0-9\-]+\.[a-z]{2,24}:\d{2,5}(?![\w.:/\\]))"
+    return re.compile(
+        rf"(?:\b[a-z][a-z0-9+.\-]*:{sl}{sl}(?:{v6})?[^\s\"'`<>)\]]*"
+        r"|\bwww\.[^\s\"'`<>)\]]+"
+        rf"|(?<![:\w/])//[a-z0-9\-]+(?:\.[a-z0-9\-]+)+(?:(?:{sl}|{tail_start}){tail})?"
+        rf"|(?<!{escaped_lookbehind}){sl}{sl}[a-z0-9\-]+(?:\.[a-z0-9\-]+)+"
+        rf"(?:(?:{sl}|{tail_start}){tail})?"
+        rf"|(?<![\w.@/]){constant}{ternary}{host}"
+        rf"(?:{sl}[a-z_~%]{tail}|:\d{{2,5}}\b{tail})"
+        rf"|(?<![^\s\"'`(=])[a-z][a-z0-9\-]*:\d{{2,5}}{sl}{tail}"
+        r"|\blocalhost:\d{2,5}\b"
+        r"""|(?<=["'`])[a-z][a-z0-9\-]*:\d{2,5}(?=["'`])"""
+        rf"|(?<![\w.])(?:\d{{1,3}}\.){{3}}\d{{1,3}}(?::\d{{2,5}}\b|{sl}){tail}"
+        rf"|{v6}(?::\d{{2,5}}\b|{sl}){tail}"
+        rf"|(?<![\w.@/])(?:[a-z0-9\-]+\.)+(?:com|net|org|edu|gov)\b(?![.\w(])"
+        r")",
+        re.IGNORECASE)
+
+
+_BF18B0D_URL = _alternation_of(tail_start=":", escaped_lookbehind=r"[:\w/\\]")
+_A1C15D9_URL = _alternation_of(tail_start="[:?#@]", escaped_lookbehind=r"[:\w/]")
+
+
+@pytest.mark.parametrize("url", [_BF18B0D_URL, _A1C15D9_URL],
+                         ids=["bf18b0d", "a1c15d9"])
+def test_everything_the_later_rounds_replaced_is_still_replaced(url):
+    checked = 0
+    for text in _corpus():
+        if not (url.search(text) or _R1_ROOT.search(text)):
+            continue
+        checked += 1
+        _covered(text, url, _R1_ROOT)
+    assert checked > 500, f"compared only {checked} cases"
+
+
+# ─── the scrub is a union ────────────────────────────────────────────────────
+
+# A pattern's match that takes the start of its own next one (`[fe80::2]`
+# begins inside the first address's tail, and `]` stops it).
+_SELF_OVERLAP = [
+    "http://x.example/[::1]/[fe80::2]/secret-id",
+    "[::1]/[fe80::2]/secret-id",
+    "[::1]/a[fe80::2]:8443/secret-id",
+    "x://a/b://[::1]/secret-id",
+    "http://[::1]/x[::2]/secret-id",
+    '"/a"/secret-id"',
+    "//www.shop.io?token=S",
+    "//cdn.www.shop.io?token=S",
+]
+
+
+@pytest.mark.parametrize("text", _SELF_OVERLAP)
+def test_a_pattern_cannot_hide_its_own_next_match(text):
+    out = gate.without_addresses(text)
+    assert "secret" not in out and "token" not in out, out
+
+
+def test_only_the_patterns_named_as_taking_a_stop_character_take_one():
+    """`_every_match` resumes at a match's end for every other pattern; that
+    is safe only while their matches never take one."""
+    taken = set()
+    for text in list(_corpus()) + _ADVERSE_SMALL + _SELF_OVERLAP:
+        for i, p in enumerate(gate._PATTERNS):
+            for m in p.finditer(text):
+                if any(c in gate._STOP for c in m.group()):
+                    taken.add(i)
+                    assert i in gate._TAKES_STOP, (i, text, m.group())
+    assert taken == set(gate._TAKES_STOP), "walked nothing"
+
+def test_every_pattern_s_own_matches_are_replaced_whatever_the_others_match():
+    """The property, generically: for every pattern and every corpus string,
+    the result covers that pattern's own matches -- so no pattern can hide
+    another's, and adding one can only remove more."""
+    def every_start(p, text):
+        """The pattern's match at every place one starts -- so a pattern
+        whose match hides its own next one is held to that one too."""
+        at = 0
+        while (m := p.search(text, at)) is not None:
+            yield m
+            at = m.start() + 1
+
+    def own_spans(text):
+        """Each pattern alone, computed here -- not by the code under test."""
+        for i, p in enumerate(gate._PATTERNS):
+            yield f"pattern {i}", [m.span() for m in every_start(p, text)]
+        yield "e10bdb6", [m.span() for m in every_start(gate._E10BDB6, text)
+                          if not gate._DELIBERATE.match(text, m.start())]
+        yield "root path", [m.span(2) for m in every_start(gate._ROOT_PATH, text)]
+
+    walked = 0
+    for text in list(_corpus()) + _ADVERSE_SMALL + _SELF_OVERLAP:
+        merged = gate.address_spans(text)
+        for name, spans in own_spans(text):
+            for a, b in spans:
+                walked += 1
+                assert any(x <= a and b <= y for x, y in merged), (
+                    f"{text!r}: {name} matched {text[a:b]!r}, now "
+                    f"{gate.without_addresses(text)!r}")
+    assert walked > 1000, "walked nothing"
+    names = [n for n, _ in gate.pattern_spans("x")]
+    assert "e10bdb6" in names and "root path" in names
+
+
+_E10BDB6_SCHEME = re.compile(r"\b[a-z][a-z0-9+.\-]*://[^\s\"'`<>)\]]+", re.IGNORECASE)
+
+
+def test_the_scheme_pattern_covers_the_e10bdb6_branch_it_stands_in_for():
+    """`gate._E10BDB6` runs without its scheme branch (that branch is one pass
+    per dot on long input); the scheme pattern must cover every match it
+    made, alone, on every corpus string."""
+    walked = 0
+    for text in list(_corpus()) + _ADVERSE_SMALL + ["1.https://a.example/x",
+                                                    "x-y.z+git://h.example/r?k=S"]:
+        own = [m.span() for m in gate._PATTERNS[0].finditer(text)]
+        for m in _E10BDB6_SCHEME.finditer(text):
+            walked += 1
+            assert any(a <= m.start() and m.end() <= b for a, b in own), text
+    assert walked > 20, "walked nothing"
+
+
+def test_a_merged_span_is_replaced_once_and_nothing_outside_is_touched():
+    text = "a https://x.example/p?q=1 b www.y.example/q c"
+    out = gate.without_addresses(text)
+    assert out == "a [address] b [address] c"
+
+
+def test_adding_a_pattern_only_removes_more(monkeypatch):
+    texts = list(_corpus())
+    before = {t: gate.address_spans(t) for t in texts}
+    monkeypatch.setattr(gate, "_PATTERNS",
+                        gate._PATTERNS + (re.compile(r"[a-z]+\.[a-z]+"),))
+    for t in texts:
+        after = gate.address_spans(t)
+        for a, b in before[t]:
+            assert any(x <= a and b <= y for x, y in after), t
+
+
+@pytest.mark.parametrize("text", [
+    "\\/\\/www.shop.io;jsessionid=S", "\\/\\/www.shop.io&token=S",
+    "\\/\\/www.shop.io%3Ftoken%3DS", "\\/\\/www.shop.io\\/users/S",
+    "u=\"\\\\/\\/www.shop.io;jsessionid=S\"", "\\\\/\\/www.shop.io&token=S",
+    "//www.shop.io;jsessionid=S", "\\/\\/cdn.shop.io;jsessionid=S",
+    "//cdn.shop.io&token=S", "//cdn.shop.io%3Ftoken%3DS",
+])
+def test_nothing_after_a_same_protocol_host_is_left(text):
+    out = gate.without_addresses(text)
+    assert "S" not in out.replace(gate.ADDRESS, ""), out
+    assert "shop" not in out, out
+
+
+@pytest.mark.parametrize("text, gone", [
+    ("Math.PI/x https://evil.example/k", "evil"),
+    ("Math.PI/a-b.example.com/x", "example.com"),
+    ("Example.IO/v1 //cdn.example.io/k", "cdn"),
+    ("a?cfg.timeout:30;\\/\\/cdn.example.io;k=S", "cdn"),
+])
+def test_the_code_shapes_cannot_keep_an_address_another_pattern_finds(text, gone):
+    out = gate.without_addresses(text)
+    assert gone not in out, out
+
+
+# ─── time ────────────────────────────────────────────────────────────────────
+
+_N = 60_000
+_ADVERSE_SMALL = ["a." * 200 + "/", "//a" * 200, "\\/" * 300 + "a.b", "1." * 300,
+                  "[" + ":" * 300, "www." * 200, "a-" * 300 + ".com",
+                  "x?" + "a.b" * 200 + ":80", '"' + "/a" * 300 + '"']
+
+
+@pytest.mark.parametrize("make", [
+    lambda n: "a." * n + "/x",
+    lambda n: "a" * (2 * n) + ".io/",
+    lambda n: "//a" * n,
+    lambda n: "\\/" * n,
+    lambda n: "//" + "a." * n,
+    lambda n: "1." * n + ":80",
+    lambda n: "[" + "0:" * n,
+    lambda n: "www." * n,
+    lambda n: "x?" + "a.b:80" * (n // 3),
+    lambda n: '"' + "/a" * n,
+    lambda n: "Math.PI/" * (n // 4),
+    lambda n: "a:1/" * (n // 2),
+    lambda n: " a:12" * (n // 3),
+    lambda n: "a.b/" * (n // 2),
+    lambda n: "[0:" * (n // 2),
+    lambda n: "\\/\\/a." * (n // 3),
+    lambda n: "a" * n + "://" + "b" * n,
+    lambda n: "(a:12/" * (n // 3),
+    # where a pattern resumes inside its own match
+    lambda n: "[::1]/" * (n // 6),
+    lambda n: "http://a/" + "[::1]/" * (n // 6),
+    lambda n: "a://" * (n // 4) + "]",
+    lambda n: "a://[::1]/" * (n // 10),
+    lambda n: '"/a"' * (n // 4),
+    lambda n: "www." * (n // 4) + "]",
+    lambda n: "[" + "0:" * (n // 2) + "]/",
+], ids=lambda f: "adverse")
+def test_large_adversarial_input_is_scrubbed_in_bounded_time(make):
+    """Grown in steps, so a quadratic pattern goes red at a small size
+    instead of hanging the run at the large one."""
+    import time as _time
+    for n, limit in ((_N // 30, 0.15), (_N // 8, 0.3), (_N, 2.0)):
+        text = make(n)
+        start = _time.perf_counter()
+        gate.without_addresses(text)
+        gate.has_address(text)
+        took = _time.perf_counter() - start
+        assert took < limit, f"{len(text)} chars took {took:.2f}s"
+
+
+@pytest.mark.parametrize("unit, end", [("-a.", ""), ("-a.b", "/"), (".-a", ""),
+                                       ("-1.", ""), ("-a.", ".com"), ("x-a.", ":80"),
+                                       ("a-", ".com"), ("a-", ".io/x")])
+def test_the_one_quadratic_shape_is_quick_at_the_largest_piece_scrubbed(unit, end):
+    """A dotted host may start right after `-` (as in e10bdb6), so a long
+    `-a.-a.` run is read again from every `-`. The scrub's inputs are bounded
+    -- a piece at most `session.MAX_SNIPPET` -- and at twice that it must
+    still be quick."""
+    import time as _time
+    from assistant.automation.web_intelligence import session
+    length = 2 * session.MAX_SNIPPET
+    text = (unit * (length // len(unit) + 1))[:length - len(end)] + end
+    start = _time.perf_counter()
+    gate.without_addresses(text)
+    took = _time.perf_counter() - start
+    assert took < 0.25, f"{len(text)} chars took {took:.3f}s"
+
+
+@pytest.mark.parametrize("text", ["//cdn.example.com\\/users\\/secret-id",
+                                  'x="//cdn.example.com\\/users\\/secret-id"',
+                                  "//a.example:8443\\/x"])
+def test_a_same_protocol_link_with_escaped_slashes_goes_whole(text):
+    out = gate.without_addresses(text)
+    assert "secret-id" not in out and "users" not in out and "8443" not in out, out
+    assert gate.ADDRESS in out
+
+
+@pytest.mark.parametrize("link", ["//", "\\/\\/"])
+@pytest.mark.parametrize("host", ["www.shop.io", "cdn.shop.io", "a.example:8443"])
+@pytest.mark.parametrize("tail", ["?token=S", "#S", "@x/S"])
+def test_a_same_protocol_link_takes_a_query_fragment_or_user_part_whole(link, host, tail):
+    """Either same-protocol branch reads on through `?`, `#` or `@`, whatever
+    the host: nothing of the tail is left beside `[address]`."""
+    for pre in ("", "x=", '"', "\\"):
+        out = gate.without_addresses(pre + link + host + tail)
+        assert "S" not in out.replace(gate.ADDRESS, ""), out
+        assert gate.ADDRESS in out
+
+
+@pytest.mark.parametrize("text", ["Math.PI/scale", "Example.IO/v1",
+                                  "a?cfg.timeout:30", "a?printer.local:631"])
+def test_the_two_deliberate_differences_are_real_and_the_only_ones(text):
+    """Each was replaced by e10bdb6 and is left alone now, on purpose."""
+    assert _old_spans(text), "not a difference -- e10bdb6 left it alone too"
+    assert gate.without_addresses(text) == text
+    assert _deliberately_left(text)
 
 
 def test_what_the_model_gets_names_the_file_and_line_and_nothing_else():

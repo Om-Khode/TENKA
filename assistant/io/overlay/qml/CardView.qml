@@ -28,6 +28,18 @@ Column {
                 onClicked: notch.answer(view.card.card_id, modelData.text)
             }
         }
+        // A question about a private card of its own: that card can be read
+        // before answering. Offered only while it is the card in front -- any
+        // other private card (a token, recovery words) is never put on screen
+        // from a question.
+        NButton {
+            objectName: "showPrivate"
+            visible: view.asks && !!view.card.private
+                     && notch.privateCard.card_id === view.card.private
+            text: "See card"; fill: Theme.surface
+            enabled: !notch.locked
+            onClicked: notch.openPrivateCard(view.card.private)
+        }
         NButton {
             visible: !view.asks && !view.hidden; text: "Dismiss"; fill: Theme.surface
             onClicked: notch.dismiss(view.card.card_id)

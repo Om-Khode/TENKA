@@ -39,11 +39,13 @@ Run with:  py -3.11 -m pytest tests/test_kept_out_of_history.py -v
 """
 from __future__ import annotations
 
+import ast
 import asyncio
 import pathlib
 import re
 import sqlite3
 import sys
+import warnings
 
 import pytest
 
@@ -293,10 +295,16 @@ def test_the_crash_recovery_summary(repo, monkeypatch):
     assert REFUSED_Q not in repr(seen)
 
 
-def test_the_studio_transcript_still_shows_it(repo):
+def test_the_studio_transcript_shows_it_only_at_this_machine(repo):
+    """The person's own transcript, read at this machine, still shows it; a
+    read that does not say it is here leaves it out (the rest is
+    `tests/test_web_intelligence_readiness.py`)."""
     from assistant.actions.studio_runtime import LiveChatRuntime
-    detail = asyncio.run(LiveChatRuntime.conversation(object.__new__(LiveChatRuntime), "s1"))
-    assert PAGE_Q in repr(detail) and "ZQXPAGEREPLY" in repr(detail)
+    rt = object.__new__(LiveChatRuntime)
+    here = asyncio.run(rt.conversation("s1", at_this_machine=True))
+    assert PAGE_Q in repr(here) and "ZQXPAGEREPLY" in repr(here)
+    elsewhere = asyncio.run(rt.conversation("s1"))
+    _no_page(repr(elsewhere))
 
 
 # ─── the enumeration ─────────────────────────────────────────────────────────
@@ -309,7 +317,7 @@ _READERS = {
     "assistant/actions/file_ops.py": "get_recent",
     "assistant/actions/memory_search.py": "repo searches",
     "assistant/actions/planner/planner.py": "build_recent_context",
-    "assistant/actions/studio_runtime.py": "display: include_page_derived=True",
+    "assistant/actions/studio_runtime.py": "display: include_page_derived only at this machine",
     "assistant/code_executor/orchestrator.py": "build_recent_context",
     "assistant/actions/simple.py": "get_recent",
     "assistant/reflection.py": "get_recent",
@@ -342,11 +350,10 @@ def test_every_reader_of_conversations_is_accounted_for():
 
 
 #: `FROM conversations` statements that may go without the filter, each a
-#: reviewed decision: the schema itself, and a display of the person's own
-#: sessions.
+#: reviewed decision: the schema itself. (The session list used to be the
+#: second; it filters now, unless read at this machine.)
 _UNFILTERED = {
     "assistant/storage/db.py": None,          # triggers, backfill, migrations
-    "assistant/storage/repos/memory.py": 2,   # list_conversation_sessions (c2, c1)
 }
 
 
@@ -371,10 +378,136 @@ def test_every_conversations_query_filters_page_turns():
     assert statements > 8, "walked nothing"
 
 
+_PASS_THROUGH = {"assistant/storage/repos/memory.py", "assistant/memory.py"}
+_DISPLAY = "assistant/actions/studio_runtime.py"
+#: Readers that take the flag, and how many positional arguments come before it.
+_FLAG_TAKERS = {"get_recent": 2, "list_conversation_sessions": 1}
+
+
+def _flag_violations(sources) -> list[str]:
+    """Every way a file could ask for page turns back, outside the two that
+    define and pass the argument through: only the Studio transcript may,
+    and only with `here`, which it may only set to `at_this_machine is True`.
+
+    Caught: the keyword with any other value or in any other file; the name
+    as a string anywhere (`**{"include_page_derived": True}`, `getattr`);
+    `**` or `*args` into a reader that takes it, where the value cannot be
+    seen; the flag passed by position; a reader handed on as a value
+    (`to_thread(memory.get_recent, ...)`, `partial`, `gr = ...get_recent`)
+    or imported under another name, since its arguments are then out of
+    sight; and, in the transcript, `here` or `at_this_machine` bound any
+    other way (a tuple, a loop, a parameter, an import, a walrus)."""
+    bad: list[str] = []
+    for rel, text in sources:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SyntaxWarning)
+            warnings.simplefilter("ignore", DeprecationWarning)
+            tree = ast.parse(text)
+        parents = {child: node for node in ast.walk(tree)
+                   for child in ast.iter_child_nodes(node)}
+        call_funcs = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Constant) and node.value == "include_page_derived"
+                    and rel not in _PASS_THROUGH):
+                bad.append(f"{rel}:{node.lineno} names the flag as a string")
+            # A reader referred to other than by calling it directly.
+            ref = (node.attr if isinstance(node, ast.Attribute)
+                   else node.id if isinstance(node, ast.Name) else None)
+            if ref in _FLAG_TAKERS and id(node) not in call_funcs:
+                bad.append(f"{rel}:{node.lineno} hands {ref} on as a value")
+            if isinstance(node, ast.alias) and node.name.rsplit(".", 1)[-1] in _FLAG_TAKERS \
+                    and node.asname and node.asname != node.name.rsplit(".", 1)[-1]:
+                bad.append(f"{rel}: imports {node.name} as {node.asname}")
+            if not isinstance(node, ast.Call):
+                continue
+            name = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
+            if name in _FLAG_TAKERS:
+                if any(kw.arg is None for kw in node.keywords):
+                    bad.append(f"{rel}:{node.lineno} passes ** to {name}")
+                if any(isinstance(a, ast.Starred) for a in node.args):
+                    bad.append(f"{rel}:{node.lineno} passes *args to {name}")
+                if len(node.args) > _FLAG_TAKERS[name]:
+                    bad.append(f"{rel}:{node.lineno} passes the flag to {name} by position")
+            for kw in node.keywords:
+                if kw.arg != "include_page_derived":
+                    continue
+                value = ast.unparse(kw.value)
+                if rel in _PASS_THROUGH and value == "include_page_derived":
+                    continue
+                if rel == _DISPLAY and value == "here":
+                    continue
+                bad.append(f"{rel}:{node.lineno} include_page_derived={value}")
+        if rel != _DISPLAY:
+            continue
+        sets = 0
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and node.id in ("here", "at_this_machine") \
+                    and isinstance(node.ctx, (ast.Store, ast.Del)):
+                parent = parents.get(node)
+                ok = (node.id == "here" and isinstance(parent, ast.Assign)
+                      and parent.targets == [node]
+                      and ast.unparse(parent.value) == "at_this_machine is True")
+                sets += ok
+                if not ok:
+                    bad.append(f"{rel}:{node.lineno} binds {node.id} another way")
+            elif isinstance(node, ast.arg) and node.arg == "here":
+                bad.append(f"{rel}:{node.lineno} has a parameter named here")
+            elif isinstance(node, ast.alias) and (node.asname or node.name) in (
+                    "here", "at_this_machine"):
+                bad.append(f"{rel}: imports a name {node.asname or node.name}")
+            elif isinstance(node, (ast.Global, ast.Nonlocal)) and \
+                    {"here", "at_this_machine"} & set(node.names):
+                bad.append(f"{rel}:{node.lineno} declares here global")
+        if "include_page_derived=here" in text and not sets:
+            bad.append(f"{rel}: `here` is never set to `at_this_machine is True`")
+    return bad
+
+
 def test_only_a_display_asks_for_page_turns_back():
-    callers = {rel for rel, text in _sources()
-               if "include_page_derived=True" in text}
-    assert callers == {"assistant/actions/studio_runtime.py"}, callers
+    sources = list(_sources())
+    display = [t for r, t in sources if r == _DISPLAY]
+    assert display and "include_page_derived=here" in display[0], "walked nothing"
+    assert _flag_violations(sources) == []
+
+
+@pytest.mark.parametrize("plant, rel", [
+    ('memory.get_recent(5, "s", **{"include_page_derived": True})', "assistant/x.py"),
+    ('memory.get_recent(5, "s", **opts)', "assistant/x.py"),
+    ('memory.get_recent(5, "s", True)', "assistant/x.py"),
+    ("memory.list_conversation_sessions(20, True)", "assistant/x.py"),
+    ("memory.get_recent(5, include_page_derived=True)", "assistant/x.py"),
+    ("memory.get_recent(5, include_page_derived=here)", "assistant/x.py"),
+    ('getattr(m, "include_page_derived")', "assistant/x.py"),
+    ("here = True\nmemory.get_recent(5, include_page_derived=here)", _DISPLAY),
+    ("here = bool(at_this_machine)\nmemory.get_recent(5, include_page_derived=here)",
+     _DISPLAY),
+    ("here = at_this_machine is True\nmemory.get_recent(5, include_page_derived=True)",
+     _DISPLAY),
+    ('asyncio.to_thread(memory.get_recent, 5, "s", True)', "assistant/x.py"),
+    ('functools.partial(memory.get_recent, include_page_derived=1)', "assistant/x.py"),
+    ("gr = memory.get_recent\ngr(5, 's', True)", "assistant/x.py"),
+    ("from .memory import get_recent as gr\ngr(5, 's', True)", "assistant/x.py"),
+    ("memory.get_recent(*args)", "assistant/x.py"),
+    ("memory.list_conversation_sessions(*[20, True])", "assistant/x.py"),
+    ("here, x = True, 1\nmemory.get_recent(5, include_page_derived=here)", _DISPLAY),
+    ("def f(here=True):\n    memory.get_recent(5, include_page_derived=here)", _DISPLAY),
+    ("for here in (True,):\n    memory.get_recent(5, include_page_derived=here)", _DISPLAY),
+    ("at_this_machine = True\nhere = at_this_machine is True\n"
+     "memory.get_recent(5, include_page_derived=here)", _DISPLAY),
+    ("if (here := True):\n    memory.get_recent(5, include_page_derived=here)", _DISPLAY),
+    ("from x import here\nmemory.get_recent(5, include_page_derived=here)", _DISPLAY),
+    ("memory.get_recent(5, include_page_derived=here)", _DISPLAY),
+])
+def test_the_flag_sweep_sees_a_planted_way_around(plant, rel):
+    assert _flag_violations([(rel, plant)]), plant
+
+
+def test_the_flag_sweep_passes_the_shape_it_allows():
+    ok = ("async def conversation(self, cid, at_this_machine=False):\n"
+          "    here = at_this_machine is True\n"
+          "    return await asyncio.to_thread(\n"
+          "        lambda: memory.get_recent(5, cid, include_page_derived=here))")
+    assert _flag_violations([(_DISPLAY, ok)]) == []
 
 
 def test_the_condition_is_the_column():

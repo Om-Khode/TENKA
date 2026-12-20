@@ -106,10 +106,15 @@ async def send_chat(body: ChatRequest, request: Request,
 # doing: it holds whatever the user typed or said, and -- because `read_screen`
 # and `camera_look` are intents like any other -- her description of what was
 # on the screen or in front of the camera. Watching her work must not carry it.
+#
+# A turn built from a web page's text (Web Intelligence) is shown only to the
+# person at this machine: `at_this_machine` is read off the listener exactly
+# as `send_chat` reads it, so only the loopback `local` listener says True.
 @router.get("/chat/conversations")
 async def list_conversations(request: Request,
                              _=Depends(require(Capability.RECALL))) -> Envelope[ConversationsPayload]:
-    conversations = await request.app.state.runtime.chat.conversations()
+    conversations = await request.app.state.runtime.chat.conversations(
+        at_this_machine=request.state.policy.name == "local")
     return Envelope(data=ConversationsPayload(conversations=[
         ConversationRefPayload(
             conversation_id=c.conversation_id,
@@ -124,7 +129,8 @@ async def list_conversations(request: Request,
 @router.get("/chat/conversations/{conversation_id}")
 async def get_conversation(conversation_id: str, request: Request,
                            _=Depends(require(Capability.RECALL))) -> Envelope[ConversationDetailPayload]:
-    detail = await request.app.state.runtime.chat.conversation(conversation_id)
+    detail = await request.app.state.runtime.chat.conversation(
+        conversation_id, at_this_machine=request.state.policy.name == "local")
     if detail is None:
         raise HTTPException(status_code=404)  # detail is dead on a 404 -- see app.py's handler
     return Envelope(data=ConversationDetailPayload(

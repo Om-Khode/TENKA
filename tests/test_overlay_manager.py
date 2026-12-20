@@ -846,3 +846,53 @@ def test_the_console_is_told_the_notch_is_up_only_when_it_says_ready(env, caplog
         assert until(lambda: len(env["procs"]) == 2)
         _ready(m, env["procs"][1])
     assert caplog.text.count("notch is ready") == 1, "said once, not per respawn"
+
+
+# ─── Whether a private card can be seen ──────────────────────────────────────
+#
+# A caller asks the person about a private card only if one is on a screen
+# (`UiBus.can_show_private`). The manager is what knows: a child up and ready.
+
+def test_a_private_card_shows_only_while_a_child_is_up_and_ready(env):
+    bus = env["bus"]
+    m = env["make"]()
+    assert bus.can_show_private() is False, "nothing started, yet a card shows"
+    m.start()
+    assert bus.can_show_private() is False, "started but not ready"
+    _ready(m, env["procs"][0])
+    assert bus.can_show_private() is True
+    m.stop()
+    assert bus.can_show_private() is False, "stopped, yet a card shows"
+
+
+def test_no_private_card_shows_with_the_notch_switched_off():
+    bus = UiBus()
+    with patch.object(om, "ui_bus", bus), \
+         patch.object(om.subprocess, "Popen") as popen, \
+         patch.object(om, "_pref_enabled", return_value=False):
+        m = OverlayManager()
+        m.start()
+        assert not popen.called
+        assert bus.can_show_private() is False
+        m.stop()
+
+
+def test_no_private_card_shows_once_the_notch_is_unavailable(env):
+    from assistant.io.overlay.ipc import EXIT_UNAVAILABLE
+    m = env["make"]()
+    m.start()
+    _ready(m, env["procs"][0])
+    assert env["bus"].can_show_private() is True
+    env["procs"][0]._exit(EXIT_UNAVAILABLE)
+    assert until(lambda: m._silent_mode)
+    assert env["bus"].can_show_private() is False
+
+
+def test_no_private_card_shows_once_the_respawn_budget_is_spent(env):
+    m = env["make"]()
+    m.start()
+    for i in range(5):
+        env["procs"][-1].crash()
+        until(lambda: len(env["procs"]) > i + 1 or m._silent_mode, timeout=1.0)
+    assert until(lambda: m._silent_mode)
+    assert env["bus"].can_show_private() is False

@@ -106,6 +106,9 @@ class PendingState(Generic[T]):
         # Bumped on every arm: a card names the question, not the state, so
         # a button pressed on a replaced card cannot answer its successor.
         self._arm_seq: int = 0
+        # Cards that show what the question now armed is about, opened by its
+        # handler under ids of their own (`attach_card`).
+        self._attached: tuple[str, ...] = ()
 
     def set(self, payload: T, *,
             principal: "Optional[str] | _AmbientPrincipal" = AMBIENT_PRINCIPAL,
@@ -144,6 +147,7 @@ class PendingState(Generic[T]):
         # or a private card its handler opened under this id -- before the
         # new one is announced. A no-op if none was shown.
         _ui_bus.close_card(previous_card, "replaced")
+        self._close_attached("replaced")
         self._announce()
 
     # ─── The notch's confirmation card ───────────────────────────────────
@@ -174,6 +178,27 @@ class PendingState(Generic[T]):
                 and self.owned_by(LOCAL_PRINCIPAL)):
             _ui_bus.reask_confirm(self.card_id, self.answers)
 
+    def attach_card(self, card_id: str) -> None:
+        """Card `card_id`, already opened by this question's handler, shows
+        what the question is about: it closes when the question ends -- is
+        answered, cleared, replaced -- or lapses (the sweeper,
+        `PendingRegistry.close_expired_cards`), so nothing it showed stays up
+        after the question can no longer be answered. A no-op unless armed."""
+        if self._payload is not None and card_id and card_id not in self._attached:
+            self._attached = self._attached + (card_id,)
+            # Its confirm card (if it has one) offers this card, and only it.
+            if self._has_card() and self._principal == LOCAL_PRINCIPAL:
+                _ui_bus.link_private(self.card_id, card_id)
+
+    @property
+    def attached_cards(self) -> tuple[str, ...]:
+        return self._attached
+
+    def _close_attached(self, reason: str) -> None:
+        attached, self._attached = self._attached, ()
+        for card_id in attached:
+            _ui_bus.close_card(card_id, reason)
+
     def touch(self) -> None:
         """Reset the timeout without changing the payload (for re-prompts).
 
@@ -194,6 +219,7 @@ class PendingState(Generic[T]):
         self._principal = None
         self._foreign_attempts = 0
         _ui_bus.close_card(self.card_id, reason)
+        self._close_attached(reason)
 
     def note_foreign_attempt(self) -> None:
         """Somebody who does not own this state just tried to answer it.
@@ -473,16 +499,18 @@ class PendingRegistry:
         already lapsed. Covers confirmations and the private cards a handler
         opens under its state's `card_id` (a secret waiting to be saved, a
         hidden input), which is why no state is skipped: `close_card_if` is a
-        no-op for a card that is not open. Safe from any thread: it reads
+        no-op for a card that is not open. Cards a handler attached to its
+        question (`attach_card`) close with it. Safe from any thread: it reads
         `age` and never clears the state itself (the next read does, and its
         `close_card` is then a no-op). Returns how many cards it closed.
         """
         closed = 0
         for state in list(self._states.values()):
-            if _ui_bus.close_card_if(
-                    state.card_id, "expired",
-                    lambda s=state: s.age > s.timeout):
-                closed += 1
+            for card_id in (state.card_id,) + state.attached_cards:
+                if _ui_bus.close_card_if(
+                        card_id, "expired",
+                        lambda s=state: s.age > s.timeout):
+                    closed += 1
         return closed
 
 

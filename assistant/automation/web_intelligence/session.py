@@ -27,6 +27,7 @@ import unicodedata
 from typing import Awaitable, Callable
 
 from ...core import webintel_protocol as proto
+from . import sent
 
 logger = logging.getLogger("automation.web_intelligence")
 
@@ -282,16 +283,23 @@ async def _call(method: str, timeout: float,
     return result
 
 
+def _seen(watch: dict) -> dict:
+    """Every answer about the watch passes here: a record of what was sent
+    from a watch that ended or was replaced goes with it (`sent.py`)."""
+    sent.note_watch(watch["state"], watch["started_at"])
+    return watch
+
+
 async def watch_state() -> dict:
     """What the add-on is watching: `state` (`idle`, `recording`, `held`),
     `page_url`, `started_at`, `granted_hosts`, `missed_hosts` and
     `unshown_hosts` (missed hosts not named: unreadable, or past the cap)."""
-    return _watch(await _call(proto.Rpc.WATCH_STATUS, STATUS_TIMEOUT_S))
+    return _seen(_watch(await _call(proto.Rpc.WATCH_STATUS, STATUS_TIMEOUT_S)))
 
 
 async def stop_watch() -> dict:
     """Stop the watch. The add-on drops what it recorded before answering."""
-    return _watch(await _call(proto.Rpc.WATCH_STOP, STOP_TIMEOUT_S))
+    return _seen(_watch(await _call(proto.Rpc.WATCH_STOP, STOP_TIMEOUT_S)))
 
 
 async def failures() -> Listing:
@@ -321,7 +329,10 @@ SEARCH_TIMEOUT_S = 45.0
 MAX_SNIPPET = 1000
 MAX_SCAN = 2000
 MAX_FILE_NAME = 200
-SKIP_KINDS = ("tooLarge", "binary", "notText", "unfinished")
+#: What the add-on counts as recorded and not searched (`search.js`
+#: `noneSkipped`): over the copy limit for one response, over the watch's own
+#: total (`watchFull`), binary, not UTF-8, and not all arrived.
+SKIP_KINDS = ("tooLarge", "watchFull", "binary", "notText", "unfinished")
 #: Why the add-on says a file is not public (`public_check.js`). Anything else
 #: is shown as "not public" and nothing more.
 PUBLIC_REASONS = frozenset({

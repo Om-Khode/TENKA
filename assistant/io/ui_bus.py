@@ -89,6 +89,12 @@ class UiBus:
         self._awaiting: dict[str, tuple[tuple[str, ...], object | None]] = {}
         self._outbox: collections.deque[dict] = collections.deque()
         self._draining = False
+        # Says whether a private card can be seen right now: the notch's
+        # manager installs it while it runs (`set_viewer`). None = nobody.
+        self._viewer: "Callable[[], bool] | None" = None
+        # Question card_id -> the private card showing what it is about
+        # (`link_private`). Carried on the confirm event as `private`.
+        self._links: dict[str, str] = {}
 
     # ─── Subscribers ─────────────────────────────────────────────────────────
 
@@ -174,9 +180,11 @@ class UiBus:
                     if armed_in is not turn:
                         continue
                     del self._awaiting[card_id]
-                    self._open_card_locked({
-                        "type": "confirm", "card_id": card_id,
-                        "prompt": shown, "answers": list(answers)})
+                    event = {"type": "confirm", "card_id": card_id,
+                             "prompt": shown, "answers": list(answers)}
+                    if card_id in self._links:
+                        event["private"] = self._links[card_id]
+                    self._open_card_locked(event)
         self._flush()
 
     @contextlib.contextmanager
@@ -194,9 +202,39 @@ class UiBus:
                     if armed_in is marker:
                         del self._awaiting[card_id]
 
+    # ─── Who can see a private card ──────────────────────────────────────────
+
+    def set_viewer(self, is_showing: "Callable[[], bool] | None") -> None:
+        """Install (or, with None, remove) the check that a private card
+        reaches a screen now. The notch's manager installs its own `is_ready`.
+        """
+        with self._lock:
+            self._viewer = is_showing
+
+    def can_show_private(self) -> bool:
+        """Would a private card opened now be shown to the person?
+
+        Fails closed: no viewer installed (the notch is switched off, or has
+        given up and gone silent), a viewer that says no (not started, not yet
+        ready, restarting), or one that raises -- all False. A caller that
+        asks the person about what is on a card asks only when this is True.
+        """
+        with self._lock:
+            viewer = self._viewer
+        if viewer is None:
+            return False
+        try:
+            return viewer() is True
+        except Exception:
+            return False
+
     # ─── Cards ───────────────────────────────────────────────────────────────
 
     def _open_card_locked(self, event: dict) -> None:
+        # Opened again, a card moves to the end, as the notch moves it: the
+        # newest private card is the one the person can open, and a restarted
+        # notch is shown them in this order.
+        self._open.pop(event["card_id"], None)
         self._open[event["card_id"]] = event
         self._queue(event)
 
@@ -244,6 +282,34 @@ class UiBus:
             return {"type": event["type"], "kind": event.get("kind", ""),
                     "done_text": event.get("done_text", "")}
 
+    def private_on_top(self, card_id: str, body: str) -> bool:
+        """Is private card `card_id`, showing exactly `body`, the one the
+        person can open now?
+
+        The notch shows one private card: the newest open one. A card under a
+        newer one cannot be opened until that closes, so what it shows is not
+        in front of the person. Fails closed: not open, replaced, showing
+        something else, or under another -- all False."""
+        with self._lock:
+            top = next((e for e in reversed(self._open.values())
+                        if e.get("type") in ("secret", "ask_secret")), None)
+        return (top is not None and top.get("card_id") == card_id
+                and top.get("body") == body)
+
+    def link_private(self, question_id: str, private_id: str) -> None:
+        """Private card `private_id` shows what question `question_id` asks
+        about. Its confirm card then carries `private`, and the notch offers
+        that card -- that one only, and only while it is the one in front --
+        from the question. A question already on screen is updated in place."""
+        with self._lock:
+            self._links[question_id] = private_id
+            event = self._open.get(question_id)
+            if event is None or event.get("type") != "confirm":
+                return
+            event = {**event, "private": private_id}
+            self._open_card_locked(event)
+        self._flush()
+
     def confirm(self, card_id: str, prompt: str,
                 answers: "tuple[str, ...] | list[str]" = ()) -> None:
         """A question the person at this machine can answer from the notch.
@@ -263,6 +329,7 @@ class UiBus:
         answer.
         """
         with self._lock:
+            self._links.pop(card_id, None)
             if self._open.pop(card_id, None) is not None:
                 self._queue({"type": "close_card", "card_id": card_id,
                              "reason": "replaced"})
@@ -279,6 +346,7 @@ class UiBus:
         """Close a card. Ignored for a card that is not open."""
         with self._lock:
             self._awaiting.pop(card_id, None)
+            self._links.pop(card_id, None)
             if self._open.pop(card_id, None) is None:
                 return
             self._queue({"type": "close_card", "card_id": card_id,
@@ -302,6 +370,7 @@ class UiBus:
             if not due():
                 return False
             self._awaiting.pop(card_id, None)
+            self._links.pop(card_id, None)
             if self._open.pop(card_id, None) is not None:
                 self._queue({"type": "close_card", "card_id": card_id,
                              "reason": reason})
