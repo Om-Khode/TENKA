@@ -35,6 +35,10 @@ _ASKS_RE = re.compile(
 )
 _HERE_RE = re.compile(
     r"\bthis\s+(?:page|site|website|web\s?app|tab|game)\b", re.IGNORECASE)
+# Words that can only mean the browser: with nothing watched they are still
+# ours, so the reply says so instead of the classifier guessing a search.
+_BROWSER_RE = re.compile(
+    r"\bthis\s+(?:page|site|website|web\s?app|tab)\b", re.IGNORECASE)
 _NAMED_RE = re.compile(rf"\b{_FEATURE}\b", re.IGNORECASE)
 _SECOND_REQUEST_RE = re.compile(
     r";|\b(?:and\s+then|after\s+that"
@@ -60,10 +64,13 @@ async def claims(text: object) -> bool:
     try:
         watch = await session.watch_state()
     except Exception as e:  # no add-on, no answer: the classifier's turn
-        logger.debug(f"[WEBINTEL] not routed here ({type(e).__name__})")
+        logger.info(f"[WEBINTEL] not routed here: {type(e).__name__}")
         return False
-    # Named, it is ours even with nothing watched: the reply says so.
-    if not named and watch["state"] == "idle":
+    # "This game" may be a desktop one; a page or a name is ours regardless,
+    # and the reply says when nothing is watched.
+    if (watch["state"] == "idle" and not named
+            and not _BROWSER_RE.search(text)):
+        logger.info("[WEBINTEL] not routed here: nothing is watched")
         return False
     logger.info("[WEBINTEL] a question about the watched tab; no classifier call")
     return True
