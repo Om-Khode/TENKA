@@ -11,9 +11,11 @@ Two places, two kinds of text:
   own words and from numbers that were checked: counts, status codes, and the
   kind of each request through a fixed table. Nothing a page or its server
   wrote reaches it -- no URL, host, header or error string.
-- **The private card** in the notch, and the console, carry the details: the
-  redacted URLs, the hosts that were not allowed, the error codes. Those are
-  the person's to read and are never logged.
+- **The private card** in the notch carries the details: the redacted URLs,
+  the hosts that were not allowed, the error codes, the pieces of files.
+  Those are the person's to read; they are never logged and never printed
+  to the console, whose scrollback would outlive Stop. (The add-on's token,
+  which TENKA itself made, is also printed, so it can be copied.)
 
 Who may ask: only the person at this machine, in a live turn. `actions.execute`
 enforces that (`LIVE_TURN_ONLY`) before this runs; nothing here re-checks it.
@@ -278,16 +280,13 @@ def requests_card(watch: dict, listing) -> str:
                      + _tail(rows, listing.omitted + listing.unreadable))
 
 
-def _show(title: str, body: str, card_id: str = DETAILS_CARD, *,
-          console: bool = True) -> None:
-    """Details to the person only: the notch's private card and, unless
-    `console` is False, the console. Never a log line -- the body holds what
-    the page's addresses say. A card that can be dropped on request is not
-    printed: the console's scrollback would keep what was dropped."""
+def _show(title: str, body: str, card_id: str = DETAILS_CARD) -> None:
+    """Details to the person only: the notch's private card. Never a log line
+    and never the console -- every body here holds text a page or its server
+    wrote (addresses, pieces of files, an explanation built from them), and
+    the console's scrollback would keep it after Stop or "forget"."""
     if not body:
         return
-    if console:
-        print(f"\n  {title}\n{body}\n")
     try:
         from ..io.ui_bus import ui_bus
         ui_bus.secret(card_id, "web_intelligence", title, body, [])
@@ -453,7 +452,7 @@ async def _show_sent() -> str:
     if record is None:
         return NOTHING_SENT
     _show("Web Intelligence: what I sent to the model", sent_card(record),
-          SENT_CARD, console=False)
+          SENT_CARD)
     return SENT_SHOWN
 
 

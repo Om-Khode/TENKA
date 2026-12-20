@@ -296,6 +296,22 @@ def test_nothing_of_it_reaches_a_log_or_the_reply(addon, models, cards, caplog):
         assert MARK not in reply and "app.js" not in reply
 
 
+@pytest.mark.parametrize("how", ["public", "held", "yes", "no"])
+def test_no_explain_card_is_printed_to_the_console(addon, models, cards, capsys, how):
+    """The explanation, the pieces waiting for a yes, and "where it is" are
+    page text: card only, never the console's scrollback."""
+    if how == "public":
+        addon(searches=[found(result())])
+        explain()
+    else:
+        _arm(addon, models, cards)
+        if how != "held":
+            answer(how)
+    assert any(MARK in c["body"] for c in cards.secrets), "no card -- proves nothing"
+    printed = capsys.readouterr().out
+    assert MARK not in printed and "upgrade cost" not in printed
+
+
 def test_the_sent_card_is_not_printed_to_the_console(addon, models, cards, capsys):
     """Forget must be able to drop it: scrollback would keep it."""
     addon(searches=[found(result())])

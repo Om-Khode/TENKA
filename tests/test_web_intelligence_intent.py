@@ -393,12 +393,15 @@ def _hostile():
 
 
 @pytest.mark.parametrize("mode", ["status", "failures", "requests"])
-def test_page_text_never_reaches_the_reply_or_a_log(addon, cards, caplog, mode):
+def test_page_text_never_reaches_the_reply_or_a_log(addon, cards, caplog, capsys,
+                                                    mode):
     addon(**_hostile())
     caplog.set_level(logging.DEBUG)
     reply = ask(mode)
     assert MARK not in reply and MARK.lower() not in reply
     assert MARK not in caplog.text and MARK.lower() not in caplog.text
+    printed = capsys.readouterr().out
+    assert MARK not in printed and MARK.lower() not in printed, "printed to the console"
     assert reply.isascii(), "a character from the page reached the reply"
     # The card is where it goes -- proving the data was read, not dropped.
     assert any(MARK in c["body"] or MARK.lower() in c["body"]

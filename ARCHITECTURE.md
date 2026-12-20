@@ -1107,7 +1107,8 @@ question and each piece as sent, and which needed a yes. "Show me what you sent"
 held in process memory only -- nothing is written, logged or printed to the console -- and
 is also dropped by Stop, ten minutes after sending (refused on the next look and let go by a
 timer), and when the watch it came from has ended or been replaced. That last one happens
-when TENKA next asks the add-on about its watch (any Web Intelligence question does); the
+when TENKA next asks the add-on about its watch -- status, failures, requests, explain, "what
+did you send" and Stop do; setup, a new token, undo and forget do not; the
 add-on pushes nothing, so until then the copy stays. A watch that stopped recording but still
 holds its data (`held`) is the same watch, and the copy stays with it. Dropping the copy
 does not unsend anything.

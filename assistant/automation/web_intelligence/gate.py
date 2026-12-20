@@ -62,13 +62,17 @@ _SL = r"\\?/"                       # a slash, or one JSON escaped
 _HOST = r"(?:[a-z0-9](?:[a-z0-9\-]*[a-z0-9])?\.)+[a-z]{2,24}"
 _TLDS = r"(?:com|net|org|edu|gov)"
 _TAIL = r"[^\s\"'`<>)\]]*"
-_V6 = r"\[[0-9a-f]*:[0-9a-f:.]*\]"
+# Bracketed IPv6, with a zone id as a URL writes it (`[fe80::1%25eth0]`).
+_V6 = r"\[[0-9a-f]*:[0-9a-f:.]*(?:%(?:25)?[\w.\-]+)?\]"
 # The two shapes above, as lookaheads at the start of a dotted host.
 _CONSTANT = rf"(?!(?-i:[A-Za-z][A-Za-z0-9]*\.[A-Z]{{2,24}}){_SL})"
 _TERNARY = r"(?!(?<=\?)[a-z0-9\-]+\.[a-z]{2,24}:\d{2,5}(?![\w.:/\\]))"
 _URL = re.compile(
     rf"(?:\b[a-z][a-z0-9+.\-]*:{_SL}{_SL}(?:{_V6})?[^\s\"'`<>)\]]*"
     r"|\bwww\.[^\s\"'`<>)\]]+"
+    # The e10bdb6 same-protocol link, kept as it was, and its JSON-escaped
+    # form beside it.
+    r"|(?<![:\w/])//[a-z0-9\-]+(?:\.[a-z0-9\-]+)+(?:[/:][^\s\"'`<>)\]]*)?"
     rf"|(?<![:\w/\\]){_SL}{_SL}[a-z0-9\-]+(?:\.[a-z0-9\-]+)+(?:(?:{_SL}|:){_TAIL})?"
     rf"|(?<![\w.@/]){_CONSTANT}{_TERNARY}{_HOST}"
     rf"(?:{_SL}[a-z_~%]{_TAIL}|:\d{{2,5}}\b{_TAIL})"

@@ -391,24 +391,41 @@ def _flag_violations(sources) -> list[str]:
 
     Caught: the keyword with any other value or in any other file; the name
     as a string anywhere (`**{"include_page_derived": True}`, `getattr`);
-    `**` into a reader that takes it, where the value cannot be seen; and the
-    flag passed by position."""
+    `**` or `*args` into a reader that takes it, where the value cannot be
+    seen; the flag passed by position; a reader handed on as a value
+    (`to_thread(memory.get_recent, ...)`, `partial`, `gr = ...get_recent`)
+    or imported under another name, since its arguments are then out of
+    sight; and, in the transcript, `here` or `at_this_machine` bound any
+    other way (a tuple, a loop, a parameter, an import, a walrus)."""
     bad: list[str] = []
     for rel, text in sources:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", SyntaxWarning)
             warnings.simplefilter("ignore", DeprecationWarning)
             tree = ast.parse(text)
+        parents = {child: node for node in ast.walk(tree)
+                   for child in ast.iter_child_nodes(node)}
+        call_funcs = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
         for node in ast.walk(tree):
             if (isinstance(node, ast.Constant) and node.value == "include_page_derived"
                     and rel not in _PASS_THROUGH):
                 bad.append(f"{rel}:{node.lineno} names the flag as a string")
+            # A reader referred to other than by calling it directly.
+            ref = (node.attr if isinstance(node, ast.Attribute)
+                   else node.id if isinstance(node, ast.Name) else None)
+            if ref in _FLAG_TAKERS and id(node) not in call_funcs:
+                bad.append(f"{rel}:{node.lineno} hands {ref} on as a value")
+            if isinstance(node, ast.alias) and node.name.rsplit(".", 1)[-1] in _FLAG_TAKERS \
+                    and node.asname and node.asname != node.name.rsplit(".", 1)[-1]:
+                bad.append(f"{rel}: imports {node.name} as {node.asname}")
             if not isinstance(node, ast.Call):
                 continue
             name = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
             if name in _FLAG_TAKERS:
                 if any(kw.arg is None for kw in node.keywords):
                     bad.append(f"{rel}:{node.lineno} passes ** to {name}")
+                if any(isinstance(a, ast.Starred) for a in node.args):
+                    bad.append(f"{rel}:{node.lineno} passes *args to {name}")
                 if len(node.args) > _FLAG_TAKERS[name]:
                     bad.append(f"{rel}:{node.lineno} passes the flag to {name} by position")
             for kw in node.keywords:
@@ -420,15 +437,29 @@ def _flag_violations(sources) -> list[str]:
                 if rel == _DISPLAY and value == "here":
                     continue
                 bad.append(f"{rel}:{node.lineno} include_page_derived={value}")
-        if rel == _DISPLAY:
-            sets = [ast.unparse(n.value) for n in ast.walk(tree)
-                    if isinstance(n, ast.Assign)
-                    and any(isinstance(t, ast.Name) and t.id == "here" for t in n.targets)]
-            sets += [rel for n in ast.walk(tree)
-                     if isinstance(n, (ast.AugAssign, ast.AnnAssign, ast.NamedExpr))
-                     and getattr(getattr(n, "target", None), "id", None) == "here"]
-            if not sets or any(v != "at_this_machine is True" for v in sets):
-                bad.append(f"{rel}: `here` is set to {sets}")
+        if rel != _DISPLAY:
+            continue
+        sets = 0
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and node.id in ("here", "at_this_machine") \
+                    and isinstance(node.ctx, (ast.Store, ast.Del)):
+                parent = parents.get(node)
+                ok = (node.id == "here" and isinstance(parent, ast.Assign)
+                      and parent.targets == [node]
+                      and ast.unparse(parent.value) == "at_this_machine is True")
+                sets += ok
+                if not ok:
+                    bad.append(f"{rel}:{node.lineno} binds {node.id} another way")
+            elif isinstance(node, ast.arg) and node.arg == "here":
+                bad.append(f"{rel}:{node.lineno} has a parameter named here")
+            elif isinstance(node, ast.alias) and (node.asname or node.name) in (
+                    "here", "at_this_machine"):
+                bad.append(f"{rel}: imports a name {node.asname or node.name}")
+            elif isinstance(node, (ast.Global, ast.Nonlocal)) and \
+                    {"here", "at_this_machine"} & set(node.names):
+                bad.append(f"{rel}:{node.lineno} declares here global")
+        if "include_page_derived=here" in text and not sets:
+            bad.append(f"{rel}: `here` is never set to `at_this_machine is True`")
     return bad
 
 
@@ -452,13 +483,30 @@ def test_only_a_display_asks_for_page_turns_back():
      _DISPLAY),
     ("here = at_this_machine is True\nmemory.get_recent(5, include_page_derived=True)",
      _DISPLAY),
+    ('asyncio.to_thread(memory.get_recent, 5, "s", True)', "assistant/x.py"),
+    ('functools.partial(memory.get_recent, include_page_derived=1)', "assistant/x.py"),
+    ("gr = memory.get_recent\ngr(5, 's', True)", "assistant/x.py"),
+    ("from .memory import get_recent as gr\ngr(5, 's', True)", "assistant/x.py"),
+    ("memory.get_recent(*args)", "assistant/x.py"),
+    ("memory.list_conversation_sessions(*[20, True])", "assistant/x.py"),
+    ("here, x = True, 1\nmemory.get_recent(5, include_page_derived=here)", _DISPLAY),
+    ("def f(here=True):\n    memory.get_recent(5, include_page_derived=here)", _DISPLAY),
+    ("for here in (True,):\n    memory.get_recent(5, include_page_derived=here)", _DISPLAY),
+    ("at_this_machine = True\nhere = at_this_machine is True\n"
+     "memory.get_recent(5, include_page_derived=here)", _DISPLAY),
+    ("if (here := True):\n    memory.get_recent(5, include_page_derived=here)", _DISPLAY),
+    ("from x import here\nmemory.get_recent(5, include_page_derived=here)", _DISPLAY),
+    ("memory.get_recent(5, include_page_derived=here)", _DISPLAY),
 ])
 def test_the_flag_sweep_sees_a_planted_way_around(plant, rel):
     assert _flag_violations([(rel, plant)]), plant
 
 
 def test_the_flag_sweep_passes_the_shape_it_allows():
-    ok = "here = at_this_machine is True\nmemory.get_recent(5, 's', include_page_derived=here)"
+    ok = ("async def conversation(self, cid, at_this_machine=False):\n"
+          "    here = at_this_machine is True\n"
+          "    return await asyncio.to_thread(\n"
+          "        lambda: memory.get_recent(5, cid, include_page_derived=here))")
     assert _flag_violations([(_DISPLAY, ok)]) == []
 
 

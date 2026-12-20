@@ -193,6 +193,8 @@ def test_scheme_less_hosts_and_root_paths_are_replaced(text):
     ("[2001:db8::1]/x", "2001"),
     ("http://[::1]/x", "::1"),
     ("fetch('https://[2001:db8::1]:8443/v1')", "2001"),
+    # A zone id, as a URL writes it.
+    ("[fe80::1%25eth0]:80/x", "eth0"),
 ])
 def test_escaped_dotless_and_numeric_addresses_are_replaced(text, gone):
     out = gate.without_addresses(text)
@@ -312,7 +314,12 @@ _SUFFIXES = ["", "/v1", ":8443", ":8443/x", "/", "/v1?x=1", ":80", "/_next",
 _PATHS = ['"/api/v2/orders"', "'/login?next=1'", "`/checkout?step=2`", '"/a"',
           "fetch('/x/y')", "https://shop.example/cart?id=1", "wss://a.example:9/x",
           "//cdn.example/lib.js", "www.example.org/help", "git+ssh://h.example/r",
-          "see https://a.example.", "ws://localhost:9000/socket"]
+          "see https://a.example.", "ws://localhost:9000/socket",
+          'x="a\\//cdn.example.com/lib.js"', "?:\\//api.example.io/v1",
+          "\\\\//cdn.example.io/lib.js"]
+#: Every prefix, and a backslash or two, before a same-protocol link.
+_LINKS = ["//cdn.example.com/lib.js", "//api.example.io/v1", "//a.example:8443/x"]
+_LINK_PREFIXES = ["\\", "a\\", "\\\\", "?:\\", "=\\"]
 
 
 def _deliberately_left(text: str) -> bool:
@@ -328,6 +335,9 @@ def _corpus():
             for suf in _SUFFIXES:
                 yield pre + host + suf
     yield from _PATHS
+    for pre in _PREFIXES + _LINK_PREFIXES:
+        for link in _LINKS:
+            yield pre + link
 
 
 def test_everything_the_old_scrub_replaced_is_still_replaced():
