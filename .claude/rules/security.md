@@ -90,7 +90,9 @@ instead of beside it as something a caller could ask.
   Ownership cannot stand in for it; a skipped attempt is still counted for the owner. Consent
   is a whole reply from a closed set, never a word in a sentence. A reply carrying page text
   calls `private_output.keep_out_of_history()`: saved `page_derived`, dropped whole from
-  every model-facing reader, never logged (`tests/test_kept_out_of_history.py`).
+  every model-facing reader, never logged (`tests/test_kept_out_of_history.py`). The Studio
+  transcript shows such turns only when the route says the request is at this machine (the
+  `local` listener); anything but exactly True leaves them out. "Yes?" is not consent.
 - **`DANGEROUS_PATTERNS` stays deleted.** Do not reintroduce a word deny-list. If a new
   class of harm needs blocking, the boundary is a capability enforced at dispatch.
 

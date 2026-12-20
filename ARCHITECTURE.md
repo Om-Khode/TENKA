@@ -1069,13 +1069,17 @@ listener. `pending_web_snippet` is the first: its yes sends page text to a model
 `web_intelligence` explain is the one place a watched page's content leaves the PC.
 `automation/web_intelligence/gate.py` passes a piece unasked only when the add-on found the
 file public and the strict secret check leaves the window *around* the piece unchanged;
-anything else waits for the person's yes (`pending_web_snippet`, live-only, 60 s). The
+anything else waits for the person's yes (`pending_web_snippet`, live-only, 60 s). Pieces
+and questions pass an address scrub (`gate.without_addresses`) before any model sees them;
+it is generic grammar, misses some shapes, and its known gaps are pinned in
+`tests/test_web_intelligence_gate.py` -- the person's yes is the control. The
 explaining model has no tools and its output is cleaned text, never parsed; file and line
 in the reply come from the add-on. A reply built from a non-public piece carries no
 explanation (it goes on a private card) and marks the session private.
 
 The yes is the whole reply, from the same closed sets an offer is answered from; anything
-else drops the question and is handled as an ordinary turn. The question is not asked
+else drops the question and is handled as an ordinary turn. A yes or no asked back as a
+question ("Yes?") sends nothing and says so. The question is not asked
 while another pending question is open.
 
 A reply that carries any page text is saved `page_derived` (schema v26,
@@ -1087,6 +1091,31 @@ knowledge graph, never used to resume a suspended plan, and never logged (spoken
 `private`, logged as a placeholder). `security_skip` keeps its own, older meaning (§20.7).
 The reader list, and sweeps that fail on a new reader or an unfiltered
 `FROM conversations`, are `tests/test_kept_out_of_history.py`.
+
+**The Studio transcript shows page-derived turns only to the person at this machine.**
+`GET /v1/chat/conversations` and `.../{id}` pass `at_this_machine` read off the listener,
+as `POST /v1/chat` does: only the loopback `local` listener says True, and anything but
+exactly True leaves the turns out of the transcript, the list's count and its title. A
+paired device did not ask for them and cannot (`LIVE_TURN_ONLY`).
+
+**What was sent is the person's to see.** Just before the one model call that carries page
+text, `automation/web_intelligence/sent.py` records exactly what the prompt holds: the
+question and each piece as sent, and which needed a yes. "Show me what you sent"
+(`web_intelligence` mode `sent`) puts it on a private card; `forget_sent` drops it. It is
+held in process memory only -- nothing is written or logged -- and is also dropped by Stop,
+by any add-on answer showing the watch ended or was replaced, and ten minutes after sending
+(refused on the next look and let go by a timer). Dropping the copy does not unsend anything.
+
+**Schema v26 is the floor for this feature's data.** The `page_derived` column is what
+keeps those turns out of prompts. A build older than v26 does not know the column: it
+would read every saved page-derived turn as an ordinary one and put it into model prompts.
+Rolling back below v26 on a database that holds such turns is therefore not safe; delete
+those turns first.
+
+**The add-on's socket is served by the Studio daemon** (`io/api/server.py`), which is off by
+default. Setup says so and gives the steps (`studio_api_enabled`, restart), the way the
+notch's settings button does (`notch_control.studio_steps`); a port other than the default
+is said too, since the add-on must be given it.
 
 ### 20.8 Routes 6b adds
 

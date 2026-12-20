@@ -156,6 +156,54 @@ def test_scheme_less_hosts_and_root_paths_are_replaced(text):
     assert gate.has_address(text)
 
 
+@pytest.mark.parametrize("text, gone", [
+    # JSON-escaped slashes: a scheme, a same-protocol link, a root path.
+    ('x = "https:\\/\\/api.example.io\\/v1"', "example.io"),
+    ('"\\/\\/cdn.example.io\\/lib.js"', "cdn.example"),
+    ('"\\/api\\/v2\\/orders"', "orders"),
+    # A host with no dot, with a port.
+    ("localhost:8080/api", "8080"),
+    ('fetch("localhost:3000")', "3000"),
+    ("go to localhost:3000 now", "3000"),
+    ("intranet:8080/status", "intranet"),
+    ('"devbox:9000"', "devbox"),
+    # An IP address with a port or a path.
+    ("10.0.0.7:8080", "10.0.0.7"),
+    ("192.168.1.20/admin", "192.168"),
+    ("fetch('10.1.2.3:3000/x')", "10.1"),
+    ("[::1]:8080", "::1"),
+    ("[fe80::1]:443", "fe80"),
+    # A dotted host with a port and no path.
+    ("api.example.io:8443", "example"),
+    ("svc.internal.example:8443", "internal"),
+])
+def test_escaped_dotless_and_numeric_addresses_are_replaced(text, gone):
+    out = gate.without_addresses(text)
+    assert gate.ADDRESS in out and gone not in out, out
+    assert gate.has_address(text)
+
+
+@pytest.mark.parametrize("code", [
+    "Math.PI/scale",                 # a constant ends in capitals; hosts do not
+    "x=Math.PI/scale",
+    "cfg.timeout:30",                # an object value or a ternary, not a port
+    "a?cfg.timeout:30",
+    "c?x.y:80",
+    "c?a.b.c:80",                    # a ternary whose value is a deeper chain
+    "ok?cfg.id:30",
+    "{w:100/e}",                     # minified: a key, a number, a division
+    "{ width:100 }",
+    "{a:1,b:30}",
+    "{[a]:30}",
+    '"1.2.3"',                       # a version, not an address
+    '"12:30"',
+    "time 12:30/day",
+])
+def test_code_that_only_looks_like_a_host_and_port_is_left_alone(code):
+    assert gate.without_addresses(code) == code
+    assert not gate.has_address(code)
+
+
 @pytest.mark.parametrize("code", [
     "this.state.items.map(x => x.id)",
     "window.location.href",
@@ -178,6 +226,10 @@ def test_ordinary_code_chains_and_module_paths_are_left_alone(code):
 
 @pytest.mark.parametrize("text, why", [
     ("obj.count/total", "a property divided by a name with no space: scrubbed"),
+    ("this.width/scale", "the same, with a lower-case last label"),
+    (" b:100/e", "a name after a space, a number, a slash: read as host:port/path"),
+    ('"key:30"', "a whole quoted name:number string: read as host:port"),
+    ("x ? cfg.id:30", "a two-letter last label after a space: read as host:port"),
 ])
 def test_the_scrub_errs_toward_scrubbing(text, why):
     assert gate.ADDRESS in gate.without_addresses(text), why
@@ -190,6 +242,10 @@ def test_the_scrub_errs_toward_scrubbing(text, why):
     "fetch(base + '2024/report')",        # a path not from the root
     "fetch(`${base}/orders`)",            # a path after a template expression
     "10.0.0.7",                           # a bare IP address
+    "intranet:8080",                      # a dotless host and port, unquoted, no path
+    "API.EXAMPLE.IO/v1",                  # a host written in capitals, non-generic TLD
+    "https:\\u002F\\u002Fx.io",           # slashes escaped as \u002F
+    "{host:'api',port:8080}",             # an address built from parts
 ])
 def test_what_the_address_scrub_still_lets_through(text):
     """Pinned so the gap is a decision, not a surprise. None of these is sent

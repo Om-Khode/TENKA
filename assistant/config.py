@@ -422,7 +422,7 @@ forget_voice        | {}              | delete saved voiceprint
 store_memory        | content         | "remember my/the X is Y" — storing a fact (NOT meet_face, NOT reminder)
 forget_memory       | content         | "forget about X" / "delete memory of X" — removing a stored fact (NOT forget_face/forget_voice)
 browser_extension_setup | mode        | set up / check / undo the browser extension (setup/status/preview/undo)
-web_intelligence    | mode, question? | ONE watched tab's traffic: setup/status/failures/requests/stop/undo; new_token ONLY if asked for a new token; explain = why or where a page does something, question = their words
+web_intelligence    | mode, question? | ONE watched tab: setup/status/failures/requests/stop/undo; new_token ONLY if asked; explain: why/where a page does something, question = their words; sent/forget_sent: what it sent
 shutdown            | restart?        | YOU exit ("shut down", "exit", "quit", "close yourself") — not the machine. "restart yourself" / "restart TENKA" → restart=true (you exit and relaunch). Never for "restart the computer" or "restart <app>"
 self_knowledge      | query           | questions about TENKA HERSELF: what she can do, which model she is using, what she is doing now, her own limits
 unknown             | {}              | truly unintelligible/empty input ONLY

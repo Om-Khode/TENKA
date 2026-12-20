@@ -293,10 +293,16 @@ def test_the_crash_recovery_summary(repo, monkeypatch):
     assert REFUSED_Q not in repr(seen)
 
 
-def test_the_studio_transcript_still_shows_it(repo):
+def test_the_studio_transcript_shows_it_only_at_this_machine(repo):
+    """The person's own transcript, read at this machine, still shows it; a
+    read that does not say it is here leaves it out (the rest is
+    `tests/test_web_intelligence_readiness.py`)."""
     from assistant.actions.studio_runtime import LiveChatRuntime
-    detail = asyncio.run(LiveChatRuntime.conversation(object.__new__(LiveChatRuntime), "s1"))
-    assert PAGE_Q in repr(detail) and "ZQXPAGEREPLY" in repr(detail)
+    rt = object.__new__(LiveChatRuntime)
+    here = asyncio.run(rt.conversation("s1", at_this_machine=True))
+    assert PAGE_Q in repr(here) and "ZQXPAGEREPLY" in repr(here)
+    elsewhere = asyncio.run(rt.conversation("s1"))
+    _no_page(repr(elsewhere))
 
 
 # ─── the enumeration ─────────────────────────────────────────────────────────
@@ -309,7 +315,7 @@ _READERS = {
     "assistant/actions/file_ops.py": "get_recent",
     "assistant/actions/memory_search.py": "repo searches",
     "assistant/actions/planner/planner.py": "build_recent_context",
-    "assistant/actions/studio_runtime.py": "display: include_page_derived=True",
+    "assistant/actions/studio_runtime.py": "display: include_page_derived only at this machine",
     "assistant/code_executor/orchestrator.py": "build_recent_context",
     "assistant/actions/simple.py": "get_recent",
     "assistant/reflection.py": "get_recent",
@@ -342,11 +348,10 @@ def test_every_reader_of_conversations_is_accounted_for():
 
 
 #: `FROM conversations` statements that may go without the filter, each a
-#: reviewed decision: the schema itself, and a display of the person's own
-#: sessions.
+#: reviewed decision: the schema itself. (The session list used to be the
+#: second; it filters now, unless read at this machine.)
 _UNFILTERED = {
     "assistant/storage/db.py": None,          # triggers, backfill, migrations
-    "assistant/storage/repos/memory.py": 2,   # list_conversation_sessions (c2, c1)
 }
 
 
@@ -372,9 +377,20 @@ def test_every_conversations_query_filters_page_turns():
 
 
 def test_only_a_display_asks_for_page_turns_back():
-    callers = {rel for rel, text in _sources()
-               if "include_page_derived=True" in text}
-    assert callers == {"assistant/actions/studio_runtime.py"}, callers
+    """Outside the repo and its facade, which pass the argument through, the
+    only file that names it is the Studio transcript -- and it never passes
+    a literal True: only `here`, which is True only at this machine."""
+    passes = re.compile(r"include_page_derived\s*=\s*(?!include_page_derived\b)([^,)\s]+)")
+    callers = {}
+    for rel, text in _sources():
+        if rel in ("assistant/storage/repos/memory.py", "assistant/memory.py"):
+            continue
+        found = passes.findall(text)
+        if found:
+            callers[rel] = found
+    assert callers, "walked nothing"
+    assert set(callers) == {"assistant/actions/studio_runtime.py"}, callers
+    assert set(callers["assistant/actions/studio_runtime.py"]) == {"here"}, callers
 
 
 def test_the_condition_is_the_column():

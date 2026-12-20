@@ -33,8 +33,10 @@ Current schema: **v26**. Migrations are a numbered dict in `storage/db.py:_migra
 that runs later, v22 tasks, v23–v25 telemetry columns, v26 `conversations.page_derived`.
 
 **A query on `conversations` that feeds a model applies `MODEL_VISIBLE`** (or goes through
-`get_recent`, which does): a page-derived turn is dropped whole. Only a display of the
-person's own transcript passes `include_page_derived=True`.
+`get_recent`, which does): a page-derived turn is dropped whole. Only the Studio transcript
+asks for them back, and only when the request came from this machine (the `local`
+listener). A build older than v26 cannot see the column and would feed those turns to
+models: never roll back below v26 on a database that holds them.
 
 `core/runtime_config.py` reads SQLite **lazily** via `get_db()`. `config.py` itself never
 imports `sqlite3` or `storage` — it is a single module, not a package, and a test asserts

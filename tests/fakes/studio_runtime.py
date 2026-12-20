@@ -38,6 +38,9 @@ class FakeChatRuntime:
         # loopback-only `local` listener). The one thing that lets a Studio
         # turn's dispatch count as live; a tunnel request must record False.
         self.sent_at_this_machine: list[bool] = []
+        # The same, for reading the transcript: only `local` may be shown
+        # turns built from a web page's text.
+        self.read_at_this_machine: list[bool] = []
         self.aborted = 0
         self._messages = [
             ChatMessage("m1", "user", "what did I ask you yesterday", "2026-08-07T09:00:00Z"),
@@ -65,10 +68,15 @@ class FakeChatRuntime:
         self.sent_ceilings.append(ceiling)
         return TurnRef(f"t{len(self.sent)}", "c1", accepted=True)
 
-    async def conversations(self) -> list[ConversationRef]:
+    async def conversations(self, at_this_machine: bool = False,
+                            ) -> list[ConversationRef]:
+        self.read_at_this_machine.append(at_this_machine)
         return [ConversationRef("c1", "Yesterday's list", "2026-08-07T09:00:04Z", 2)]
 
-    async def conversation(self, conversation_id: str) -> ConversationDetail | None:
+    async def conversation(self, conversation_id: str,
+                           at_this_machine: bool = False,
+                           ) -> ConversationDetail | None:
+        self.read_at_this_machine.append(at_this_machine)
         if conversation_id != "c1":
             return None
         return ConversationDetail("c1", "Yesterday's list", list(self._messages))

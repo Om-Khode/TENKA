@@ -534,7 +534,8 @@ def test_stop_stops_and_closes_the_card(addon, cards):
 
 
 @pytest.mark.parametrize("mode", ["status", "failures", "requests", "stop",
-                                  "undo", "setup", "new_token"])
+                                  "undo", "setup", "new_token", "sent",
+                                  "forget_sent"])
 def test_no_mode_calls_a_model(addon, cards, home, no_model, mode):
     addon(**{proto.Rpc.WATCH_STATUS: watch(),
              proto.Rpc.WATCH_STOP: watch("idle"),

@@ -127,8 +127,12 @@ def list_sessions(limit: int = 10) -> list[dict]:
     return _get_repo().list_sessions(limit)
 
 
-def list_conversation_sessions(limit: int = 20) -> list[dict]:
-    return _get_repo().list_conversation_sessions(limit)
+def list_conversation_sessions(limit: int = 20,
+                               include_page_derived: bool = False) -> list[dict]:
+    """Page-derived turns are neither counted nor titles unless asked for --
+    only the person at this machine asks."""
+    return _get_repo().list_conversation_sessions(
+        limit, include_page_derived=include_page_derived)
 
 
 def warm_embed_model():

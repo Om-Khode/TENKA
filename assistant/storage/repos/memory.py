@@ -437,24 +437,30 @@ class MemoryRepo:
             )
         return [dict(row) for row in reversed(rows)]
 
-    def list_conversation_sessions(self, limit: int = 20) -> list[dict]:
+    def list_conversation_sessions(self, limit: int = 20,
+                                   include_page_derived: bool = False) -> list[dict]:
         """Distinct chat sessions from `conversations`, most recent activity
         first. `conversations` has no title/summary column, so each row
         carries the session's own most recent user_input as a stand-in --
         distinct from recording_sessions, which is the screen/audio-capture
-        feature's transcript table, not chat history."""
+        feature's transcript table, not chat history.
+
+        Page-derived turns are neither counted nor a title unless
+        `include_page_derived` is exactly True: a display for the person at
+        this machine. A session of nothing but such turns is not listed."""
+        visible = "1 = 1" if include_page_derived is True else MODEL_VISIBLE
         rows = self._db.fetchall(
-            """
+            f"""
             SELECT
                 session_id,
                 COUNT(*)       AS turn_count,
                 MIN(timestamp) AS started_at,
                 MAX(timestamp) AS ended_at,
-                (SELECT user_input FROM conversations c2
-                 WHERE c2.session_id = c1.session_id
+                (SELECT user_input FROM conversations c2 WHERE {visible}
+                 AND c2.session_id = c1.session_id
                  ORDER BY c2.id DESC LIMIT 1) AS last_input
-            FROM conversations c1
-            WHERE session_id IS NOT NULL AND session_id != ''
+            FROM conversations c1 WHERE {visible}
+            AND session_id IS NOT NULL AND session_id != ''
             GROUP BY session_id
             -- MAX(id) rather than MAX(timestamp): id is monotonically
             -- increasing and immune to two turns landing in the same

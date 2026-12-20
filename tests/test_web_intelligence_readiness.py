@@ -1,0 +1,510 @@
+"""Web Intelligence, made ready to use (Task 10b). Pinned here:
+
+  - the add-on's fifth skipped kind, `watchFull` (bodies left out because the
+    watch's own total ran out), is read and said as that;
+  - a yes with a question mark ("Yes?") is not consent: nothing is sent;
+  - "show me what you sent": the last explanation's pieces, exactly as the
+    model got them, go on a private card -- held in memory only, dropped by
+    "forget", Stop, a watch that ended or was replaced, a time limit, and a
+    restart (nothing is written); never in the reply or a log; live turns at
+    this machine only;
+  - "set up web intelligence" while the Studio daemon is off, or on but not
+    serving the add-on's socket, says so with the steps;
+  - the Studio transcript shows page-derived turns only to the person at this
+    machine (the loopback `local` listener). Every other caller -- and any
+    caller that does not say -- gets the transcript without them.
+
+No model, no network, no desktop. The add-on and both model contracts are
+faked (`tests/test_web_intelligence_explain.py`'s fixtures, imported).
+
+Run with:  py -3.11 -m pytest tests/test_web_intelligence_readiness.py -v
+"""
+from __future__ import annotations
+
+import ast
+import asyncio
+import logging
+import pathlib
+import sys
+import time
+
+import pytest
+
+_ROOT = pathlib.Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+import assistant.actions as actions  # noqa: E402
+from assistant.actions import web_intelligence as wi  # noqa: E402
+from assistant.automation.web_intelligence import explain as ex  # noqa: E402
+from assistant.automation.web_intelligence import gate, sent, session  # noqa: E402
+from assistant.core.principal import live_dispatch  # noqa: E402
+
+# The explain file's fakes: the add-on, both model contracts, the private
+# cards, and the singletons reset around every test (autouse).
+from tests.test_web_intelligence_explain import (  # noqa: E402,F401
+    MARK, PAGE_URL, _arm, addon, answer, cards, clean_state, explain, found,
+    held, models, result, run, watch,
+)
+
+
+@pytest.fixture(autouse=True)
+def nothing_sent_before_or_after():
+    sent.drop()
+    yield
+    sent.drop()
+
+
+def ask(mode, **params):
+    return run(wi.handle_web_intelligence({"mode": mode, **params}))
+
+
+# ─── watchFull ───────────────────────────────────────────────────────────────
+
+def _skipped(**over):
+    s = {"tooLarge": 0, "watchFull": 0, "binary": 0, "notText": 0, "unfinished": 0}
+    s.update(over)
+    return s
+
+
+def test_the_watch_full_count_is_read():
+    reply = session._search_reply({"watching": True, "results": [],
+                                   "truncated": False,
+                                   "skipped": _skipped(watchFull=4, binary=1)})
+    assert reply.skipped["watchFull"] == 4
+    assert reply.not_searched == 5
+
+
+def test_files_left_out_because_the_watch_was_full_are_said_as_that(addon, models, cards):
+    addon(searches=[found(result(), skipped=_skipped(watchFull=2))])
+    reply = explain()
+    assert ex.WATCH_FULL.format(n=2, s="s") in reply, reply
+    assert "couldn't be searched" not in reply, "said as some other reason"
+
+
+def test_watch_full_and_other_skips_are_counted_apart(addon, models, cards):
+    addon(searches=[found(skipped=_skipped(watchFull=1, tooLarge=2))])
+    reply = explain()
+    assert reply.startswith(ex.NOT_FOUND)
+    assert ex.WATCH_FULL.format(n=1, s="") in reply
+    assert "2 files couldn't be searched." in reply
+
+
+# ─── "Yes?" ──────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("text", ["Yes?", "yes?", "Okay?", "go ahead?", "yes ?",
+                                  "Sure??", "yes\uff1f", "\u00bfyes?", "No?"])
+def test_an_answer_asked_as_a_question_sends_nothing(addon, models, cards, text):
+    _arm(addon, models, cards)
+    reply = answer(text)
+    assert models.syntheses == [], f"{text!r} was taken as consent"
+    assert reply == wi.ASKED_NOT_ANSWERED
+    assert held() is None and wi.SNIPPETS_CARD in cards.closed
+
+
+@pytest.mark.parametrize("text", ["Yes.", "yes!", "Yes, please."])
+def test_a_yes_without_a_question_mark_is_still_consent(addon, models, cards, text):
+    _arm(addon, models, cards)
+    answer(text)
+    assert len(models.syntheses) == 1
+
+
+# ─── what was sent: the record ───────────────────────────────────────────────
+
+def _sent_card(cards):
+    shown = cards.shown(wi.SENT_CARD)
+    assert shown, "no card of what was sent"
+    return shown[-1]
+
+
+def test_show_me_what_you_sent_after_a_public_explanation(addon, models, cards):
+    addon(searches=[found(result())])
+    explain()
+    assert len(models.syntheses) == 1
+    prompt = models.syntheses[0]["prompt"]
+    reply = ask("sent")
+    assert reply == wi.SENT_SHOWN
+    body = _sent_card(cards)
+    place = gate.place(session._search_result(result()))
+    # Exactly what the model got: the piece as sent, and the question.
+    assert gate.for_model(place) in prompt and gate.for_model(place) in body
+    assert "where is the upgrade cost set" in body
+    assert wi.SENT_PUBLIC in body
+    assert MARK not in reply and "app.js" not in reply
+
+
+def test_a_piece_sent_after_a_yes_says_it_needed_one(addon, models, cards):
+    _arm(addon, models, cards)
+    answer("yes")
+    ask("sent")
+    body = _sent_card(cards)
+    assert MARK in body and gate.NOT_PUBLIC in body
+    assert wi.SENT_PUBLIC not in body
+
+
+def test_what_was_not_sent_is_not_shown_as_sent(addon, models, cards):
+    _arm(addon, models, cards)
+    answer("no")
+    assert ask("sent") == wi.NOTHING_SENT
+    assert cards.shown(wi.SENT_CARD) == []
+
+
+def test_a_send_whose_model_failed_is_still_recorded(addon, models, cards):
+    """The pieces left the PC before the model failed."""
+    addon(searches=[found(result())])
+    models.explanation = RuntimeError("provider down")
+    assert explain().startswith(ex.MODEL_DOWN)
+    ask("sent")
+    assert MARK in _sent_card(cards)
+
+
+def test_a_newer_explanation_replaces_the_record(addon, models, cards):
+    addon(searches=[found(result())])
+    explain()
+    addon(searches=[found(result(snippet="function other() { return ZQXSECOND; }",
+                                 name="b.js"))])
+    explain("why is the second thing")
+    ask("sent")
+    body = _sent_card(cards)
+    assert "ZQXSECOND" in body and MARK not in body
+
+
+def test_forget_drops_it_and_closes_the_card(addon, models, cards):
+    addon(searches=[found(result())])
+    explain()
+    ask("sent")
+    assert ask("forget_sent") == wi.SENT_FORGOTTEN
+    assert wi.SENT_CARD in cards.closed
+    assert sent.current() is None
+    assert ask("sent") == wi.NOTHING_SENT
+    assert ask("forget_sent") == wi.NOTHING_TO_FORGET
+
+
+def test_stop_drops_it(addon, models, cards):
+    addon(searches=[found(result())])
+    explain()
+    ask("stop")
+    assert sent.current() is None
+    assert ask("sent") == wi.NOTHING_SENT
+
+
+def test_stop_drops_it_even_when_the_add_on_is_gone(addon, models, cards, monkeypatch):
+    from assistant.io.api import webintel_ws
+    addon(searches=[found(result())])
+    explain()
+    monkeypatch.setattr(webintel_ws, "current_connection", lambda: None)
+    assert ask("stop") == wi.NOT_CONNECTED
+    assert sent.current() is None
+
+
+@pytest.mark.parametrize("now", [watch("idle"), watch(started=2000)],
+                         ids=["ended", "replaced"])
+def test_a_watch_that_ended_or_was_replaced_drops_it(addon, models, cards, now):
+    conn = addon(searches=[found(result())])
+    explain()
+    assert sent.current() is not None
+    conn.status = [now]
+    assert ask("sent") == wi.NOTHING_SENT
+    assert sent.current() is None and wi.SENT_CARD in cards.closed
+
+
+def test_any_look_at_the_watch_drops_it_once_the_watch_changed(addon, models, cards):
+    """Not only the "sent" question: a status question sees the new watch too."""
+    conn = addon(searches=[found(result())])
+    explain()
+    conn.status = [watch(started=3000)]
+    ask("status")
+    assert sent.current() is None
+
+
+def test_it_lapses_after_the_time_limit(addon, models, cards, monkeypatch):
+    addon(searches=[found(result())])
+    explain()
+    now = time.monotonic()
+    monkeypatch.setattr(sent, "_now", lambda: now + sent.TTL_S + 1)
+    assert sent.current() is None
+    assert ask("sent") == wi.NOTHING_SENT
+
+
+def test_the_time_limit_clears_memory_without_being_asked(addon, models, cards,
+                                                          monkeypatch):
+    """Not only refused on the next look: the text itself is let go, and the
+    card closed, when the time is up."""
+    monkeypatch.setattr(sent, "TTL_S", 0.05)
+    addon(searches=[found(result())])
+    explain()
+    ask("sent")
+    deadline = time.monotonic() + 3
+    while sent._record is not None and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert sent._record is None, "the text outlived its time limit"
+    assert wi.SENT_CARD in cards.closed
+
+
+def test_it_is_held_in_memory_only():
+    """A restart drops it because nothing is written: the module imports no
+    storage, opens no file, and logs nothing."""
+    src = (_ROOT / "assistant" / "automation" / "web_intelligence" / "sent.py"
+           ).read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    imported = set()
+    calls = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported |= {a.name for a in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            imported.add("." * node.level + (node.module or ""))
+        elif isinstance(node, ast.Call):
+            calls.add(ast.unparse(node.func))
+    assert imported, "walked nothing"
+    assert imported <= {"__future__", "threading", "time", "dataclasses",
+                        "typing"}, imported
+    assert "open" not in calls and not any(c.endswith(".open") for c in calls), calls
+    assert not any("log" in c.lower() for c in calls), calls
+
+
+def test_nothing_of_it_reaches_a_log_or_the_reply(addon, models, cards, caplog):
+    caplog.set_level(logging.DEBUG)
+    addon(searches=[found(result())])
+    explain()
+    replies = [ask("sent"), ask("forget_sent")]
+    text = "\n".join(r.getMessage() for r in caplog.records)
+    assert caplog.records, "nothing was logged -- the check proves nothing"
+    assert MARK not in text and "upgrade cost" not in text
+    for reply in replies:
+        assert MARK not in reply and "app.js" not in reply
+
+
+def test_the_sent_reply_is_not_kept_out_of_history(addon, models, cards):
+    """It carries no page text, so it is an ordinary turn -- the card is
+    where the text is."""
+    from assistant.core import private_output
+    addon(searches=[found(result())])
+    explain()
+    tok = private_output.begin_turn_history()
+    try:
+        ask("sent")
+        assert not private_output.kept_out_of_history()
+    finally:
+        private_output.end_turn_history(tok)
+
+
+@pytest.mark.asyncio
+async def test_only_a_live_turn_at_this_machine_can_ask(addon, models, cards):
+    from tests.test_web_intelligence_live_turn import local
+    addon(searches=[found(result())])
+    await wi.handle_web_intelligence({"mode": "explain"}, "where is the upgrade cost set")
+    with local():
+        refused = await actions.execute("web_intelligence", {"mode": "sent"}, "", None)
+    assert refused == actions._REFUSAL_NOT_LIVE
+    assert cards.shown(wi.SENT_CARD) == []
+    with local(), live_dispatch(True):
+        shown = await actions.execute("web_intelligence", {"mode": "sent"}, "", None)
+    assert shown == wi.SENT_SHOWN and cards.shown(wi.SENT_CARD)
+
+
+# ─── setup when the Studio daemon is off ─────────────────────────────────────
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    from assistant.io.api import webintel_ws
+    real = webintel_ws.token_path
+    monkeypatch.setattr(webintel_ws, "token_path",
+                        lambda h=None: real(tmp_path if h is None else h))
+    return tmp_path
+
+
+def _daemon(monkeypatch, *, enabled, serving, port=8787):
+    from assistant import config
+    from assistant.io.api import server
+
+    class _L:
+        tasks = {"local": object(), **({"webintel": object()} if serving else {})}
+
+    monkeypatch.setattr(config, "STUDIO_API_ENABLED", enabled)
+    monkeypatch.setattr(config, "STUDIO_API_PORT", port)
+    monkeypatch.setattr(server, "current_listeners",
+                        lambda: _L() if enabled else None)
+
+
+def test_setup_with_the_daemon_off_says_how_to_turn_it_on(home, cards, monkeypatch):
+    from assistant.io.api import webintel_ws
+    _daemon(monkeypatch, enabled=False, serving=False)
+    reply = ask("setup")
+    token = webintel_ws.read_token(home)
+    assert "/set studio_api_enabled true" in reply and "Restart TENKA" in reply
+    assert cards.secrets[-1]["body"] == token, "the token is still given"
+    assert token not in reply
+
+
+def test_setup_with_the_daemon_on_but_not_serving_says_so(home, cards, monkeypatch):
+    _daemon(monkeypatch, enabled=True, serving=False)
+    reply = ask("setup")
+    assert "/set studio_api_enabled" not in reply
+    assert wi.SOCKET_NOT_RUNNING in reply
+
+
+def test_setup_with_the_socket_serving_gives_only_the_steps(home, cards, monkeypatch):
+    _daemon(monkeypatch, enabled=True, serving=True)
+    reply = ask("setup")
+    assert "/set studio_api_enabled" not in reply
+    assert wi.SOCKET_NOT_RUNNING not in reply
+    assert "Connect" in reply
+
+
+def test_a_changed_port_is_said(home, cards, monkeypatch):
+    _daemon(monkeypatch, enabled=True, serving=True, port=9000)
+    assert "9004" in ask("setup")
+    _daemon(monkeypatch, enabled=True, serving=True)
+    assert "8791" not in ask("setup")
+
+
+def test_new_token_says_it_too(home, cards, monkeypatch):
+    _daemon(monkeypatch, enabled=False, serving=False)
+    assert "/set studio_api_enabled true" in ask("new_token")
+
+
+# ─── the Studio transcript: page turns only at this machine ──────────────────
+
+PAGE_Q = "where is the upgrade cost set"
+PAGE_A = "ZQXPAGEREPLY doubles each level"
+
+
+@pytest.fixture()
+def repo(tmp_path, monkeypatch):
+    """A real database file, every migration run. The page turn is the
+    session's last, so it would be the list's title."""
+    from assistant import memory
+    from assistant.storage.db import Database
+    from assistant.storage.repos.memory import MemoryRepo
+    db = Database(tmp_path / "m.db")
+    rows = [("thanks", "small_talk", "Any time.", 0),
+            (PAGE_Q, "web_intelligence", PAGE_A, 1)]
+    for i, (q, intent, a, page) in enumerate(rows):
+        db.execute(
+            "INSERT INTO conversations (timestamp, user_input, intent, response, "
+            "session_id, page_derived) VALUES (?, ?, ?, ?, ?, ?)",
+            (f"2026-12-18T10:0{i}:00", q, intent, a, "s1", page))
+    db.execute(
+        "INSERT INTO conversations (timestamp, user_input, intent, response, "
+        "session_id, page_derived) VALUES (?, ?, ?, ?, ?, ?)",
+        ("2026-12-18T09:00:00", PAGE_Q, "web_intelligence", PAGE_A, "s0", 1))
+    db.commit()
+    r = MemoryRepo(db, tmp_path)
+    monkeypatch.setattr(memory, "_get_repo", lambda: r)
+    try:
+        yield r
+    finally:
+        db._conn.close()
+
+
+def _runtime():
+    from assistant.actions.studio_runtime import LiveChatRuntime
+    return object.__new__(LiveChatRuntime)
+
+
+@pytest.mark.parametrize("said", [None, False, 1, "True"])
+def test_the_transcript_leaves_page_turns_out_unless_this_machine_said_so(repo, said):
+    kw = {} if said is None else {"at_this_machine": said}
+    detail = run(_runtime().conversation("s1", **kw))
+    text = repr(detail)
+    assert "thanks" in text, "the transcript lost its ordinary turns"
+    assert PAGE_Q not in text and "ZQXPAGEREPLY" not in text
+
+
+def test_the_person_at_this_machine_sees_them(repo):
+    text = repr(run(_runtime().conversation("s1", at_this_machine=True)))
+    assert PAGE_Q in text and "ZQXPAGEREPLY" in text
+
+
+def test_a_conversation_of_only_page_turns_is_not_found_from_elsewhere(repo):
+    assert run(_runtime().conversation("s0")) is None
+    assert run(_runtime().conversation("s0", at_this_machine=True)) is not None
+
+
+def test_the_list_leaves_them_out_too(repo):
+    """The list's title is the session's last question and its count is the
+    number of turns: both would say a page turn was there."""
+    listed = {c.conversation_id: c for c in run(_runtime().conversations())}
+    assert set(listed) == {"s1"}
+    assert listed["s1"].message_count == 1 and PAGE_Q not in listed["s1"].title
+    here = {c.conversation_id: c
+            for c in run(_runtime().conversations(at_this_machine=True))}
+    assert set(here) == {"s0", "s1"}
+    assert here["s1"].message_count == 2 and here["s1"].title == PAGE_Q
+
+
+def _get_on(policy_name: str, path: str):
+    from assistant.io.api.app import create_app
+    from assistant.io.api.security import COOKIE_NAME
+    from assistant.io.api.vault import Capability, TokenVault
+    from tests.fakes.api_client import DEV_ORIGINS, ApiTestClient
+    from tests.fakes.studio_runtime import build_fake_runtime
+    from tests.test_6b_listener_matrix import ALL_LISTENERS, LISTENER_PORTS
+    import tempfile
+
+    vault = TokenVault(pathlib.Path(tempfile.mkdtemp(prefix="wi-vault-")))
+    token = vault.issue("studio", frozenset(Capability))
+    runtime = build_fake_runtime()
+    app = create_app(runtime, vault, origins=list(DEV_ORIGINS),
+                     listener_policies=dict(ALL_LISTENERS))
+    client = ApiTestClient(
+        app, base_url=f"http://127.0.0.1:{LISTENER_PORTS[policy_name]}")
+    client.cookies.set(COOKIE_NAME, token)
+    return client.get(path), runtime
+
+
+@pytest.mark.parametrize("path", ["/v1/chat/conversations",
+                                  "/v1/chat/conversations/c1"])
+def test_the_route_says_this_machine_only_on_the_loopback_listener(path):
+    response, runtime = _get_on("local", path)
+    assert response.status_code == 200, response.text
+    assert runtime.chat.read_at_this_machine == [True]
+
+
+@pytest.mark.parametrize("policy_name", ["tailnet", "funnel"])
+@pytest.mark.parametrize("path", ["/v1/chat/conversations",
+                                  "/v1/chat/conversations/c1"])
+def test_the_route_says_not_here_over_a_tunnel(policy_name, path):
+    response, runtime = _get_on(policy_name, path)
+    if response.status_code != 200:
+        # Refused outright on this listener: nothing was read at all.
+        assert runtime.chat.read_at_this_machine == []
+        return
+    assert runtime.chat.read_at_this_machine == [False]
+
+
+def test_at_least_one_tunnel_reads_the_transcript():
+    """Otherwise the test above checks refusals only."""
+    response, runtime = _get_on("tailnet", "/v1/chat/conversations/c1")
+    assert response.status_code == 200, response.text
+    assert runtime.chat.read_at_this_machine == [False]
+
+
+@pytest.mark.parametrize("method", ["conversation", "conversations"])
+def test_the_real_runtime_the_protocol_and_the_fake_agree(method):
+    from assistant.actions.studio_runtime import LiveChatRuntime
+    from assistant.io.api.runtime import ChatRuntime
+    from tests.fakes.studio_runtime import FakeChatRuntime
+    from tests.test_runtime_signature_conformance import _accepted_kwargs
+
+    want = _accepted_kwargs(getattr(ChatRuntime, method))
+    assert "at_this_machine" in want
+    assert _accepted_kwargs(getattr(LiveChatRuntime, method)) == want
+    assert _accepted_kwargs(getattr(FakeChatRuntime, method)) == want
+
+
+def test_the_route_passes_nothing_the_runtime_cannot_take():
+    from assistant.actions.studio_runtime import LiveChatRuntime
+    from tests.test_runtime_signature_conformance import _accepted_kwargs
+
+    src = (_ROOT / "assistant" / "io" / "api" / "routes" / "chat.py"
+           ).read_text(encoding="utf-8")
+    calls = [n for n in ast.walk(ast.parse(src))
+             if isinstance(n, ast.Call)
+             and getattr(n.func, "attr", None) in ("conversation", "conversations")]
+    assert len(calls) == 2, "walked nothing"
+    for call in calls:
+        passed = {kw.arg for kw in call.keywords if kw.arg}
+        assert passed == {"at_this_machine"}, passed
+        assert passed <= _accepted_kwargs(getattr(LiveChatRuntime, call.func.attr))

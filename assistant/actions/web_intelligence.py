@@ -33,9 +33,13 @@ Modes:
                model only after the person says yes here (`pending_web_snippet`,
                answered by `handle_pending_web_snippet`). A reply that carries
                anything from the page is kept out of model history.
+  `sent`     — what the last explanation sent to a model, exactly, on a
+               private card (`automation/web_intelligence/sent.py`).
+  `forget_sent` — drop TENKA's copy of it. Nothing can be unsent.
 """
 
 import logging
+import re
 from collections import Counter
 
 from .registry import tool_registry
@@ -43,7 +47,7 @@ from .registry import tool_registry
 logger = logging.getLogger("actions")
 
 MODES = ("setup", "new_token", "status", "failures", "requests", "stop", "undo",
-         "explain")
+         "explain", "sent", "forget_sent")
 
 #: One card per answer, so checking the watch does not replace a list of
 #: failures the person is still reading.
@@ -53,6 +57,8 @@ TOKEN_CARD = "webintel_token"
 #: The pieces waiting for a yes, and an explanation built from such pieces.
 SNIPPETS_CARD = "webintel_snippets"
 EXPLAIN_CARD = "webintel_explanation"
+#: What the last explanation sent to a model.
+SENT_CARD = "webintel_sent"
 
 #: Lines on the details card. The rest are counted, not shown.
 CARD_LINES = 60
@@ -75,10 +81,35 @@ CANT_ASK_NOW = ("Another question is waiting on an answer, so I sent nothing. "
 UNKNOWN_MODE = ("I can set up Web Intelligence, check the watch, list the "
                 "requests or the failed ones, or stop watching.")
 SEE_CARD = "The list is on a private card in the notch."
+#: "Yes?" -- a yes or a no asked back as a question is not an answer.
+ASKED_NOT_ANSWERED = ("That sounded like a question, so I sent nothing. Ask "
+                      "again and answer yes or no.")
+SENT_SHOWN = ("What I last sent to the model is on a private card. Say "
+              "forget what you sent to drop my copy.")
+NOTHING_SENT = "I'm not holding anything I sent to a model from this watch."
+SENT_FORGOTTEN = ("Dropped my copy of what I sent. The model already had it; "
+                  "that can't be undone.")
+NOTHING_TO_FORGET = "I wasn't holding anything I sent."
+#: Said on the card beside a piece that went without asking.
+SENT_PUBLIC = "public, sent without asking"
 
 _INSTALL_STEPS = (
     "1. In your browser, press the TENKA Web Intelligence toolbar button.\n"
     "2. Paste the token and press Connect."
+)
+
+#: The add-on's socket is served by the Studio daemon, which is off by
+#: default. A token alone would then never connect.
+STUDIO_OFF = (
+    "The add-on connects through TENKA's Studio server, which is off. First:\n"
+    "1. Type /set studio_api_enabled true in the chat.\n"
+    "2. Restart TENKA.\n"
+    "Then, in the browser:"
+)
+SOCKET_NOT_RUNNING = (
+    "The add-on's connection point isn't running, though Studio is switched "
+    "on. It starts with TENKA: restart TENKA. If the add-on still can't "
+    "connect, TENKA's log says why."
 )
 
 # What a request was, said aloud. A fixed table: the add-on's type string is
@@ -377,6 +408,63 @@ async def _run_explain(work) -> str:
         abort.unregister_task(task_id)
 
 
+# ─── What was sent ───────────────────────────────────────────────────────────
+
+def sent_card(record) -> str:
+    """What the model got, exactly: the question and each piece as sent,
+    with whether it needed a yes."""
+    import time as _time
+    when = _time.strftime("%H:%M", _time.localtime(record.sent_at))
+    n = len(record.pieces)
+    rows = [f"Sent at {when}, with your question:\n{record.question}"]
+    for i, piece in enumerate(record.pieces, 1):
+        why = (f"sent after your yes ({piece.reason})" if piece.reason
+               else SENT_PUBLIC)
+        rows.append(f"Piece {i} of {n} -- {why}\n{piece.text}")
+    rows.append("Addresses were replaced before sending. Dropping this copy "
+                "can't unsend it.")
+    return "\n\n".join(rows)
+
+
+def _drop_sent() -> bool:
+    """Drop the record of what was sent; its card closes with it."""
+    from ..automation.web_intelligence import sent
+    return sent.drop()
+
+
+async def _show_sent() -> str:
+    """Put what the last explanation sent on a private card.
+
+    The add-on is asked about its watch first: if the watch it came from has
+    ended or been replaced, that answer drops the record. If the add-on
+    cannot be asked, the record is still shown -- it is the person's own,
+    at this machine -- and still lapses on its time limit."""
+    from ..automation.web_intelligence import sent
+    from ..automation.web_intelligence import session as s
+    try:
+        await s.watch_state()
+    except s.WebIntelError:
+        pass
+    record = sent.current()
+    if record is None:
+        return NOTHING_SENT
+    _show("Web Intelligence: what I sent to the model", sent_card(record),
+          SENT_CARD)
+    return SENT_SHOWN
+
+
+def _sent_dropped() -> None:
+    _close(SENT_CARD)
+
+
+def _register_sent_card() -> None:
+    from ..automation.web_intelligence import sent
+    sent.on_drop(_sent_dropped)
+
+
+_register_sent_card()
+
+
 async def _explain(question: str) -> str:
     from ..automation.web_intelligence import explain as ex
     # A new question replaces one still waiting for a yes.
@@ -385,6 +473,10 @@ async def _explain(question: str) -> str:
     return await _run_explain(lambda: ex.explain(question))
 
 
+
+
+#: Question marks, in the scripts speech-to-text and keyboards produce.
+_ASKED = re.compile("[?\uff1f\u00bf\u2e2e\u061f\u203d]")
 
 
 async def handle_pending_web_snippet(text: str) -> "str | None":
@@ -416,6 +508,11 @@ async def handle_pending_web_snippet(text: str) -> "str | None":
     try_clear(_act.pending_web_snippet)
     _close(SNIPPETS_CARD)
     words = _answer_words(text)
+    if (_ASKED.search(text)
+            and _answer_words(_ASKED.sub(" ", text)) in _OFFER_ACCEPT | _OFFER_DECLINE):
+        # "Yes?" asks something back; it says neither yes nor no.
+        logger.info("[ACTIONS] web intelligence: an answer asked as a question; nothing sent")
+        return ASKED_NOT_ANSWERED
     if words in _OFFER_ACCEPT:
         logger.info("[ACTIONS] web intelligence: the person approved sending")
         return await _run_explain(lambda: ex.explain_held(held))
@@ -443,10 +540,11 @@ def _setup(*, replace: bool) -> str:
     replaces the browser extension's.
     """
     from ..io.api import webintel_ws
+    steps = _connect_steps()
     existing = None if replace else webintel_ws.read_token()
     if existing:
         _show_token(existing)
-        return (f"{_INSTALL_STEPS}\n\nThis is the token you already have, so a "
+        return (f"{steps}\n\nThis is the token you already have, so a "
                 f"connected add-on stays connected. {_TOKEN_SHOWN} Ask for a new "
                 f"Web Intelligence token to replace it.")
     try:
@@ -457,7 +555,44 @@ def _setup(*, replace: bool) -> str:
     _show_token(token)
     lead = ("A new token replaces the old one, so paste it into the add-on "
             "again.\n\n" if replace else "")
-    return f"{lead}{_INSTALL_STEPS}\n\n{_TOKEN_SHOWN}"
+    return f"{lead}{steps}\n\n{_TOKEN_SHOWN}"
+
+
+def _connect_steps() -> str:
+    """The steps to connect, starting from where this install is.
+
+    The add-on's socket exists only while the Studio daemon serves it
+    (`io/api/server.py`), and the daemon is off unless switched on. Three
+    states, as `notch_control.studio_steps` tells them apart: off (switch it
+    on first), on but not serving the socket (restart; the log says why), and
+    serving. A port other than the default is said, since the add-on must be
+    given it.
+    """
+    from .. import config
+    from ..io.api.listeners import port_for
+    from ..io.api.server import current_listeners
+
+    try:
+        port = port_for("webintel", int(config.STUDIO_API_PORT))
+    except Exception:
+        port = None
+    try:
+        listeners = current_listeners()
+        serving = listeners is not None and "webintel" in listeners.tasks
+    except Exception:
+        serving = False
+    steps = _INSTALL_STEPS
+    if port is not None and port != _DEFAULT_ADDON_PORT:
+        steps += (f"\n3. On the add-on's page, set TENKA's port to {port}.")
+    if serving:
+        return steps
+    if not config.STUDIO_API_ENABLED:
+        return f"{STUDIO_OFF}\n{steps}"
+    return f"{SOCKET_NOT_RUNNING}\n\n{steps}"
+
+
+#: The port the add-on dials unless told otherwise (its `DEFAULT_PORT`).
+_DEFAULT_ADDON_PORT = 8791
 
 
 async def _answer(mode: str) -> str:
@@ -472,9 +607,11 @@ async def _answer(mode: str) -> str:
             return status_reply(watch)
 
         if mode == "stop":
-            # Whatever was waiting for a yes belongs to the watch being
-            # stopped: dropped first, whether or not the add-on answers.
+            # Whatever was waiting for a yes, and the record of what was
+            # sent, belong to the watch being stopped: dropped first, whether
+            # or not the add-on answers.
             _drop_held()
+            _drop_sent()
             if (await s.watch_state())["state"] == "idle":
                 return "Nothing was being watched."
             await s.stop_watch()
@@ -511,7 +648,8 @@ async def handle_web_intelligence(
     """Answers questions about one browser tab the person chose to watch.
 
     params: {"mode": "setup" | "new_token" | "status" | "failures"
-                     | "requests" | "stop" | "undo" | "explain",
+                     | "requests" | "stop" | "undo" | "explain" | "sent"
+                     | "forget_sent",
              "question"?: str}
 
     `question` is for `explain`. The person's own words are used when the
@@ -531,6 +669,10 @@ async def handle_web_intelligence(
         msg = NOTHING_TO_UNDO
     elif mode == "explain":
         msg = await _explain(_question(params, llm_response))
+    elif mode == "sent":
+        msg = await _show_sent()
+    elif mode == "forget_sent":
+        msg = SENT_FORGOTTEN if _drop_sent() else NOTHING_TO_FORGET
     else:
         msg = await _answer(mode)
 
