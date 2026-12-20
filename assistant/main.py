@@ -2282,16 +2282,22 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
             )
         else:
             # Step 1c: Regex pre-router — zero API cost for common commands
-            _regex_result = regex_router.pre_route(intent_input)
-            if not _regex_result:
-                # A question about the watched tab: the classifier cannot know
-                # one is being watched (`automation/web_intelligence/route.py`).
-                from .automation.web_intelligence import route as _webintel_route
-                if await _webintel_route.claims(intent_input):
-                    from .intent import IntentResult
-                    _regex_result = IntentResult(
-                        intent="web_intelligence", response=transcription,
-                        params={"mode": "explain", "question": intent_input})
+            # Web Intelligence's own sentences (`automation/web_intelligence/
+            # route.py`): "forget what you sent" before the memory rules can
+            # take it, and a question about the watched tab before the
+            # classifier, which cannot know one is being watched.
+            from .automation.web_intelligence import route as _webintel_route
+            from .intent import IntentResult
+            if _webintel_route.forgets_sent(intent_input):
+                _regex_result = IntentResult(
+                    intent="web_intelligence", response=transcription,
+                    params={"mode": "forget_sent"})
+            else:
+                _regex_result = regex_router.pre_route(intent_input)
+            if not _regex_result and await _webintel_route.claims(intent_input):
+                _regex_result = IntentResult(
+                    intent="web_intelligence", response=transcription,
+                    params={"mode": "explain", "question": intent_input})
             if _regex_result:
                 logger.info(f"[REGEX] Matched → {_regex_result.intent}")
                 intent_result = _regex_result

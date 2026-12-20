@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 import re
 
-from . import session
+from . import sent, session
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +45,19 @@ _SECOND_REQUEST_RE = re.compile(
     r"|then\s+(?:open|close|tell|send|save|set|search|play|click))\b",
     re.IGNORECASE,
 )
+_FORGET_SENT_RE = re.compile(
+    r"^\s*(?:(?:hey|ok|okay|please|tenka)\b[,\s]*)*(?:forget|drop)\s+"
+    r"(?:what|everything)\s+you\s+(?:just\s+)?sent"
+    r"(?:\s+to\s+(?:the\s+)?(?:model|ai))?(?:\s+please)?[\s.!]*$",
+    re.IGNORECASE,
+)
+
+
+def forgets_sent(text: object) -> bool:
+    """"Forget what you sent", while a record of what was sent is held. The
+    memory rules read it as a fact to delete; with nothing held, they may."""
+    return (isinstance(text, str) and bool(_FORGET_SENT_RE.match(text))
+            and sent.current() is not None)
 
 
 def asks(text: object) -> bool:
