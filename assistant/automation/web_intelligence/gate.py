@@ -32,11 +32,20 @@ ADDRESS = "[address]"
 # An address in text. Generic grammar, never a site.
 #
 # **Public pieces reach a model with no yes, so this is their only control.**
-# Every shape the scrub of e10bdb6 replaced is still replaced, except two code
-# shapes left alone on purpose (below); `tests/test_web_intelligence_gate.py`
-# compares the two over a corpus to hold that. Caught:
+#
+# **The scrub is a union, never an alternation.** Each pattern below runs on
+# its own over the whole text; every span any of them matches is replaced,
+# overlapping spans merged and replaced once. One alternation took the first
+# branch that matched at a place, not the longest, so a new branch could hide
+# what a later one would have taken -- four review rounds in a row. Now adding
+# a pattern can only remove more. The scrub of e10bdb6 is one of the patterns,
+# verbatim, so everything it replaced is still replaced, except two code shapes
+# left alone on purpose (below), exempted from that one pattern's own matches
+# and nowhere else. `tests/test_web_intelligence_gate.py` holds every earlier
+# round as a floor. Caught:
 #   - a scheme (`https://...`, `wss://...`, `http://[::1]/x`) or `www.`;
-#   - a host after `//`, as code writes a same-protocol link;
+#   - a host after `//`, as code writes a same-protocol link, with all that
+#     follows it up to a space, quote, bracket or `<`/`>`;
 #   - any of these, or a path, with its slashes escaped the way JSON writes
 #     them (`https:\/\/x.io\/p`, `"\/api\/v2"`);
 #   - a dotted host followed by a path that starts with a letter, or by a
@@ -56,6 +65,7 @@ ADDRESS = "[address]"
 #     by something (`Math.PI/scale`). A host written that way passes too;
 #   - right after `?`, one dot, a port and no path: a ternary's value
 #     (`a?cfg.timeout:30`). A host written that way passes too.
+# An address another pattern finds inside such a span is still replaced.
 # What still passes is listed in the gate tests
 # (`test_what_the_address_scrub_still_lets_through`).
 _SL = r"\\?/"                       # a slash, or one JSON escaped
@@ -64,49 +74,113 @@ _TLDS = r"(?:com|net|org|edu|gov)"
 _TAIL = r"[^\s\"'`<>)\]]*"
 # Bracketed IPv6, with a zone id as a URL writes it (`[fe80::1%25eth0]`).
 _V6 = r"\[[0-9a-f]*:[0-9a-f:.]*(?:%(?:25)?[\w.\-]+)?\]"
-# The two shapes above, as lookaheads at the start of a dotted host.
-_CONSTANT = rf"(?!(?-i:[A-Za-z][A-Za-z0-9]*\.[A-Z]{{2,24}}){_SL})"
-_TERNARY = r"(?!(?<=\?)[a-z0-9\-]+\.[a-z]{2,24}:\d{2,5}(?![\w.:/\\]))"
-_URL = re.compile(
-    rf"(?:\b[a-z][a-z0-9+.\-]*:{_SL}{_SL}(?:{_V6})?[^\s\"'`<>)\]]*"
-    r"|\bwww\.[^\s\"'`<>)\]]+"
-    # The e10bdb6 same-protocol link, and its JSON-escaped form beside it.
-    # Alternation takes the first that matches, not the longest, so both end
-    # in the same tail: where both start, the first reads as far as the
-    # second would (`//host\/path` goes whole, not just its host).
-    # The tail may also start at `?`, `#` or `@`: a query, a fragment or a user
-    # part straight after the host (`\/\/www.shop.io?token=S`) goes whole.
-    rf"|(?<![:\w/])//[a-z0-9\-]+(?:\.[a-z0-9\-]+)+(?:(?:{_SL}|[:?#@]){_TAIL})?"
-    rf"|(?<![:\w/]){_SL}{_SL}[a-z0-9\-]+(?:\.[a-z0-9\-]+)+(?:(?:{_SL}|[:?#@]){_TAIL})?"
-    rf"|(?<![\w.@/]){_CONSTANT}{_TERNARY}{_HOST}"
-    rf"(?:{_SL}[a-z_~%]{_TAIL}|:\d{{2,5}}\b{_TAIL})"
-    rf"|(?<![^\s\"'`(=])[a-z][a-z0-9\-]*:\d{{2,5}}{_SL}{_TAIL}"
-    r"|\blocalhost:\d{2,5}\b"
-    r"""|(?<=["'`])[a-z][a-z0-9\-]*:\d{2,5}(?=["'`])"""
-    rf"|(?<![\w.])(?:\d{{1,3}}\.){{3}}\d{{1,3}}(?::\d{{2,5}}\b|{_SL}){_TAIL}"
-    rf"|{_V6}(?::\d{{2,5}}\b|{_SL}){_TAIL}"
-    rf"|(?<![\w.@/])(?:[a-z0-9\-]+\.)+{_TLDS}\b(?![.\w(])"
-    r")",
-    re.IGNORECASE)
+# The two shapes above, as they look from the start of a dotted host.
+_CONSTANT_AT = rf"(?-i:[A-Za-z][A-Za-z0-9]*\.[A-Z]{{2,24}}){_SL}"
+_TERNARY_AT = r"(?<=\?)[a-z0-9\-]+\.[a-z]{2,24}:\d{2,5}(?![\w.:/\\])"
 
-# A quoted path from the site's root, its slashes plain or JSON escaped. The
-# quotes are kept.
-_ROOT_PATH = re.compile(
-    r"""(["'`])(?:/(?![/.])|\\/(?!\\?/|\.))(?=[^"'`\s]*[a-z0-9])[^"'`\s]*\1""",
-    re.IGNORECASE)
+
+def _p(pattern: str) -> "re.Pattern[str]":
+    return re.compile(pattern, re.IGNORECASE)
+
+
+#: Each runs on its own; the scrub is the union of their spans.
+#:
+#: Time: linear on everything tried, but for one shape. A dotted host may
+#: start right after `-`, as e10bdb6's did, so a run like `-a.-a.-a...` with
+#: no host in it is read again from every `-`: quadratic, about 13 ms at
+#: 1,000 characters and 0.2 s at 4,000. What is scrubbed is bounded far below
+#: that: a piece is at most `session.MAX_SNIPPET` (1,000), and the rest are a
+#: question, search words, a model's sentences and file names.
+#: `tests/test_web_intelligence_gate.py` times every shape found.
+_PATTERNS: "tuple[re.Pattern[str], ...]" = (
+    # A scheme, and the whole run of scheme characters before it: tried only
+    # where such a run starts, and read once (possessive), so a long
+    # `a.a.a...` costs one pass, not one per dot.
+    _p(rf"(?<![a-z0-9+.\-])[a-z0-9+.\-]++:{_SL}{_SL}"
+       rf"(?:{_V6})?[^\s\"'`<>)\]]*"),
+    # `www.` and all that follows it.
+    _p(r"\bwww\.[^\s\"'`<>)\]]+"),
+    # A same-protocol link, its slashes plain or JSON escaped, with all that
+    # follows the host (`\/\/cdn.shop.io;jsessionid=S` goes whole).
+    _p(rf"(?<![:\w/]){_SL}{_SL}[a-z0-9\-]+(?:\.[a-z0-9\-]+)+{_TAIL}"),
+    # A dotted host with a path or a port -- not the two code shapes.
+    _p(rf"(?<![\w.@/])(?!{_CONSTANT_AT})(?!{_TERNARY_AT}){_HOST}"
+       rf"(?:{_SL}[a-z_~%]{_TAIL}|:\d{{2,5}}\b{_TAIL})"),
+    # A dotless host with a port and a path.
+    _p(rf"(?<![^\s\"'`(=])[a-z][a-z0-9\-]*:\d{{2,5}}{_SL}{_TAIL}"),
+    _p(r"\blocalhost:\d{2,5}\b"),
+    _p(r"""(?<=["'`])[a-z][a-z0-9\-]*:\d{2,5}(?=["'`])"""),
+    # IPv4 and bracketed IPv6, with a port or a path.
+    _p(rf"(?<![\w.])(?:\d{{1,3}}\.){{3}}\d{{1,3}}(?::\d{{2,5}}\b|{_SL}){_TAIL}"),
+    _p(rf"{_V6}(?::\d{{2,5}}\b|{_SL}){_TAIL}"),
+    # A bare name under a generic top-level domain.
+    _p(rf"(?<![\w.@/])(?:[a-z0-9\-]+\.)+{_TLDS}\b(?![.\w(])"),
+)
+
+#: The scrub of e10bdb6, verbatim but for its first branch, the scheme
+#: (`\b[a-z][a-z0-9+.\-]*://[^\s"'`<>)\]]+`). That branch alone costs one
+#: pass per dot on a long `a.a.a...`. It is left out because the scheme
+#: pattern above covers every match it made: that pattern starts at the start
+#: of the same run of scheme characters, at or before where the branch would,
+#: and its tail stops at the same characters. Leaving it out cannot uncover
+#: anything else e10bdb6 matched either: each of its matches ends at one of
+#: those stop characters or the end of the text, no other branch crosses one,
+#: so the rest of the scan lines up again after it. The floor test compares
+#: against the whole verbatim scrub (`test_everything_the_old_scrub_...`).
+_E10BDB6 = _p(
+    r"(?:\bwww\.[^\s\"'`<>)\]]+"
+    r"|(?<![:\w/])//[a-z0-9\-]+(?:\.[a-z0-9\-]+)+(?:[/:][^\s\"'`<>)\]]*)?"
+    rf"|(?<![\w.@/]){_HOST}(?:/[a-z_~%]{_TAIL}|:\d{{2,5}}\b{_TAIL})"
+    r"|(?<![\w.@/])(?:[a-z0-9\-]+\.)+(?:com|net|org|edu|gov)\b(?![.\w(])"
+    r")")
+#: Its matches that start as one of the two code shapes are its own to drop.
+_DELIBERATE = _p(rf"{_CONSTANT_AT}|{_TERNARY_AT}")
+
+# A quoted path from the site's root, its slashes plain or JSON escaped. Its
+# inside (group 2) is replaced; the quotes are kept.
+_ROOT_PATH = _p(
+    r"""(["'`])((?:/(?![/.])|\\/(?!\\?/|\.))(?=[^"'`\s]*[a-z0-9])[^"'`\s]*)\1""")
 
 # What a file name may be, to be said and shown: short, no spaces, no address.
 _NAME = re.compile(r"[\w.\-+@~/]{1,80}")
 
 
+def pattern_spans(text: str) -> "list[tuple[str, list[tuple[int, int]]]]":
+    """Each pattern's own spans in `text`, by name, before the union: what
+    the tests hold the union to."""
+    out = [(f"pattern {i}", [m.span() for m in p.finditer(text)])
+           for i, p in enumerate(_PATTERNS)]
+    out.append(("e10bdb6", [m.span() for m in _E10BDB6.finditer(text)
+                            if not _DELIBERATE.match(text, m.start())]))
+    out.append(("root path", [m.span(2) for m in _ROOT_PATH.finditer(text)]))
+    return out
+
+
+def address_spans(text: str) -> "list[tuple[int, int]]":
+    """Every span any pattern matches, overlapping ones merged, in order."""
+    spans = sorted(s for _, found in pattern_spans(text) for s in found if s[1] > s[0])
+    merged: "list[tuple[int, int]]" = []
+    for a, b in spans:
+        if merged and a <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    return merged
+
+
 def without_addresses(text: str) -> str:
-    """`text` with every address replaced by `ADDRESS`."""
-    text = _URL.sub(ADDRESS, text)
-    return _ROOT_PATH.sub(lambda m: m.group(1) + ADDRESS + m.group(1), text)
+    """`text` with every address replaced by `ADDRESS`, once per merged span."""
+    out, at = [], 0
+    for a, b in address_spans(text):
+        out.append(text[at:a])
+        out.append(ADDRESS)
+        at = b
+    out.append(text[at:])
+    return "".join(out)
 
 
 def has_address(text: str) -> bool:
-    return bool(_URL.search(text) or _ROOT_PATH.search(text))
+    return bool(address_spans(text))
 
 
 # ─── The decision ────────────────────────────────────────────────────────────

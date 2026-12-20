@@ -540,6 +540,63 @@ def test_the_newest_private_card_is_in_front_even_when_opened_again():
     assert not bus.private_on_top("b", "body b")
 
 
+def test_the_yes_no_card_names_the_pieces_card_as_its_own(addon, models, cards,
+                                                          monkeypatch):
+    """The confirm event carries `private`: the notch offers that card, and
+    only it, from the question."""
+    import assistant.pending as pending_mod
+    monkeypatch.setattr(pending_mod, "_ui_bus", cards)
+    seen: list = []
+    cards.subscribe(seen.append)
+    with cards.turn():
+        _arm(addon, models, cards)
+        cards.reply(ex.NEEDS_YES, "r1")
+    (confirm,) = [e for e in seen if e["type"] == "confirm"]
+    assert confirm["private"] == wi.SNIPPETS_CARD
+    assert confirm["card_id"] == actions.pending_web_snippet.card_id
+
+
+def test_a_question_with_no_card_of_its_own_names_none():
+    from assistant.io.ui_bus import UiBus
+    from assistant.core.principal import LOCAL_PRINCIPAL, current_principal
+    bus = UiBus()
+    seen: list = []
+    bus.subscribe(seen.append)
+    token = current_principal.set(LOCAL_PRINCIPAL)
+    try:
+        bus.secret("studio_token", "studio_token", "Token", "tk", [])
+        with bus.turn():
+            bus.arm_confirm("pending:x:1", ("yes", "no"))
+            bus.reply("Delete it?", "r1")
+    finally:
+        current_principal.reset(token)
+    (confirm,) = [e for e in seen if e["type"] == "confirm"]
+    assert "private" not in confirm
+
+
+def test_a_link_made_after_the_question_is_shown_updates_it_in_place():
+    from assistant.io.ui_bus import UiBus
+    from assistant.core.principal import LOCAL_PRINCIPAL, current_principal
+    bus = UiBus()
+    seen: list = []
+    bus.subscribe(seen.append)
+    token = current_principal.set(LOCAL_PRINCIPAL)
+    try:
+        with bus.turn():
+            bus.arm_confirm("pending:q:1", ("yes", "no"))
+            bus.reply("Send it?", "r1")
+        bus.link_private("pending:q:1", "card")
+        bus.link_private("pending:none:1", "card")      # not on screen: nothing sent
+    finally:
+        current_principal.reset(token)
+    confirms = [e for e in seen if e["type"] == "confirm"]
+    assert [c.get("private") for c in confirms] == [None, "card"]
+    assert [e for e in bus.replay() if e.get("card_id") == "pending:q:1"][0][
+        "private"] == "card"
+    bus.close_card("pending:q:1", "closed")
+    assert bus._links == {"pending:none:1": "card"}
+
+
 # ─── the pieces card lives as long as its question ───────────────────────────
 
 def test_the_pieces_card_closes_when_the_question_lapses_unread(

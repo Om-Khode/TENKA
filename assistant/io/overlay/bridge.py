@@ -682,6 +682,8 @@ class NotchBridge(QObject):
             "card_id": card_id, "kind": "confirm",
             "title": str(e.get("prompt", "")), "body": "",
             "answers": [{"label": a[:1].upper() + a[1:], "text": a} for a in answers],
+            # The private card this question is about, if it has one.
+            "private": e.get("private") if isinstance(e.get("private"), str) else "",
             "sent": False}
         self._cards.move_to_end(card_id)
         self._voice = False
@@ -1225,6 +1227,19 @@ class NotchBridge(QObject):
         self._voice = False
         self._settle()
         self.changed.emit()
+
+    @Slot(str)
+    def openPrivateCard(self, card_id: str) -> None:  # noqa: N802 (QML name)
+        """A question's "See card": open private card `card_id` -- only if an
+        open question names it as its own, and it is the one in front, which
+        is the only one the private tab shows. Answers nothing."""
+        top = self._top_private()
+        if self._locked or top is None or not card_id or top["card_id"] != card_id:
+            return
+        if not any(c["kind"] == "confirm" and c.get("private") == card_id
+                   for c in self._cards.values()):
+            return
+        self.openPrivate()
 
     @Slot(str, str)
     def saveTo(self, card_id: str, url: str) -> None:  # noqa: N802 (QML name)

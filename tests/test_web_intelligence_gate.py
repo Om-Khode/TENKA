@@ -334,7 +334,7 @@ def _covered(text: str, url: "re.Pattern", root: "re.Pattern") -> None:
     Compared by position, not by "the old span no longer appears": a match
     that stops early (`[address]\\/users/secret-id`) also removes the old
     span as a string, and keeps the part that mattered."""
-    new = [(m.start(), m.end()) for m in gate._URL.finditer(text)]
+    new = gate.address_spans(text)
     for m in url.finditer(text):
         for i in range(m.start(), m.end()):
             assert any(a <= i < b for a, b in new), (
@@ -370,7 +370,12 @@ _LINKS = ["//cdn.example.com/lib.js", "//api.example.io/v1", "//a.example:8443/x
           # A query, a fragment or a user part straight after the host: e10bdb6
           # took all of each through its `www.` branch.
           "\\/\\/www.shop.io?token=S", "\\/\\/www.shop.io#S", "\\/\\/www.shop.io@x/S",
-          "//www.shop.io?token=S", "//www.shop.io#S", "//www.shop.io@x/S"]
+          "//www.shop.io?token=S", "//www.shop.io#S", "//www.shop.io@x/S",
+          # Any other character straight after the host (a1c15d9 lost these).
+          "\\/\\/www.shop.io;jsessionid=S", "\\/\\/www.shop.io&token=S",
+          "\\/\\/www.shop.io%3Ftoken%3DS", "\\/\\/www.shop.io\\/users/S",
+          "\\/\\/cdn.shop.io;jsessionid=S", "//cdn.shop.io&token=S",
+          "//www.shop.io;jsessionid=S"]
 _LINK_PREFIXES = ["\\", "a\\", "\\\\", "?:\\", "=\\"]
 
 
@@ -412,6 +417,192 @@ def test_everything_the_7b63075_scrub_replaced_is_still_replaced():
         checked += 1
         _covered(text, _R1_URL, _R1_ROOT)
     assert checked > 500, f"compared only {checked} cases"
+
+
+def _alternation_of(*, tail_start: str, escaped_lookbehind: str) -> "re.Pattern":
+    """The bf18b0d and a1c15d9 scrubs, copied as they were: they differed from
+    each other only in the two same-protocol branches."""
+    sl, host, tail = r"\\?/", _OLD_HOST, _OLD_TAIL
+    v6 = r"\[[0-9a-f]*:[0-9a-f:.]*(?:%(?:25)?[\w.\-]+)?\]"
+    constant = rf"(?!(?-i:[A-Za-z][A-Za-z0-9]*\.[A-Z]{{2,24}}){sl})"
+    ternary = r"(?!(?<=\?)[a-z0-9\-]+\.[a-z]{2,24}:\d{2,5}(?![\w.:/\\]))"
+    return re.compile(
+        rf"(?:\b[a-z][a-z0-9+.\-]*:{sl}{sl}(?:{v6})?[^\s\"'`<>)\]]*"
+        r"|\bwww\.[^\s\"'`<>)\]]+"
+        rf"|(?<![:\w/])//[a-z0-9\-]+(?:\.[a-z0-9\-]+)+(?:(?:{sl}|{tail_start}){tail})?"
+        rf"|(?<!{escaped_lookbehind}){sl}{sl}[a-z0-9\-]+(?:\.[a-z0-9\-]+)+"
+        rf"(?:(?:{sl}|{tail_start}){tail})?"
+        rf"|(?<![\w.@/]){constant}{ternary}{host}"
+        rf"(?:{sl}[a-z_~%]{tail}|:\d{{2,5}}\b{tail})"
+        rf"|(?<![^\s\"'`(=])[a-z][a-z0-9\-]*:\d{{2,5}}{sl}{tail}"
+        r"|\blocalhost:\d{2,5}\b"
+        r"""|(?<=["'`])[a-z][a-z0-9\-]*:\d{2,5}(?=["'`])"""
+        rf"|(?<![\w.])(?:\d{{1,3}}\.){{3}}\d{{1,3}}(?::\d{{2,5}}\b|{sl}){tail}"
+        rf"|{v6}(?::\d{{2,5}}\b|{sl}){tail}"
+        rf"|(?<![\w.@/])(?:[a-z0-9\-]+\.)+(?:com|net|org|edu|gov)\b(?![.\w(])"
+        r")",
+        re.IGNORECASE)
+
+
+_BF18B0D_URL = _alternation_of(tail_start=":", escaped_lookbehind=r"[:\w/\\]")
+_A1C15D9_URL = _alternation_of(tail_start="[:?#@]", escaped_lookbehind=r"[:\w/]")
+
+
+@pytest.mark.parametrize("url", [_BF18B0D_URL, _A1C15D9_URL],
+                         ids=["bf18b0d", "a1c15d9"])
+def test_everything_the_later_rounds_replaced_is_still_replaced(url):
+    checked = 0
+    for text in _corpus():
+        if not (url.search(text) or _R1_ROOT.search(text)):
+            continue
+        checked += 1
+        _covered(text, url, _R1_ROOT)
+    assert checked > 500, f"compared only {checked} cases"
+
+
+# ─── the scrub is a union ────────────────────────────────────────────────────
+
+def test_every_pattern_s_own_matches_are_replaced_whatever_the_others_match():
+    """The property, generically: for every pattern and every corpus string,
+    the result covers that pattern's own matches -- so no pattern can hide
+    another's, and adding one can only remove more."""
+    def own_spans(text):
+        """Each pattern alone, computed here -- not by the code under test."""
+        for i, p in enumerate(gate._PATTERNS):
+            yield f"pattern {i}", [m.span() for m in p.finditer(text)]
+        yield "e10bdb6", [m.span() for m in gate._E10BDB6.finditer(text)
+                          if not gate._DELIBERATE.match(text, m.start())]
+        yield "root path", [m.span(2) for m in gate._ROOT_PATH.finditer(text)]
+
+    walked = 0
+    for text in list(_corpus()) + _ADVERSE_SMALL:
+        merged = gate.address_spans(text)
+        for name, spans in own_spans(text):
+            for a, b in spans:
+                walked += 1
+                assert any(x <= a and b <= y for x, y in merged), (
+                    f"{text!r}: {name} matched {text[a:b]!r}, now "
+                    f"{gate.without_addresses(text)!r}")
+    assert walked > 1000, "walked nothing"
+    names = [n for n, _ in gate.pattern_spans("x")]
+    assert "e10bdb6" in names and "root path" in names
+
+
+_E10BDB6_SCHEME = re.compile(r"\b[a-z][a-z0-9+.\-]*://[^\s\"'`<>)\]]+", re.IGNORECASE)
+
+
+def test_the_scheme_pattern_covers_the_e10bdb6_branch_it_stands_in_for():
+    """`gate._E10BDB6` runs without its scheme branch (that branch is one pass
+    per dot on long input); the scheme pattern must cover every match it
+    made, alone, on every corpus string."""
+    walked = 0
+    for text in list(_corpus()) + _ADVERSE_SMALL + ["1.https://a.example/x",
+                                                    "x-y.z+git://h.example/r?k=S"]:
+        own = [m.span() for m in gate._PATTERNS[0].finditer(text)]
+        for m in _E10BDB6_SCHEME.finditer(text):
+            walked += 1
+            assert any(a <= m.start() and m.end() <= b for a, b in own), text
+    assert walked > 20, "walked nothing"
+
+
+def test_a_merged_span_is_replaced_once_and_nothing_outside_is_touched():
+    text = "a https://x.example/p?q=1 b www.y.example/q c"
+    out = gate.without_addresses(text)
+    assert out == "a [address] b [address] c"
+
+
+def test_adding_a_pattern_only_removes_more(monkeypatch):
+    texts = list(_corpus())
+    before = {t: gate.address_spans(t) for t in texts}
+    monkeypatch.setattr(gate, "_PATTERNS",
+                        gate._PATTERNS + (re.compile(r"[a-z]+\.[a-z]+"),))
+    for t in texts:
+        after = gate.address_spans(t)
+        for a, b in before[t]:
+            assert any(x <= a and b <= y for x, y in after), t
+
+
+@pytest.mark.parametrize("text", [
+    "\\/\\/www.shop.io;jsessionid=S", "\\/\\/www.shop.io&token=S",
+    "\\/\\/www.shop.io%3Ftoken%3DS", "\\/\\/www.shop.io\\/users/S",
+    "u=\"\\\\/\\/www.shop.io;jsessionid=S\"", "\\\\/\\/www.shop.io&token=S",
+    "//www.shop.io;jsessionid=S", "\\/\\/cdn.shop.io;jsessionid=S",
+    "//cdn.shop.io&token=S", "//cdn.shop.io%3Ftoken%3DS",
+])
+def test_nothing_after_a_same_protocol_host_is_left(text):
+    out = gate.without_addresses(text)
+    assert "S" not in out.replace(gate.ADDRESS, ""), out
+    assert "shop" not in out, out
+
+
+@pytest.mark.parametrize("text, gone", [
+    ("Math.PI/x https://evil.example/k", "evil"),
+    ("Math.PI/a-b.example.com/x", "example.com"),
+    ("Example.IO/v1 //cdn.example.io/k", "cdn"),
+    ("a?cfg.timeout:30;\\/\\/cdn.example.io;k=S", "cdn"),
+])
+def test_the_code_shapes_cannot_keep_an_address_another_pattern_finds(text, gone):
+    out = gate.without_addresses(text)
+    assert gone not in out, out
+
+
+# ─── time ────────────────────────────────────────────────────────────────────
+
+_N = 60_000
+_ADVERSE_SMALL = ["a." * 200 + "/", "//a" * 200, "\\/" * 300 + "a.b", "1." * 300,
+                  "[" + ":" * 300, "www." * 200, "a-" * 300 + ".com",
+                  "x?" + "a.b" * 200 + ":80", '"' + "/a" * 300 + '"']
+
+
+@pytest.mark.parametrize("make", [
+    lambda n: "a." * n + "/x",
+    lambda n: "a" * (2 * n) + ".io/",
+    lambda n: "//a" * n,
+    lambda n: "\\/" * n,
+    lambda n: "//" + "a." * n,
+    lambda n: "1." * n + ":80",
+    lambda n: "[" + "0:" * n,
+    lambda n: "www." * n,
+    lambda n: "x?" + "a.b:80" * (n // 3),
+    lambda n: '"' + "/a" * n,
+    lambda n: "Math.PI/" * (n // 4),
+    lambda n: "a:1/" * (n // 2),
+    lambda n: " a:12" * (n // 3),
+    lambda n: "a.b/" * (n // 2),
+    lambda n: "[0:" * (n // 2),
+    lambda n: "\\/\\/a." * (n // 3),
+    lambda n: "a" * n + "://" + "b" * n,
+    lambda n: "(a:12/" * (n // 3),
+], ids=lambda f: "adverse")
+def test_large_adversarial_input_is_scrubbed_in_bounded_time(make):
+    """Grown in steps, so a quadratic pattern goes red at a small size
+    instead of hanging the run at the large one."""
+    import time as _time
+    for n, limit in ((_N // 30, 0.15), (_N // 8, 0.3), (_N, 2.0)):
+        text = make(n)
+        start = _time.perf_counter()
+        gate.without_addresses(text)
+        gate.has_address(text)
+        took = _time.perf_counter() - start
+        assert took < limit, f"{len(text)} chars took {took:.2f}s"
+
+
+@pytest.mark.parametrize("unit, end", [("-a.", ""), ("-a.b", "/"), (".-a", ""),
+                                       ("-1.", ""), ("-a.", ".com"), ("x-a.", ":80"),
+                                       ("a-", ".com"), ("a-", ".io/x")])
+def test_the_one_quadratic_shape_is_quick_at_the_largest_piece_scrubbed(unit, end):
+    """A dotted host may start right after `-` (as in e10bdb6), so a long
+    `-a.-a.` run is read again from every `-`. The scrub's inputs are bounded
+    -- a piece at most `session.MAX_SNIPPET` -- and at twice that it must
+    still be quick."""
+    import time as _time
+    from assistant.automation.web_intelligence import session
+    length = 2 * session.MAX_SNIPPET
+    text = (unit * (length // len(unit) + 1))[:length - len(end)] + end
+    start = _time.perf_counter()
+    gate.without_addresses(text)
+    took = _time.perf_counter() - start
+    assert took < 0.25, f"{len(text)} chars took {took:.3f}s"
 
 
 @pytest.mark.parametrize("text", ["//cdn.example.com\\/users\\/secret-id",

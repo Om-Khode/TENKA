@@ -186,6 +186,9 @@ class PendingState(Generic[T]):
         after the question can no longer be answered. A no-op unless armed."""
         if self._payload is not None and card_id and card_id not in self._attached:
             self._attached = self._attached + (card_id,)
+            # Its confirm card (if it has one) offers this card, and only it.
+            if self._has_card() and self._principal == LOCAL_PRINCIPAL:
+                _ui_bus.link_private(self.card_id, card_id)
 
     @property
     def attached_cards(self) -> tuple[str, ...]:

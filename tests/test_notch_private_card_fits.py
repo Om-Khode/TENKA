@@ -205,7 +205,8 @@ def _question_beside_pieces(b):
     b.apply({"type": "reply", "text": "Some of it isn't public. Send it?",
              "reply_id": "r1"})
     b.apply({"type": "confirm", "card_id": "pending:web_snippet:1",
-             "prompt": "Some of it isn't public. Send it?", "answers": ["yes", "no"]})
+             "prompt": "Some of it isn't public. Send it?", "answers": ["yes", "no"],
+             "private": "webintel_snippets"})
     pump()
 
 
@@ -244,6 +245,61 @@ def test_a_question_with_no_private_card_offers_none(notch):
     pump()
     assert b.mode == "activity" and b.card["kind"] == "confirm"
     assert not _item(win, "showPrivate").isVisible()
+
+
+def test_an_unrelated_question_never_offers_a_private_card(notch):
+    """A token is open; a "delete?" question with no card of its own must not
+    become a way to put the token on screen."""
+    b, win, _ = notch
+    b.apply({"type": "secret", "card_id": "studio_token", "kind": "studio_token",
+             "title": "Studio device token", "body": "tk_" + "x" * 40,
+             "forbidden_dirs": []})
+    b.apply({"type": "reply", "text": "Delete it?", "reply_id": "r1"})
+    b.apply({"type": "confirm", "card_id": "pending:x:1", "prompt": "Delete it?",
+             "answers": ["yes", "no"]})
+    pump()
+    assert b.card["kind"] == "confirm"
+    assert not _item(win, "showPrivate").isVisible()
+    b.openPrivateCard("studio_token")                # not this question's card
+    b.openPrivateCard("")
+    assert b.mode == "activity", "a question opened a card that is not its own"
+
+
+def test_a_question_whose_card_is_covered_offers_nothing(notch):
+    """Its own card under a newer one: the tab would show the newer one, so
+    the question offers neither."""
+    b, win, _ = notch
+    _question_beside_pieces(b)
+    b.apply({"type": "lock", "locked": False})
+    b.apply({"type": "secret", "card_id": "studio_token", "kind": "studio_token",
+             "title": "Studio device token", "body": "tk_" + "x" * 40,
+             "forbidden_dirs": []})
+    b.apply({"type": "reply", "text": "Send it?", "reply_id": "r1"})
+    pump()
+    assert b.card["kind"] == "confirm"
+    assert not _item(win, "showPrivate").isVisible()
+    b.openPrivateCard("webintel_snippets")
+    assert b.mode != "expanded"
+
+
+def test_a_card_shown_again_with_new_text_starts_at_its_top(notch):
+    b, win, _ = notch
+    _show(b, card_id="webintel_explanation", kind="web_intelligence",
+          title="Explanation", body=_pieces(10))
+    flick = _item(win, "privateScroll")
+    flick.setProperty("contentY", 300)
+    pump()
+    b.apply({"type": "secret", "card_id": "webintel_explanation",
+             "kind": "web_intelligence", "title": "Explanation",
+             "body": _pieces(12).replace("piece", "again"), "forbidden_dirs": []})
+    pump()
+    assert flick.property("contentY") == 0
+    flick.setProperty("contentY", 300)               # the same text again: kept
+    pump()
+    b.apply({"type": "card_refused", "card_id": "webintel_explanation"})
+    pump()                                           # a message, not new text
+    assert b.privateCard["message"], "control: the message changed"
+    assert flick.property("contentY") == 300
 
 
 # ─── The other private cards, as before ──────────────────────────────────────

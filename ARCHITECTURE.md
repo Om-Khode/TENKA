@@ -1090,7 +1090,11 @@ check while it runs, so with the notch switched off, not yet ready, or given up 
 (silent mode) it says no. Then nothing is armed and nothing that needs a yes is sent; the
 reply says why and what to turn on. A yes that arrives once the notch is gone sends nothing.
 No Web Intelligence reply says something is on a private card unless `_show` put it there.
-The scrub's own floor is every earlier round, compared by position, not only the first.
+The scrub's own floor is every earlier round, compared by position, not only the first. The
+scrub is the **union** of its patterns' spans: each pattern runs alone, overlapping spans are
+merged and each merged span is replaced once, so adding a pattern can only remove more. The
+two code shapes it keeps (`Math.PI/scale`, `a?cfg.timeout:30`) are exempted only from the
+patterns that would take them, never from another pattern's match.
 
 **A yes sends only what is in front of the person.** The notch shows one private card, the
 newest open one; `UiBus` keeps its cards in the same order (a card opened again moves to the
@@ -1102,7 +1106,10 @@ question: `PendingState.attach_card` ties a card a handler opened under its own 
 question, so it closes when the question is answered, cleared or replaced, and the sweeper
 (`close_expired_cards`) closes it when the 60 s lapse with nobody looking. A private card
 scrolls inside the fixed notch window, its buttons pinned below, so every piece on it can be
-read before the yes; a yes/no card asked beside an open private card offers "See card".
+read before the yes, from the top on each new card or new text. The attached card is named
+on the question's confirm event (`UiBus.link_private`, field `private`); only that question's
+yes/no card offers "See card", only while that card is the one in front, and the bridge's
+`openPrivateCard` opens nothing else. A question with no card of its own never offers one.
 
 A reply that carries any page text is saved `page_derived` (schema v26,
 `core.private_output.keep_out_of_history`) and dropped **whole**, question and reply, from

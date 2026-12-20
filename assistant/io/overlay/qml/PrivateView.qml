@@ -27,12 +27,17 @@ Item {
             + footer.height
 
     // Nothing typed or picked for one card is kept for the next, and no
-    // dialog stays open once TENKA starts acting. A new card starts at its top.
+    // dialog stays open once TENKA starts acting.
     readonly property string cardId: card.card_id || ""
     readonly property bool locked: notch.locked
     function forget() { hidden.clear(); saveDialog.close(); openDialog.close() }
-    onCardIdChanged: { forget(); flick.contentY = 0 }
+    onCardIdChanged: forget()
     onLockedChanged: if (locked) forget()
+    // New content starts at its top: a new card, or the same card shown
+    // again with new text.
+    readonly property string content: [cardId, card.title || "", card.note || "",
+                                       card.body || "", qr.length].join("\u0000")
+    onContentChanged: flick.contentY = 0
 
     // ─── What the card shows: scrolls when longer than the window allows ──
     Flickable {
