@@ -217,6 +217,8 @@ def cards(monkeypatch):
 
         def secret(self, card_id, kind, title, body, forbidden_dirs, **kw):
             self.secrets.append({"id": card_id, "title": title, "body": body})
+            # Opened on the real bus too: which card is in front is its to say.
+            super().secret(card_id, kind, title, body, forbidden_dirs, **kw)
 
         def close_card(self, card_id, reason):
             self.closed.append(card_id)

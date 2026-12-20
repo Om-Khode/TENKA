@@ -25,5 +25,5 @@ Column {
     Rectangle { width: parent.width; height: 1; color: Theme.divider }
     ChatView { visible: notch.tab === "chat"; width: parent.width }
     SettingsView { visible: notch.tab === "settings"; width: parent.width }
-    PrivateView { visible: notch.tab === "private" }   // sets its own inset width
+    PrivateView { visible: notch.tab === "private" }   // full width; insets its own content
 }

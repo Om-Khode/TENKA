@@ -366,7 +366,11 @@ _PATHS = ['"/api/v2/orders"', "'/login?next=1'", "`/checkout?step=2`", '"/a"',
 #: Every prefix, and a backslash or two, before a same-protocol link.
 _LINKS = ["//cdn.example.com/lib.js", "//api.example.io/v1", "//a.example:8443/x",
           "//cdn.example.com\\/users\\/secret-id", "//a.example:8443\\/x",
-          "\\/\\/cdn.example.com\\/lib.js"]
+          "\\/\\/cdn.example.com\\/lib.js",
+          # A query, a fragment or a user part straight after the host: e10bdb6
+          # took all of each through its `www.` branch.
+          "\\/\\/www.shop.io?token=S", "\\/\\/www.shop.io#S", "\\/\\/www.shop.io@x/S",
+          "//www.shop.io?token=S", "//www.shop.io#S", "//www.shop.io@x/S"]
 _LINK_PREFIXES = ["\\", "a\\", "\\\\", "?:\\", "=\\"]
 
 
@@ -417,6 +421,18 @@ def test_a_same_protocol_link_with_escaped_slashes_goes_whole(text):
     out = gate.without_addresses(text)
     assert "secret-id" not in out and "users" not in out and "8443" not in out, out
     assert gate.ADDRESS in out
+
+
+@pytest.mark.parametrize("link", ["//", "\\/\\/"])
+@pytest.mark.parametrize("host", ["www.shop.io", "cdn.shop.io", "a.example:8443"])
+@pytest.mark.parametrize("tail", ["?token=S", "#S", "@x/S"])
+def test_a_same_protocol_link_takes_a_query_fragment_or_user_part_whole(link, host, tail):
+    """Either same-protocol branch reads on through `?`, `#` or `@`, whatever
+    the host: nothing of the tail is left beside `[address]`."""
+    for pre in ("", "x=", '"', "\\"):
+        out = gate.without_addresses(pre + link + host + tail)
+        assert "S" not in out.replace(gate.ADDRESS, ""), out
+        assert gate.ADDRESS in out
 
 
 @pytest.mark.parametrize("text", ["Math.PI/scale", "Example.IO/v1",

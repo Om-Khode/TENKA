@@ -89,6 +89,10 @@ CANT_SHOW = ("I can't show the details: the notch isn't showing, and they "
 #: What to turn on, said whenever a card could not be shown.
 TURN_ON_NOTCH = ("Turn the notch on (the overlay_enabled preference) and "
                  "restart TENKA; if it can't start, TENKA's console says why.")
+#: A yes arrived while the card of what it would send was not the one the
+#: person could open (closed, or under a newer private card): nothing sent.
+PIECES_NOT_IN_FRONT = ("The card with what I'd send wasn't the one on show "
+                       "any more, so I sent nothing. Ask again to see it.")
 #: The pieces needing a yes could not be shown, so nothing was asked.
 HELD_NOT_SHOWN = ("Some of what I found isn't public, and I can't show it to "
                   "you, so I sent nothing and I'm not asking.")
@@ -375,6 +379,19 @@ def _places_card(places) -> str:
     return "\n\n".join(rows)
 
 
+PIECES_TITLE = "Web Intelligence: send this to the model?"
+
+
+def _pieces_in_front(held) -> bool:
+    """Is the card showing `held`'s pieces, exactly, the private card the
+    person can open now? (`ui_bus.private_on_top`; fails closed.)"""
+    try:
+        from ..io.ui_bus import ui_bus
+        return ui_bus.private_on_top(SNIPPETS_CARD, _places_card(held.places))
+    except Exception:
+        return False
+
+
 def _drop_held() -> None:
     """End a question waiting for a yes, and close its card. What it held --
     page text -- is dropped with it."""
@@ -414,12 +431,14 @@ def _deliver(result) -> str:
             return CANT_ASK_NOW
         if not try_arm(state, result.held):
             return CANT_ASK_NOW
-        if not _show("Web Intelligence: send this to the model?",
-                     _places_card(result.held.places), SNIPPETS_CARD):
+        if not _show(PIECES_TITLE, _places_card(result.held.places), SNIPPETS_CARD):
             # Lost between the check and the card: take the question back.
             from ..pending import try_clear
             try_clear(state)
             return f"{HELD_NOT_SHOWN} {TURN_ON_NOTCH}"
+        # The card lives as long as the question: answered, replaced or
+        # lapsed, it closes.
+        state.attach_card(SNIPPETS_CARD)
         return result.reply
     if result.explanation:
         if _show("Web Intelligence: what I found",
@@ -568,6 +587,10 @@ async def handle_pending_web_snippet(text: str) -> "str | None":
         _close(SNIPPETS_CARD)
         return None
 
+    # Read before the card closes below: a yes sends only what the person
+    # could open and read now -- not pieces under a newer private card, on a
+    # card they closed, or on one showing something else.
+    in_front = _pieces_in_front(held)
     # Ended before anything is awaited, so a second answer finds nothing.
     try_clear(_act.pending_web_snippet)
     _close(SNIPPETS_CARD)
@@ -584,6 +607,9 @@ async def handle_pending_web_snippet(text: str) -> "str | None":
             # person cannot read: nothing is sent.
             logger.info("[ACTIONS] web intelligence: yes, but no card can be shown; nothing sent")
             return f"{YES_NOT_SHOWN} {TURN_ON_NOTCH}"
+        if not in_front:
+            logger.info("[ACTIONS] web intelligence: yes, but the pieces card was not in front; nothing sent")
+            return PIECES_NOT_IN_FRONT
         logger.info("[ACTIONS] web intelligence: the person approved sending")
         return await _run_explain(lambda: ex.explain_held(held))
     if words in _OFFER_DECLINE:

@@ -1092,6 +1092,18 @@ reply says why and what to turn on. A yes that arrives once the notch is gone se
 No Web Intelligence reply says something is on a private card unless `_show` put it there.
 The scrub's own floor is every earlier round, compared by position, not only the first.
 
+**A yes sends only what is in front of the person.** The notch shows one private card, the
+newest open one; `UiBus` keeps its cards in the same order (a card opened again moves to the
+end, as the notch moves it). `UiBus.private_on_top(card_id, body)` asks whether the pieces
+card, showing exactly those pieces, is that card. If a later private card covers it, the
+person closed it, or it shows something else, a yes sends nothing and says so. A card under
+another can still be read once that one closes. The pieces card lives exactly as long as its
+question: `PendingState.attach_card` ties a card a handler opened under its own id to the
+question, so it closes when the question is answered, cleared or replaced, and the sweeper
+(`close_expired_cards`) closes it when the 60 s lapse with nobody looking. A private card
+scrolls inside the fixed notch window, its buttons pinned below, so every piece on it can be
+read before the yes; a yes/no card asked beside an open private card offers "See card".
+
 A reply that carries any page text is saved `page_derived` (schema v26,
 `core.private_output.keep_out_of_history`) and dropped **whole**, question and reply, from
 every model prompt, summary, memory search and index: one SQL condition,

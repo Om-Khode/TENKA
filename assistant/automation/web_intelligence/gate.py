@@ -74,8 +74,10 @@ _URL = re.compile(
     # Alternation takes the first that matches, not the longest, so both end
     # in the same tail: where both start, the first reads as far as the
     # second would (`//host\/path` goes whole, not just its host).
-    rf"|(?<![:\w/])//[a-z0-9\-]+(?:\.[a-z0-9\-]+)+(?:(?:{_SL}|:){_TAIL})?"
-    rf"|(?<![:\w/\\]){_SL}{_SL}[a-z0-9\-]+(?:\.[a-z0-9\-]+)+(?:(?:{_SL}|:){_TAIL})?"
+    # The tail may also start at `?`, `#` or `@`: a query, a fragment or a user
+    # part straight after the host (`\/\/www.shop.io?token=S`) goes whole.
+    rf"|(?<![:\w/])//[a-z0-9\-]+(?:\.[a-z0-9\-]+)+(?:(?:{_SL}|[:?#@]){_TAIL})?"
+    rf"|(?<![:\w/]){_SL}{_SL}[a-z0-9\-]+(?:\.[a-z0-9\-]+)+(?:(?:{_SL}|[:?#@]){_TAIL})?"
     rf"|(?<![\w.@/]){_CONSTANT}{_TERNARY}{_HOST}"
     rf"(?:{_SL}[a-z_~%]{_TAIL}|:\d{{2,5}}\b{_TAIL})"
     rf"|(?<![^\s\"'`(=])[a-z][a-z0-9\-]*:\d{{2,5}}{_SL}{_TAIL}"

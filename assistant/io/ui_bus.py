@@ -226,6 +226,10 @@ class UiBus:
     # ─── Cards ───────────────────────────────────────────────────────────────
 
     def _open_card_locked(self, event: dict) -> None:
+        # Opened again, a card moves to the end, as the notch moves it: the
+        # newest private card is the one the person can open, and a restarted
+        # notch is shown them in this order.
+        self._open.pop(event["card_id"], None)
         self._open[event["card_id"]] = event
         self._queue(event)
 
@@ -272,6 +276,20 @@ class UiBus:
                 return None
             return {"type": event["type"], "kind": event.get("kind", ""),
                     "done_text": event.get("done_text", "")}
+
+    def private_on_top(self, card_id: str, body: str) -> bool:
+        """Is private card `card_id`, showing exactly `body`, the one the
+        person can open now?
+
+        The notch shows one private card: the newest open one. A card under a
+        newer one cannot be opened until that closes, so what it shows is not
+        in front of the person. Fails closed: not open, replaced, showing
+        something else, or under another -- all False."""
+        with self._lock:
+            top = next((e for e in reversed(self._open.values())
+                        if e.get("type") in ("secret", "ask_secret")), None)
+        return (top is not None and top.get("card_id") == card_id
+                and top.get("body") == body)
 
     def confirm(self, card_id: str, prompt: str,
                 answers: "tuple[str, ...] | list[str]" = ()) -> None:

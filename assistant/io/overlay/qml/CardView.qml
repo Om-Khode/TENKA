@@ -28,6 +28,15 @@ Column {
                 onClicked: notch.answer(view.card.card_id, modelData.text)
             }
         }
+        // A question asked while a private card is open -- often about what
+        // is on it: the card can be read before answering, not only after.
+        NButton {
+            objectName: "showPrivate"
+            visible: view.asks && notch.privateCount > 0
+            text: "See card"; fill: Theme.surface
+            enabled: !notch.locked
+            onClicked: notch.openPrivate()
+        }
         NButton {
             visible: !view.asks && !view.hidden; text: "Dismiss"; fill: Theme.surface
             onClicked: notch.dismiss(view.card.card_id)

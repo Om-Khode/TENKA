@@ -263,6 +263,24 @@ def test_the_time_limit_clears_memory_without_being_asked(addon, models, cards,
     assert wi.SENT_CARD in cards.closed
 
 
+def test_a_timer_that_wakes_early_waits_out_the_rest(addon, models, cards,
+                                                     monkeypatch):
+    """A Windows timer can wake a little before the clock says the time is
+    up. Woken early, the text must still go at its time, not wait for a
+    look."""
+    monkeypatch.setattr(sent, "TTL_S", 0.2)
+    addon(searches=[found(result())])
+    explain()
+    assert sent._record is not None
+    sent._timer.cancel()                  # the timer, woken early:
+    sent._lapse()
+    assert sent._record is not None, "dropped before its time"
+    deadline = time.monotonic() + 3
+    while sent._record is not None and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert sent._record is None, "an early wake left the text held"
+
+
 def test_it_is_held_in_memory_only():
     """A restart drops it because nothing is written: the module imports no
     storage, opens no file, and logs nothing."""
@@ -459,6 +477,122 @@ def test_the_bus_says_no_card_shows_unless_a_viewer_says_so():
     assert bus.can_show_private() is False
     bus.set_viewer(None)
     assert bus.can_show_private() is False
+
+
+# ─── a yes is about the card in front ────────────────────────────────────────
+#
+# The notch shows one private card: the newest open one. A yes may send only
+# while the card showing those pieces is that one -- not when a later private
+# card covers it, the person closed it, or it shows something else.
+
+def test_a_yes_sends_nothing_while_a_newer_private_card_covers_the_pieces(
+        addon, models, cards):
+    _arm(addon, models, cards)
+    assert wi._show("Web Intelligence: failures", "a list", wi.DETAILS_CARD)
+    reply = answer("yes")
+    assert models.syntheses == [] and sent.current() is None
+    assert reply == wi.PIECES_NOT_IN_FRONT
+    assert held() is None and wi.SNIPPETS_CARD in cards.closed
+    assert MARK not in reply
+
+
+def test_a_yes_sends_once_the_covering_card_has_closed(addon, models, cards):
+    _arm(addon, models, cards)
+    wi._show("Web Intelligence: failures", "a list", wi.DETAILS_CARD)
+    cards.close_card(wi.DETAILS_CARD, "done")
+    answer("yes")
+    assert len(models.syntheses) == 1, "the pieces were in front again"
+
+
+def test_a_yes_after_the_person_closed_the_pieces_card_sends_nothing(
+        addon, models, cards):
+    _arm(addon, models, cards)
+    cards.close_card(wi.SNIPPETS_CARD, "done")       # Close, on the card
+    assert answer("yes") == wi.PIECES_NOT_IN_FRONT
+    assert models.syntheses == []
+
+
+def test_a_yes_sends_nothing_when_the_card_shows_other_pieces(addon, models, cards):
+    _arm(addon, models, cards)
+    cards.secret(wi.SNIPPETS_CARD, "web_intelligence", wi.PIECES_TITLE,
+                 "something else", [])
+    assert answer("yes") == wi.PIECES_NOT_IN_FRONT
+    assert models.syntheses == []
+
+
+def test_the_newest_private_card_is_in_front_even_when_opened_again():
+    """The bus orders cards as the notch does: opened again, a card moves to
+    the front, and a restarted notch is given them in that order."""
+    from assistant.io.ui_bus import UiBus
+    bus = UiBus()
+    bus.secret("a", "k", "A", "body a", [])
+    bus.secret("b", "k", "B", "body b", [])
+    assert bus.private_on_top("b", "body b") and not bus.private_on_top("a", "body a")
+    bus.secret("a", "k", "A", "body a", [])
+    assert bus.private_on_top("a", "body a") and not bus.private_on_top("b", "body b")
+    assert [e["card_id"] for e in bus.replay() if "card_id" in e] == ["b", "a"]
+    bus.confirm("q", "Send it?", ("yes", "no"))      # a question is not a private card
+    assert bus.private_on_top("a", "body a")
+    assert not bus.private_on_top("a", "body b")
+    bus.close_card("a", "done")
+    assert bus.private_on_top("b", "body b")
+    bus.close_card("b", "done")
+    assert not bus.private_on_top("b", "body b")
+
+
+# ─── the pieces card lives as long as its question ───────────────────────────
+
+def test_the_pieces_card_closes_when_the_question_lapses_unread(
+        addon, models, cards, monkeypatch):
+    """Nothing reads the question after it lapses: the sweeper closes it."""
+    import assistant.pending as pending_mod
+    monkeypatch.setattr(pending_mod, "_ui_bus", cards)
+    _arm(addon, models, cards)
+    assert cards.is_open(wi.SNIPPETS_CARD)
+    actions.pending_web_snippet._ts -= actions.pending_web_snippet.timeout + 1
+    assert pending_mod.pending_registry.close_expired_cards() >= 1
+    assert wi.SNIPPETS_CARD in cards.closed
+    assert not cards.is_open(wi.SNIPPETS_CARD)
+
+
+def test_the_pieces_card_closes_when_the_lapsed_question_is_read(
+        addon, models, cards, monkeypatch):
+    import assistant.pending as pending_mod
+    monkeypatch.setattr(pending_mod, "_ui_bus", cards)
+    _arm(addon, models, cards)
+    actions.pending_web_snippet._ts -= actions.pending_web_snippet.timeout + 1
+    assert held() is None
+    assert not cards.is_open(wi.SNIPPETS_CARD)
+
+
+def test_the_pieces_card_stays_while_the_question_is_open(
+        addon, models, cards, monkeypatch):
+    import assistant.pending as pending_mod
+    monkeypatch.setattr(pending_mod, "_ui_bus", cards)
+    _arm(addon, models, cards)
+    pending_mod.pending_registry.close_expired_cards()
+    assert cards.is_open(wi.SNIPPETS_CARD)
+    assert actions.pending_web_snippet.attached_cards == (wi.SNIPPETS_CARD,)
+
+
+def test_an_attached_card_closes_when_its_question_is_replaced_or_cleared(monkeypatch):
+    """The mechanism on its own, on a state of its own."""
+    import assistant.pending as pending_mod
+    from assistant.io.ui_bus import UiBus
+    bus = UiBus()
+    monkeypatch.setattr(pending_mod, "_ui_bus", bus)
+    state = pending_mod.PendingState("attach_probe", timeout=60.0)
+    state.attach_card("x")                            # not armed: ignored
+    assert state.attached_cards == ()
+    state.set({"n": 1}, principal="local")
+    bus.secret("x", "k", "X", "one", [])
+    state.attach_card("x")
+    state.set({"n": 2}, principal="local")            # replaced
+    assert not bus.is_open("x") and state.attached_cards == ()
+    bus.secret("x", "k", "X", "two", [])
+    state.attach_card("x")
+    state.clear()
+    assert not bus.is_open("x")
 
 
 # ─── setup when the Studio daemon is off ─────────────────────────────────────

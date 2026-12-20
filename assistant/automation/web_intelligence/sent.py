@@ -108,13 +108,24 @@ def remember(question: str, started_at: "float | None",
 
 
 def _lapse() -> None:
-    """The timer: let the text go once its time is up."""
+    """The timer: let the text go once its time is up.
+
+    A timer can wake a little before `_now()` says the time is up (on Windows
+    its wait and the monotonic clock tick differently). Woken early, it waits
+    out the rest rather than leave the text held until something next looks."""
+    global _timer
     with _lock:
-        had = _record is not None and _now() >= _expires - 0.001
-        if had:
-            _clear_locked()
-    if had:
-        _dropped()
+        if _record is None:
+            return
+        left = _expires - _now()
+        if left > 0.001:
+            timer = threading.Timer(left, _lapse)
+            timer.daemon = True
+            _timer = timer
+            timer.start()
+            return
+        _clear_locked()
+    _dropped()
 
 
 def current() -> "Record | None":
