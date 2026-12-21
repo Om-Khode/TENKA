@@ -304,6 +304,45 @@ def test_a_call_or_a_longer_dotted_name_is_not_a_bare_address(text):
     assert gate.without_addresses(text) == text
 
 
+@pytest.mark.parametrize("text, gone", [
+    # A dotted host whose path starts with a digit, where a string or an
+    # attribute value starts: code divides by a number (`a.length/2`), but
+    # not at the start of a string.
+    ('"api.example.io/2.0/users"', "example"),
+    ("'api.example.io/2.0/users'", "users"),
+    ("`api.example.io/2.0/users`", "users"),
+    ('src="cdn.example.io/3.6.0/lib.js"', "cdn"),
+    ('"git.corp.internal/1234"', "corp"),
+    ('x = {"url":"api.example.io/2/items?key=S"}', "key"),
+    ('\\"api.example.io/2.0/users\\"', "users"),
+    ("src=cdn.example.io/3.6.0/lib.js", "cdn"),
+    ("href=git.corp.internal/1234", "corp"),
+    ("url(cdn.example.io/3/img.png)", "cdn"),
+    ('"api.example.io\\/2\\/users"', "users"),
+    ('"api.example.io/-/x"', "example"),
+    # A top-level domain in punycode, with or without a path.
+    ('"xn--80ak6aa92e.xn--p1ai/path"', "xn--"),
+    ("xn--80ak6aa92e.xn--p1ai/path", "xn--"),
+    ("see xn--80ak6aa92e.xn--p1ai now", "xn--"),
+    ("shop.xn--p1ai:8443/x", "shop"),
+    ("api.xn--80ak6aa92e.xn--p1ai", "api"),
+])
+def test_digit_first_paths_in_strings_and_punycode_hosts_are_replaced(text, gone):
+    out = gate.without_addresses(text)
+    assert gate.ADDRESS in out and gone not in out, out
+    assert gate.has_address(text)
+
+
+@pytest.mark.parametrize("code", [
+    "a.length/2", "x = a.length/2", "w=e.width/2", "(n.size/1024).toFixed(1)",
+    '"a.b"', '"jquery.min.js"', '"./app.js/2"', '"1.2.3/4"', "x.y/2.5",
+    "s.xn", "xn--abc", "a.xn", '"x.y"',
+])
+def test_division_and_plain_strings_are_not_read_as_digit_first_paths(code):
+    assert gate.without_addresses(code) == code
+    assert not gate.has_address(code)
+
+
 @pytest.mark.parametrize("text", [
     'const host = "api.example.io";',     # a bare host whose TLD is not generic
     "api.example.io",
@@ -316,6 +355,11 @@ def test_a_call_or_a_longer_dotted_name_is_not_a_bare_address(text):
     "a?printer.local:631",                # after `?`, one dot, a port: the ternary shape
     "https:\\u002F\\u002Fx.io",           # slashes escaped as \u002F
     "{host:'api',port:8080}",             # an address built from parts
+    # A digit-first path is caught only where a string or a value starts; in
+    # prose or mid-string it reads as a division (`a.length/2`).
+    "see api.example.io/2.0/users",
+    '"GET api.example.io/2.0/users"',
+    "data=cdn.example.io/3.6.0/lib.js",   # an attribute not known to hold one
 ])
 def test_what_the_address_scrub_still_lets_through(text):
     """Pinned so the gap is a decision, not a surprise. None of these is sent
@@ -698,6 +742,13 @@ _ADVERSE_SMALL = ["a." * 200 + "/", "//a" * 200, "\\/" * 300 + "a.b", "1." * 300
     lambda n: '"/a"' * (n // 4),
     lambda n: "www." * (n // 4) + "]",
     lambda n: "[" + "0:" * (n // 2) + "]/",
+    # the digit-first path and punycode patterns
+    lambda n: '"' + "a." * n,
+    lambda n: '"a.b' * (n // 2),
+    lambda n: "src=a." * (n // 3),
+    lambda n: "a." * n + "xn",
+    lambda n: '"' + "a.b/" * (n // 2),
+    lambda n: "a.xn" * (n // 2),
 ], ids=lambda f: "adverse")
 def test_large_adversarial_input_is_scrubbed_in_bounded_time(make):
     """Grown in steps, so a quadratic pattern goes red at a small size
@@ -712,9 +763,36 @@ def test_large_adversarial_input_is_scrubbed_in_bounded_time(make):
         assert took < limit, f"{len(text)} chars took {took:.2f}s"
 
 
+_NEW_PATTERNS = (-2, -1)   # the digit-first path and punycode patterns (task 11)
+
+
+@pytest.mark.parametrize("make", [
+    lambda n: "a." * n + "/x", lambda n: "-a." * n, lambda n: "xn--" * n,
+    lambda n: "a.xn--" * (n // 3), lambda n: "-a.xn--" * (n // 3),
+    lambda n: '"' + "a." * n, lambda n: '"' + "-a." * n, lambda n: '"a.b' * (n // 2),
+    lambda n: "src=" + "a-" * n, lambda n: '"' + "a-" * n + ".io",
+    lambda n: "url(" * (n // 2), lambda n: '"' * n, lambda n: '"a.b/' * (n // 3),
+], ids=lambda f: "adverse")
+def test_the_patterns_added_in_task_11_are_linear_on_their_own(make):
+    """Each new pattern alone, on every shape that makes the older ones slow:
+    they add no backtracking of their own. Timed at the large size."""
+    import time as _time
+    for i in _NEW_PATTERNS:
+        pattern = gate._PATTERNS[i]
+        for n, limit in ((_N // 8, 0.3), (_N, 1.0)):
+            text = make(n)
+            start = _time.perf_counter()
+            list(gate._every_match(pattern, text, False))
+            took = _time.perf_counter() - start
+            assert took < limit, f"pattern {i}: {len(text)} chars took {took:.2f}s"
+
+
 @pytest.mark.parametrize("unit, end", [("-a.", ""), ("-a.b", "/"), (".-a", ""),
                                        ("-1.", ""), ("-a.", ".com"), ("x-a.", ":80"),
-                                       ("a-", ".com"), ("a-", ".io/x")])
+                                       ("a-", ".com"), ("a-", ".io/x"),
+                                       # the same `-` shape, as punycode writes it
+                                       ("a.xn--", ""), ("-a.xn--", ""), ("xn--", ""),
+                                       ('"a-', ".io/2")])
 def test_the_one_quadratic_shape_is_quick_at_the_largest_piece_scrubbed(unit, end):
     """A dotted host may start right after `-` (as in e10bdb6), so a long
     `-a.-a.` run is read again from every `-`. The scrub's inputs are bounded

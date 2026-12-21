@@ -72,6 +72,10 @@ MODEL_DOWN = "I couldn't reach the model just now, so I can't explain it."
 #: a quieter page is what would fix it.
 WATCH_FULL = "{n} file{s} weren't kept: the watch ran out of room."
 
+#: Said in place of the name of a file that isn't public. A reply may be
+#: spoken by an online voice; such a name goes on the private card only.
+PRIVATE_FILE = "a file that isn't public"
+
 #: What `llm.router` answers when no provider could.
 _UNAVAILABLE = "__LLM_UNAVAILABLE__"
 
@@ -138,11 +142,15 @@ _CONTROL = re.compile(r"[\x00-\x1f\x7f\u2028\u2029]")
 
 
 def clean_question(text: object) -> str:
-    """The person's words, as sent: one line, capped, no addresses."""
+    """The person's words, as sent: one line, capped, no addresses.
+
+    Cut before it is scrubbed: the scrub's cost grows with what it is given,
+    and a question is bounded only here. An address cut short is still
+    scrubbed as far as it goes."""
     if not isinstance(text, str):
         return ""
-    one_line = " ".join(_CONTROL.sub(" ", text).split())
-    return gate.without_addresses(one_line)[:QUESTION_CHARS].strip()
+    one_line = " ".join(_CONTROL.sub(" ", text[:4 * QUESTION_CHARS]).split())
+    return gate.without_addresses(one_line[:QUESTION_CHARS])[:QUESTION_CHARS].strip()
 
 
 def parse_terms(raw: object, tried: "list[tuple[str, ...]]") -> "tuple[str, ...]":
@@ -259,10 +267,16 @@ def clean_explanation(text: object, places: "tuple[gate.Place, ...]") -> "str | 
     return out or None
 
 
+def _said_name(p: gate.Place) -> str:
+    if not p.public:
+        return PRIVATE_FILE
+    return p.name or "a file whose name I kept back"
+
+
 def where(places: "tuple[gate.Place, ...]") -> str:
-    """Where it is, from the add-on's results only."""
-    said = [f"{p.name or 'a file whose name I kept back'}, line {p.line}"
-            for p in places[:REPLY_PLACES]]
+    """Where it is, from the add-on's results only. The reply is spoken, so
+    only a public file is named; the rest are on the private card."""
+    said = [f"{_said_name(p)}, line {p.line}" for p in places[:REPLY_PLACES]]
     if not said:
         return ""
     more = len(places) - len(said)
@@ -436,7 +450,8 @@ def declined(held: Held) -> Explained:
 __all__ = [
     "ASK_WHAT", "EXPLAINED_PRIVATELY", "Explained", "Held", "MAX_ROUNDS",
     "MODEL_DOWN", "ModelUnavailable",
-    "NEEDS_YES", "NOT_FOUND", "NotApproved", "WATCH_FULL", "WATCH_GONE",
+    "NEEDS_YES", "NOT_FOUND", "NotApproved", "PRIVATE_FILE", "WATCH_FULL",
+    "WATCH_GONE",
     "clean_explanation",
     "clean_question", "declined", "explain", "explain_held", "parse_terms",
     "search_words", "where",

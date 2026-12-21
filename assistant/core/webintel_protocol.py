@@ -19,7 +19,10 @@ from typing import Final
 
 #: Bumped on ANY breaking change to a frame shape or a method name. Compared in
 #: the `hello` frame and refused outright on a mismatch.
-PROTOCOL_VERSION: Final[int] = 1
+#:
+#: 2: the token never crosses the wire. Each side proves it holds it with a
+#: keyed hash over two fresh nonces (`Proof`), the server first.
+PROTOCOL_VERSION: Final[int] = 2
 
 
 class Frame:
@@ -30,12 +33,34 @@ class Frame:
     """
 
     HELLO: Final[str] = "hello"
+    #: Server -> client, answering a `hello`: its nonce and its proof.
+    #: Handshake only; the shared connection class never sees it.
+    CHALLENGE: Final[str] = "challenge"
+    #: Client -> server, once the server's proof checked out: its own proof.
+    #: Handshake only.
+    PROOF: Final[str] = "proof"
     WELCOME: Final[str] = "welcome"
     REJECT: Final[str] = "reject"
     REQUEST: Final[str] = "request"
     RESPONSE: Final[str] = "response"
     EVENT: Final[str] = "event"
     PING: Final[str] = "ping"
+
+
+class Proof:
+    """The handshake's proofs: HMAC-SHA256, keyed with the token's UTF-8
+    bytes, over `<label>\\n<client nonce>\\n<server nonce>`, sent as
+    lower-case hex.
+
+    Each side sends `NONCE_BYTES` fresh random bytes, as lower-case hex, on
+    every connection. The labels differ, so neither side's proof can be sent
+    back as the other's. The server proves first, and the add-on answers
+    nothing until it has; the server accepts nothing until the add-on has.
+    """
+
+    SERVER_LABEL: Final[str] = "tenka-webintel/2 server"
+    CLIENT_LABEL: Final[str] = "tenka-webintel/2 client"
+    NONCE_BYTES: Final[int] = 32
 
 
 class Rpc:

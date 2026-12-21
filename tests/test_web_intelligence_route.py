@@ -56,7 +56,7 @@ def _claims(text, monkeypatch, state="recording"):
         return {"state": state}
 
     monkeypatch.setattr(session, "watch_state", fake)
-    return asyncio.run(route.claims(text))
+    return asyncio.run(route.claims(text, at_this_machine=True))
 
 
 @pytest.mark.parametrize("text", TAKEN)
@@ -122,9 +122,9 @@ def test_the_turn_pipeline_asks_before_the_classifier():
 def test_forgetting_what_was_sent_is_ours_while_something_is_held(
         said, monkeypatch):
     monkeypatch.setattr(route.sent, "current", lambda: object())
-    assert route.forgets_sent(said) is True
+    assert route.forgets_sent(said, at_this_machine=True) is True
     monkeypatch.setattr(route.sent, "current", lambda: None)
-    assert route.forgets_sent(said) is False
+    assert route.forgets_sent(said, at_this_machine=True) is False
 
 
 @pytest.mark.parametrize("said", (
@@ -134,7 +134,57 @@ def test_forgetting_what_was_sent_is_ours_while_something_is_held(
 ))
 def test_other_forgetting_stays_with_memory(said, monkeypatch):
     monkeypatch.setattr(route.sent, "current", lambda: object())
-    assert route.forgets_sent(said) is False
+    assert route.forgets_sent(said, at_this_machine=True) is False
+
+
+# ─── only for the person at this machine ─────────────────────────────────────
+#
+# Whether a sentence is claimed says whether a watch is running, or a record of
+# what was sent is held. A paired phone must not learn either: the sentences
+# are claimed only for a turn at this machine, before anything is asked.
+
+@pytest.mark.parametrize("here", [False, None, 1, "True"])
+def test_a_question_from_elsewhere_is_not_claimed_and_nothing_is_asked(here, monkeypatch):
+    asked = []
+
+    async def fake():
+        asked.append(True)
+        return {"state": "recording"}
+
+    monkeypatch.setattr(session, "watch_state", fake)
+    assert asyncio.run(route.claims(TAKEN[0], at_this_machine=here)) is False
+    assert asked == [], "the add-on was asked for a turn not at this machine"
+    assert asyncio.run(route.claims(TAKEN[0], at_this_machine=True)) is True, "control"
+
+
+@pytest.mark.parametrize("here", [False, None, 1, "True"])
+def test_forgetting_what_was_sent_is_not_claimed_from_elsewhere(here, monkeypatch):
+    looked = []
+
+    def current():
+        looked.append(True)
+        return object()
+
+    monkeypatch.setattr(route.sent, "current", current)
+    assert route.forgets_sent("forget what you sent", at_this_machine=here) is False
+    assert looked == [], "the record was looked at for a turn not at this machine"
+    assert route.forgets_sent("forget what you sent", at_this_machine=True) is True, "control"
+
+
+def test_the_turn_pipeline_passes_where_the_turn_came_from():
+    """Both calls in main.py say `at_this_machine` -- the pipeline's own
+    parameter, not a constant."""
+    tree = ast.parse((_ROOT / "assistant" / "main.py").read_text(encoding="utf-8"))
+    found = {}
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr in ("claims", "forgets_sent")
+                and getattr(node.func.value, "id", "") == "_webintel_route"):
+            kw = {k.arg: k.value for k in node.keywords}
+            found[node.func.attr] = kw.get("at_this_machine")
+    assert set(found) == {"claims", "forgets_sent"}, f"walked {found}"
+    for name, value in found.items():
+        assert isinstance(value, ast.Name) and value.id == "at_this_machine", name
 
 
 def test_the_memory_rules_are_asked_after_the_forget_check():
@@ -169,7 +219,7 @@ def elsewhere(monkeypatch):
     return calls
 
 
-async def _say(monkeypatch, text, *, claims, regex=None):
+async def _say(monkeypatch, text, *, claims, regex=None, here=True):
     import assistant.actions as actions
     from assistant import main as m
     from assistant.intent import IntentResult
@@ -177,8 +227,8 @@ async def _say(monkeypatch, text, *, claims, regex=None):
     async def _detect(*a, **k):
         return IntentResult(intent="get_time", response="", params={"via": "classifier"})
 
-    async def _claims(t):
-        return claims
+    async def _claims(t, *, at_this_machine):
+        return claims and at_this_machine is True
 
     monkeypatch.setattr(m, "detect_intent", _detect)
     monkeypatch.setattr(
@@ -197,7 +247,7 @@ async def _say(monkeypatch, text, *, claims, regex=None):
     await asyncio.wait_for(m.process_text_from_queue(
         "stt", text, _Bridge(), grants=actions.LOCAL_GRANTS,
         principal=actions.LOCAL_PRINCIPAL, raise_context=actions.LOCAL_RAISE_CONTEXT,
-        at_this_machine=True), 30)
+        at_this_machine=here), 30)
 
 
 QUESTION = "why does the upgrade cost go up on this page"
@@ -246,3 +296,20 @@ async def test_with_nothing_sent_forgetting_is_the_memory_rules_again(
     await _say(monkeypatch, "forget what you sent", claims=False, regex="memory")
     assert handler == []
     assert elsewhere == [{"via": "memory"}]
+
+
+@pytest.mark.asyncio
+async def test_a_turn_not_at_this_machine_never_reaches_the_handler_through_the_route(
+        turn, monkeypatch, handler, elsewhere):
+    """The real `forgets_sent` and a claiming `claims` stand-in that honours
+    the flag: from elsewhere both sentences go where they would without Web
+    Intelligence."""
+    sent = route.sent
+    sent.remember("q", 1.0, (sent.SentPiece("text", None),))
+    try:
+        await _say(monkeypatch, "forget what you sent", claims=False, regex="memory", here=False)
+        await _say(monkeypatch, QUESTION, claims=True, here=False)
+    finally:
+        sent.drop()
+    assert handler == []
+    assert elsewhere == [{"via": "memory"}, {"via": "classifier"}]

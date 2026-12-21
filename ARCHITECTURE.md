@@ -1153,6 +1153,27 @@ default. Setup says so and gives the steps (`studio_api_enabled`, restart), the 
 notch's settings button does (`notch_control.studio_steps`); a port other than the default
 is said too, since the add-on must be given it.
 
+### 20.6c The add-on's socket: both sides prove the token
+
+The Web Intelligence socket (`io/api/webintel_ws.py`, constants in
+`core/webintel_protocol.py`, protocol 2) has its own token, and the token never goes on the
+wire. On every connection each side picks a fresh 32-byte random nonce; TENKA proves first,
+then the add-on, each with HMAC-SHA256 keyed by the token over a direction label and both
+nonces. The labels differ by direction, so one side's proof cannot be sent back as the
+other's, and both sides compare proofs in constant time. Until TENKA has proved, the add-on
+sends nothing but a hello with its version and its nonce, and answers nothing. TENKA accepts
+nothing but the proof until the add-on has proved, gives up on a proof that does not come in
+time, and judges whether the one slot is taken only after a good proof. An add-on that
+speaks protocol 1 is told to update. The Origin check, one connection at a time, and the
+eviction of a dead incumbent are unchanged. The Drover socket and its protocol are separate
+and untouched by this.
+
+Questions about the watched tab and "forget what you sent" are claimed by the fast route
+(`automation/web_intelligence/route.py`) only for a turn at this machine
+(`at_this_machine`), and nothing is asked of the add-on or the record before that is known.
+A reply may be spoken by an online voice, so it names only files the add-on found public;
+the name of any other file is on the private card only.
+
 ### 20.8 Routes 6b adds
 
 ```

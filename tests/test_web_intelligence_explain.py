@@ -372,9 +372,13 @@ def test_yes_sends_it_and_the_reply_never_quotes_it(addon, models, cards):
     models.explanation = f"It reads {MARK} and doubles it. {SECRET}"
     reply = answer("yes")
     assert len(models.syntheses) == 1 and MARK in models.syntheses[0]["prompt"]
-    assert reply.startswith(ex.EXPLAINED_PRIVATELY) and "app.js, line 12" in reply
+    assert reply.startswith(ex.EXPLAINED_PRIVATELY) and "line 12" in reply
+    # A file that is not public is not named aloud: the reply may be spoken by
+    # an online voice. Its name is on the private card.
+    assert "app.js" not in reply and ex.PRIVATE_FILE in reply
     assert MARK not in reply and FAKE_KEY not in reply
     assert MARK in cards.shown(wi.EXPLAIN_CARD)[0], "the explanation is not on the card"
+    assert "app.js" in cards.shown(wi.EXPLAIN_CARD)[0], "the name is on no card"
     assert private_output.session_has_private()
     assert private_output.kept_out_of_history()
     assert held() is None
@@ -385,7 +389,9 @@ def test_no_sends_nothing_and_says_where(addon, models, cards, text):
     _arm(addon, models, cards)
     reply = answer(text)
     assert models.syntheses == []
-    assert reply.startswith(ex.NOT_SENT) and "app.js, line 12" in reply
+    assert reply.startswith(ex.NOT_SENT) and "line 12" in reply
+    assert "app.js" not in reply and ex.PRIVATE_FILE in reply
+    assert "app.js" in cards.shown(wi.DETAILS_CARD)[-1], "the name is on no card"
     assert MARK not in reply
     assert held() is None and not cards.is_open(wi.SNIPPETS_CARD)
     assert private_output.kept_out_of_history()
@@ -1003,6 +1009,44 @@ def test_terms_already_searched_for_are_not_searched_again(addon, models, cards)
     models.terms = [['{"terms": ["costOne"]}'], ['{"terms": ["costOne", "costTwo"]}']]
     explain()
     assert conn.searched()[:2] == [["costOne"], ["costTwo"]]
+
+
+@pytest.mark.parametrize("public", [True, False])
+def test_where_names_only_a_public_file_aloud(public):
+    p = gate.place(session._search_result(result(public=public)))
+    assert p.public is public
+    said = ex.where((p,))
+    assert ("app.js" in said) is public, said
+    assert "line 12" in said
+    assert (ex.PRIVATE_FILE in said) is not public
+
+
+def test_a_place_is_not_public_unless_the_add_on_said_exactly_true():
+    for value in (None, "true", 1, False):
+        raw = result()
+        raw["public"] = value
+        assert gate.place(session._search_result(raw)).public is False, value
+        # And gate.place on its own, handed a value that is not True.
+        checked = session._search_result(result())
+        assert gate.place({**checked, "public": value}).public is False, value
+    assert gate.Place(name="a.js", line=1, column=1, snippet="x", reason=None).public is False
+
+
+def test_a_question_is_cut_before_it_is_scrubbed():
+    """The scrub has a slow shape (`-a.-a.`), quadratic in what it is given;
+    the question is cut to its length first, so a long one costs no more
+    than a short one."""
+    long = "-a." * 20_000
+    start = time.perf_counter()
+    q = ex.clean_question(long)
+    took = time.perf_counter() - start
+    assert took < 0.5, f"{took:.2f}s"
+    assert len(q) <= ex.QUESTION_CHARS
+
+
+def test_a_cut_question_still_has_no_address():
+    q = ex.clean_question("why " + "x" * (ex.QUESTION_CHARS - 20) + " https://evil.example/k?t=S")
+    assert "evil" not in q and "t=S" not in q
 
 
 def test_an_explaining_model_that_cannot_be_reached_says_so(addon, models, cards):

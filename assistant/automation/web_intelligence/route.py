@@ -9,6 +9,11 @@ something is worked out, points at what is in front of the person or names the
 feature, is one request, and the add-on answers. Everything else goes to the
 classifier as before. Taking a sentence grants nothing: the intent still passes
 the same gates as any other.
+
+**Only for the person at this machine.** Whether a sentence is taken says
+whether a watch is running, or a record of what was sent is held. A paired
+device must not learn either, so for a turn from anywhere else nothing is
+taken and nothing is asked: the sentence goes where it would without this file.
 """
 
 from __future__ import annotations
@@ -53,9 +58,12 @@ _FORGET_SENT_RE = re.compile(
 )
 
 
-def forgets_sent(text: object) -> bool:
-    """"Forget what you sent", while a record of what was sent is held. The
-    memory rules read it as a fact to delete; with nothing held, they may."""
+def forgets_sent(text: object, *, at_this_machine: bool) -> bool:
+    """"Forget what you sent", while a record of what was sent is held, said
+    at this machine. The memory rules read it as a fact to delete; with
+    nothing held, or from elsewhere, they may."""
+    if at_this_machine is not True:
+        return False
     return (isinstance(text, str) and bool(_FORGET_SENT_RE.match(text))
             and sent.current() is not None)
 
@@ -65,8 +73,11 @@ def asks(text: object) -> bool:
     return isinstance(text, str) and bool(_ASKS_RE.search(text))
 
 
-async def claims(text: object) -> bool:
-    """Should this sentence go to `web_intelligence` as a question?"""
+async def claims(text: object, *, at_this_machine: bool) -> bool:
+    """Should this sentence go to `web_intelligence` as a question? Never for
+    a turn that is not at this machine, and then the add-on is not asked."""
+    if at_this_machine is not True:
+        return False
     if not asks(text) or len(text) > MAX_QUESTION or "\n" in text:
         return False
     named = bool(_NAMED_RE.search(text))
