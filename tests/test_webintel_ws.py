@@ -689,6 +689,93 @@ def test_a_client_that_never_proves_is_closed(monkeypatch):
     assert sock.closed and ws.current_connection() is None
 
 
+class _Scripted:
+    """A socket that says `frames` in turn, then nothing, ever. Counts what
+    json.loads was handed, so an oversized frame can be shown never parsed."""
+
+    headers = {"origin": GOOD_ORIGIN}
+
+    def __init__(self, frames):
+        self.sent, self.closed, self.frames = [], False, list(frames)
+
+    async def accept(self):
+        pass
+
+    async def receive_text(self):
+        if self.frames:
+            return self.frames.pop(0)
+        await asyncio.Event().wait()
+
+    async def send_text(self, text):
+        self.sent.append(json.loads(text))
+
+    async def close(self, code=1000):
+        self.closed = True
+
+
+def _parsed_sizes(monkeypatch):
+    seen = []
+    real = ws.json.loads
+
+    def loads(text, *a, **k):
+        seen.append(len(text))
+        return real(text, *a, **k)
+
+    monkeypatch.setattr(ws.json, "loads", loads)
+    return seen
+
+
+def test_a_client_that_never_says_hello_is_closed(monkeypatch):
+    """The first frame is waited for no longer than the proof is."""
+    ws.mint_token()
+    monkeypatch.setattr(ws, "PROOF_TIMEOUT_S", 0.2)
+    sock = _Scripted([])
+    asyncio.run(asyncio.wait_for(ws.serve_session(sock), 5))
+    assert sock.closed and sock.sent == [] and ws.current_connection() is None
+
+
+def test_an_oversized_hello_is_closed_unparsed(monkeypatch):
+    ws.mint_token()
+    seen = _parsed_sizes(monkeypatch)
+    big = json.dumps({**hello(), "pad": "x" * (ws.PRE_AUTH_FRAME_BYTES + 1)})
+    sock = _Scripted([big])
+    asyncio.run(asyncio.wait_for(ws.serve_session(sock), 5))
+    assert sock.closed and sock.sent == [], "a challenge went to an oversized hello"
+    assert all(n <= ws.PRE_AUTH_FRAME_BYTES for n in seen), "it was parsed"
+
+
+def test_an_oversized_proof_is_closed_unparsed(monkeypatch):
+    token = ws.mint_token()
+    seen = _parsed_sizes(monkeypatch)
+    first = hello()
+    big = json.dumps({"type": proto.Frame.PROOF, "proof": "0" * 64,
+                      "pad": "x" * (ws.PRE_AUTH_FRAME_BYTES + 1)})
+    sock = _Scripted([json.dumps(first), big])
+    asyncio.run(asyncio.wait_for(ws.serve_session(sock), 5))
+    assert [f["type"] for f in sock.sent][:1] == [proto.Frame.CHALLENGE]
+    assert proto.Frame.WELCOME not in [f["type"] for f in sock.sent]
+    assert sock.closed and ws.current_connection() is None
+    assert all(n <= ws.PRE_AUTH_FRAME_BYTES for n in seen), "it was parsed"
+    del token
+
+
+def test_a_frame_of_many_byte_characters_is_measured_in_bytes(monkeypatch):
+    ws.mint_token()
+    seen = _parsed_sizes(monkeypatch)
+    chars = ws.PRE_AUTH_FRAME_BYTES // 3 + 10  # under the limit in characters, over in bytes
+    sock = _Scripted([json.dumps({**hello(), "pad": "\u20ac" * chars}, ensure_ascii=False)])
+    asyncio.run(asyncio.wait_for(ws.serve_session(sock), 5))
+    assert sock.closed and sock.sent == [] and seen == []
+
+
+def test_a_hello_of_ordinary_size_is_still_answered(monkeypatch):
+    ws.mint_token()
+    monkeypatch.setattr(ws, "PROOF_TIMEOUT_S", 0.2)
+    sock = _Scripted([json.dumps({**hello(), "extensionVersion": "x" * 500})])
+    asyncio.run(asyncio.wait_for(ws.serve_session(sock), 5))
+    assert [f["type"] for f in sock.sent][:1] == [proto.Frame.CHALLENGE]
+
+
 def test_a_version_1_add_on_is_refused_over_the_socket(tmp_path):
     token = ws.mint_token()
     reply = _handshake(_app(tmp_path), 8791, "/webintel", {

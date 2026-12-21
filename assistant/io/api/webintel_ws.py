@@ -122,9 +122,12 @@ def clear_token(home: Path | None = None) -> bool:
 # was down gets a hello with a random nonce and nothing more: it cannot make
 # TENKA's proof, so the add-on says nothing else and answers no request.
 
-#: How long a client that was challenged has to prove. It holds no slot while
-#: it thinks, but the socket is open.
+#: How long a client has to say hello, and once challenged, to prove. It holds
+#: no slot while it thinks, but the socket is open.
 PROOF_TIMEOUT_S = 10.0
+#: Before the proof, a frame is a hello or a proof: a few hundred bytes. Larger
+#: is refused before it is parsed.
+PRE_AUTH_FRAME_BYTES = 4096
 #: Of what a client sent, the most that is repeated in a reason or a log line.
 _SHOWN = 24
 
@@ -327,6 +330,22 @@ async def _refuse(websocket: WebSocket, verdict: HandshakeVerdict) -> None:
     await _close_quietly(websocket)
 
 
+class _FrameTooLarge(Exception):
+    """A frame before the proof, larger than any honest one."""
+
+
+async def _pre_auth_frame(websocket: WebSocket) -> Any:
+    """One frame from a client not yet proved: waited for no longer than
+    `PROOF_TIMEOUT_S`, and refused unparsed past `PRE_AUTH_FRAME_BYTES`.
+
+    The server below still reads a frame of up to its own limit before this
+    sees it; what this bounds is the waiting and the parsing."""
+    text = await asyncio.wait_for(websocket.receive_text(), PROOF_TIMEOUT_S)
+    if len(text) > PRE_AUTH_FRAME_BYTES or len(text.encode("utf-8")) > PRE_AUTH_FRAME_BYTES:
+        raise _FrameTooLarge(len(text))
+    return json.loads(text)
+
+
 async def serve_session(websocket: WebSocket) -> None:
     """Handshake one client and route its frames until it goes away.
 
@@ -335,7 +354,7 @@ async def serve_session(websocket: WebSocket) -> None:
     """
     await websocket.accept()
     try:
-        first = json.loads(await websocket.receive_text())
+        first = await _pre_auth_frame(websocket)
     except Exception as e:
         logger.warning(
             f"[WEBINTEL] first frame was unreadable ({type(e).__name__}); closing"
@@ -357,8 +376,7 @@ async def serve_session(websocket: WebSocket) -> None:
             "nonce": server_nonce,
             "proof": prove(token, proto.Proof.SERVER_LABEL, client_nonce, server_nonce),
         }))
-        answer = json.loads(await asyncio.wait_for(websocket.receive_text(),
-                                                   PROOF_TIMEOUT_S))
+        answer = await _pre_auth_frame(websocket)
     except asyncio.TimeoutError:
         await _refuse(websocket, HandshakeVerdict(
             False, proto.Err.UNAUTHORIZED, "no proof in time"))
