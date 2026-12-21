@@ -293,6 +293,8 @@ class Place:
     `name` is `None` when the file name is withheld. `reason` is `None` only
     when the piece may go to a model without asking. `snippet` is the piece
     as shown on a card: control characters made visible, nothing removed.
+    `public` is the add-on's own word that the file is public; anything else
+    is not, and a name of a file that is not public is never said aloud.
     """
 
     name: "str | None"
@@ -300,6 +302,7 @@ class Place:
     column: int
     snippet: str
     reason: "str | None"
+    public: bool = False
 
     @property
     def needs_yes(self) -> bool:
@@ -314,6 +317,7 @@ def place(result: dict) -> Place:
         column=result["column"],
         snippet=result["snippet"],
         reason=needs_approval(result),
+        public=result.get("public") is True,
     )
 
 

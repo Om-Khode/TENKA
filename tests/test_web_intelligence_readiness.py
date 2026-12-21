@@ -433,7 +433,9 @@ def test_without_the_notch_nothing_is_asked_and_nothing_sent(addon, models, card
     assert cards.shown(wi.SNIPPETS_CARD) == []
     assert models.syntheses == []
     assert wi.HELD_NOT_SHOWN in reply and wi.TURN_ON_NOTCH in reply
-    assert "app.js, line 12" in reply, "where it is still comes from the add-on"
+    assert "line 12" in reply, "where it is still comes from the add-on"
+    # Not public, and no card to put its name on: the name is said nowhere.
+    assert "app.js" not in reply and ex.PRIVATE_FILE in reply
     assert MARK not in reply and not _claims_a_card(reply)
     # The file name is page text: the turn stays out of model history.
     assert private_output.kept_out_of_history()
