@@ -335,15 +335,18 @@ MAX_FILE_NAME = 200
 #: `noneSkipped`): over the copy limit for one response, over the watch's own
 #: total (`watchFull`), binary, not UTF-8, and not all arrived.
 SKIP_KINDS = ("tooLarge", "watchFull", "binary", "notText", "unfinished")
-#: Why the add-on says a file is not public (`public_check.js`). Anything else
-#: is shown as "not public" and nothing more.
+#: Why the add-on says a file is not public (`public_check.js`
+#: `NOT_PUBLIC_REASONS`). Anything else is shown as "not public" and nothing
+#: more. Kept in step with the add-on: `tests/test_web_intelligence_reasons.py`
+#: here, `test/reasons.test.mjs` and its mirror `test/tenka_reasons.mjs` there.
 PUBLIC_REASONS = frozenset({
     "address not kept in full", "not a script or stylesheet",
     "no copy of it is held", "not a web address", "address has user info",
     "address has a query", "address has a long part",
     "address has a value in it", "local or private host",
     "loaded from a local or private address", "differs when fetched again",
-    "the watch has ended",
+    "the watch has ended", "host could not be resolved",
+    "could not be fetched again",
 })
 
 
