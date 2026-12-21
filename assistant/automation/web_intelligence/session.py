@@ -177,7 +177,9 @@ def _hosts(value: object) -> "tuple[tuple[str, ...], int]":
 
 def _watch(raw: dict) -> dict:
     state = raw.get("state")
-    if state not in WATCH_STATES:
+    # Text first: a list or a dict cannot be looked up in a set, and would
+    # raise here instead of being refused.
+    if not isinstance(state, str) or state not in WATCH_STATES:
         raise BadReply("watch state")
     granted, _ = _hosts(raw.get("grantedHosts"))
     missed, unshown = _hosts(raw.get("missedHosts"))
@@ -414,7 +416,10 @@ def _search_result(raw: object) -> "dict | None":
                         and len(raw["scanWindow"]) <= MAX_SCAN else None),
         "raw_snippet": raw.get("snippet"),
         "public": raw.get("public") is True,
-        "reason": reason if reason in PUBLIC_REASONS else None,
+        # Text first, for the reason `_watch` checks its state so: one result
+        # whose reason is a list must not end the whole search.
+        "reason": (reason if isinstance(reason, str) and reason in PUBLIC_REASONS
+                   else None),
     }
 
 

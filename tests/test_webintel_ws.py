@@ -249,6 +249,21 @@ def test_unregistering_a_stale_connection_leaves_the_newer_one():
     assert ws.current_connection() is new
 
 
+def test_a_connection_that_closed_without_unregistering_is_not_current():
+    """A socket that closed is not a connection, whatever the slot still
+    holds: no question is sent to it, and a newcomer is not refused for it."""
+    conn = _connection()
+    ws.register(conn)
+    try:
+        assert ws.current_connection() is conn and ws.is_occupied(), "control"
+        conn.close("socket dropped")
+        assert conn.connected is False
+        assert ws.current_connection() is None
+        assert ws.is_occupied() is False
+    finally:
+        ws.unregister(conn, "cleanup")
+
+
 def test_a_dead_incumbent_is_evicted():
     async def scenario():
         ws.register(_connection())

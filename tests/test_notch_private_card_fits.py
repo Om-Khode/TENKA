@@ -302,6 +302,33 @@ def test_a_card_shown_again_with_new_text_starts_at_its_top(notch):
     assert flick.property("contentY") == 300
 
 
+@pytest.mark.parametrize("change", [{"title": "Another"}, {"note": "Read it first."}])
+def test_the_same_card_with_a_new_title_or_note_starts_at_its_top(notch, change):
+    """New content, though the body is the same: it is read from the top."""
+    b, win, _ = notch
+    card = dict(card_id="webintel_snippets", kind="web_intelligence", title="One",
+                body=_pieces(10))
+    _show(b, **card)
+    flick = _item(win, "privateScroll")
+    flick.setProperty("contentY", 200)
+    pump()
+    assert flick.property("contentY") == 200, "control: the card did not scroll"
+    b.apply({"type": "secret", "forbidden_dirs": [], **card, **change})
+    pump()
+    assert flick.property("contentY") == 0
+
+
+def test_a_long_card_is_clipped_to_its_scroll_area(notch):
+    """Unclipped, the text scrolled out of view still draws over the rest of
+    the notch."""
+    b, win, _ = notch
+    _show(b, card_id="webintel_snippets", kind="web_intelligence",
+          title="Pieces", body=_pieces(10))
+    flick = _item(win, "privateScroll")
+    assert flick.property("contentHeight") > flick.height(), "nothing to clip"
+    assert flick.property("clip") is True
+
+
 # ─── The other private cards, as before ──────────────────────────────────────
 
 def test_recovery_words_fit_without_scrolling(notch, tmp_path):

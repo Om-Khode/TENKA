@@ -1,7 +1,8 @@
 """Questions about the watched tab reach `web_intelligence` without the classifier.
 
 The sentences in `TAKEN` are the ones a live test sent to web search, to a page
-fetch and to setup. No model, no socket, no desktop.
+fetch and to setup. The last section sends sentences through a real turn in
+`main.py`, with its edges stubbed. No model, no socket, no desktop.
 
 Run with:  py -3.11 -m pytest tests/test_web_intelligence_route.py -v
 """
@@ -140,3 +141,108 @@ def test_the_memory_rules_are_asked_after_the_forget_check():
     src = (_ROOT / "assistant" / "main.py").read_text(encoding="utf-8")
     assert (src.index("_webintel_route.forgets_sent(")
             < src.index("regex_router.pre_route(intent_input)"))
+
+
+# ─── through a real turn: main.py's routing, not only its order ──────────────
+#
+# The two text checks above pin statement order. These send the sentence
+# through `process_text_from_queue` (edges stubbed: `test_6a5_predispatch_gate`'s
+# harness) and read what reached which handler. `get_time` stands in for any
+# other route -- the classifier's answer, or a regex rule such as the memory
+# rules that "forget what you sent" would otherwise reach.
+
+from tests.test_6a5_predispatch_gate import turn  # noqa: E402,F401
+from tests.test_web_intelligence_live_turn import handler  # noqa: E402,F401
+
+
+@pytest.fixture
+def elsewhere(monkeypatch):
+    """The stand-in route's handler, recording what reached it."""
+    from assistant.actions.registry import tool_registry
+    calls: list = []
+
+    async def _record(params, llm_response="", bridge=None, **kw):
+        calls.append(params)
+        return "it is noon"
+
+    monkeypatch.setitem(tool_registry._entries, "get_time", _record)
+    return calls
+
+
+async def _say(monkeypatch, text, *, claims, regex=None):
+    import assistant.actions as actions
+    from assistant import main as m
+    from assistant.intent import IntentResult
+
+    async def _detect(*a, **k):
+        return IntentResult(intent="get_time", response="", params={"via": "classifier"})
+
+    async def _claims(t):
+        return claims
+
+    monkeypatch.setattr(m, "detect_intent", _detect)
+    monkeypatch.setattr(
+        m.regex_router, "pre_route",
+        lambda t: (IntentResult(intent="get_time", response="", params={"via": regex})
+                   if regex else None))
+    monkeypatch.setattr(route, "claims", _claims)
+
+    class _Bridge:
+        async def send_command(self, *a, **k):
+            pass
+
+        async def send_thought(self, *a, **k):
+            pass
+
+    await asyncio.wait_for(m.process_text_from_queue(
+        "stt", text, _Bridge(), grants=actions.LOCAL_GRANTS,
+        principal=actions.LOCAL_PRINCIPAL, raise_context=actions.LOCAL_RAISE_CONTEXT,
+        at_this_machine=True), 30)
+
+
+QUESTION = "why does the upgrade cost go up on this page"
+
+
+@pytest.mark.asyncio
+async def test_a_claimed_question_reaches_the_handler_as_explain_with_its_words(
+        turn, monkeypatch, handler, elsewhere):
+    await _say(monkeypatch, QUESTION, claims=True)
+    assert [c["params"] for c in handler] == [{"mode": "explain", "question": QUESTION}]
+    assert elsewhere == [], "the classifier was asked as well"
+
+
+@pytest.mark.asyncio
+async def test_an_unclaimed_sentence_is_left_to_the_classifier(
+        turn, monkeypatch, handler, elsewhere):
+    await _say(monkeypatch, "what time is it", claims=False)
+    assert handler == []
+    assert elsewhere == [{"via": "classifier"}], "control: the turn never dispatched"
+
+
+@pytest.mark.asyncio
+async def test_a_claim_never_overrides_a_regex_route(turn, monkeypatch, handler, elsewhere):
+    await _say(monkeypatch, QUESTION, claims=True, regex="rule")
+    assert handler == []
+    assert elsewhere == [{"via": "rule"}]
+
+
+@pytest.mark.asyncio
+async def test_forgetting_what_was_sent_reaches_the_handler_before_the_memory_rules(
+        turn, monkeypatch, handler, elsewhere):
+    sent = route.sent
+    sent.remember("q", 1.0, (sent.SentPiece("text", None),))
+    try:
+        await _say(monkeypatch, "forget what you sent", claims=False, regex="memory")
+    finally:
+        sent.drop()
+    assert [c["params"] for c in handler] == [{"mode": "forget_sent"}]
+    assert elsewhere == [], "the memory rules took it"
+
+
+@pytest.mark.asyncio
+async def test_with_nothing_sent_forgetting_is_the_memory_rules_again(
+        turn, monkeypatch, handler, elsewhere):
+    route.sent.drop()
+    await _say(monkeypatch, "forget what you sent", claims=False, regex="memory")
+    assert handler == []
+    assert elsewhere == [{"via": "memory"}]

@@ -107,8 +107,9 @@ def _p(pattern: str) -> "re.Pattern[str]":
 #: (`_every_match`).
 _PATTERNS: "tuple[re.Pattern[str], ...]" = (
     # A scheme, and the whole run of scheme characters before it: tried only
-    # where such a run starts, and read once (possessive), so a long
-    # `a.a.a...` costs one pass, not one per dot.
+    # where such a run starts (the look-behind), so a long `a.a.a...` costs
+    # one pass, not one per dot. The possessive `++` changes nothing
+    # measurable on top of that (task 10c, C43); it stays as a second guard.
     _p(rf"(?<![a-z0-9+.\-])[a-z0-9+.\-]++:{_SL}{_SL}[^\s\"'`<>)\]]*"),
     # The same, with a bracketed IPv6 host (`http://[::1]/x`).
     _p(rf"(?<![a-z0-9+.\-])[a-z0-9+.\-]++:{_SL}{_SL}{_V6}[^\s\"'`<>)\]]*"),

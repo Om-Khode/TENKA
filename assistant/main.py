@@ -4176,6 +4176,27 @@ async def _on_wake_word_detected(bridge: UnityBridge):
 
 # ─── Main ────────────────────────────────────────────────────────────────────
 
+def _snapshot_turns(session_id: str) -> list[dict]:
+    """The session's turns, oldest first, for the snapshot saved at shutdown.
+
+    Page-derived turns never reach the summarizer (V26). A refused turn is
+    read, with its mark: the summarizer leaves it out itself (KI-28)."""
+    rows = memory._get_repo()._db.fetchall(
+        "SELECT user_input, response, session_id, security_skip "
+        "FROM conversations WHERE session_id = ? AND page_derived = 0 "
+        "ORDER BY id ASC",
+        (session_id,),
+    )
+    return [
+        {
+            "user_input": r["user_input"],
+            "response": r["response"],
+            "security_skip": bool(r["security_skip"]),
+        }
+        for r in rows
+    ]
+
+
 
 async def async_main():
     """Main async entry point."""
@@ -4638,22 +4659,8 @@ async def async_main():
         try:
             sid = session_mod.get_current_session_id()
             if sid:
-                rows = memory._get_repo()._db.fetchall(
-                    "SELECT user_input, response, session_id, security_skip "
-                    # Page-derived turns never reach the summarizer (V26).
-                    "FROM conversations WHERE session_id = ? AND page_derived = 0 "
-                    "ORDER BY id ASC",
-                    (sid,),
-                )
-                if rows:
-                    turns = [
-                        {
-                            "user_input": r["user_input"],
-                            "response": r["response"],
-                            "security_skip": bool(r["security_skip"]),
-                        }
-                        for r in rows
-                    ]
+                turns = _snapshot_turns(sid)
+                if turns:
                     await session_mod.save_snapshot(turns)
         except Exception as e:
             logger.debug(f"[SESSION] Shutdown snapshot failed (non-critical): {e}")
