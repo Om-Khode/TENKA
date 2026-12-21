@@ -30,6 +30,9 @@ import logging
 
 from .. import config
 from ..core import sensitive_input
+# A turn whose reply carries page text is never traced with its payload: the
+# reply reaches the bridge as a thought bubble (`core/private_output.py`).
+from ..core.private_output import kept_out_of_history, loggable_reply
 
 logger = logging.getLogger("bridge")
 
@@ -183,7 +186,8 @@ class UnityBridge:
         log_payload=False traces the action name only — for payloads that
         must never be written to debug.log.
         """
-        traced = message if log_payload else {"action": message.get("action"), "…": "redacted"}
+        traced = (message if log_payload and not kept_out_of_history()
+                  else {"action": message.get("action"), "…": "redacted"})
         async with self._command_lock:
             writer = self._command_writer
             if writer is None:
@@ -273,10 +277,11 @@ class NullBridge:
         return
 
     async def send_command(self, action: str, _log_payload: bool = True, **kwargs):
-        logger.debug(f"[null-bridge] drop: {action} {kwargs if _log_payload else '…redacted…'}")
+        shown = kwargs if _log_payload and not kept_out_of_history() else "…redacted…"
+        logger.debug(f"[null-bridge] drop: {action} {shown}")
 
     async def send_thought(self, state: str, text: str = ""):
-        logger.debug(f"[null-bridge] thought:{state} {text}")
+        logger.debug(f"[null-bridge] thought:{state} {loggable_reply(text)}")
 
     async def send_keyboard(self, visible: bool):
         return

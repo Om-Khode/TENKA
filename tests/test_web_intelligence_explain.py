@@ -229,6 +229,11 @@ def cards(monkeypatch):
 
     bus = _Bus()
     monkeypatch.setattr(bus_mod, "ui_bus", bus)
+    # One bus, as in production: `pending` closes a question's attached card
+    # on the bus it imported at start-up, so it must be this one too, or a
+    # close made there is never seen here.
+    import assistant.pending as pending_mod
+    monkeypatch.setattr(pending_mod, "_ui_bus", bus)
     return bus
 
 
@@ -355,6 +360,10 @@ def _arm(addon, models, cards, **kw):
     conn = addon(searches=[found(result(public=False))], **kw)
     assert explain() == ex.NEEDS_YES and held() is not None
     assert models.syntheses == []
+    # Open now, so a later "it is not open" is evidence that something closed
+    # it. (`wi.SNIPPETS_CARD in cards.closed` is not: every question closes
+    # that id before it asks, so it was always in the list.)
+    assert cards.is_open(wi.SNIPPETS_CARD), "the pieces card never opened"
     return conn
 
 
@@ -378,7 +387,7 @@ def test_no_sends_nothing_and_says_where(addon, models, cards, text):
     assert models.syntheses == []
     assert reply.startswith(ex.NOT_SENT) and "app.js, line 12" in reply
     assert MARK not in reply
-    assert held() is None and wi.SNIPPETS_CARD in cards.closed
+    assert held() is None and not cards.is_open(wi.SNIPPETS_CARD)
     assert private_output.kept_out_of_history()
     assert not private_output.session_has_private()
 
@@ -409,7 +418,7 @@ def test_anything_but_a_plain_answer_sends_nothing_and_lets_the_turn_go_on(
     _arm(addon, models, cards)
     assert answer(text) is None
     assert models.syntheses == []
-    assert held() is None and wi.SNIPPETS_CARD in cards.closed
+    assert held() is None and not cards.is_open(wi.SNIPPETS_CARD)
 
 
 @pytest.mark.parametrize("text", ["yes", "Yes, please.", "okay", "go ahead", "sure"])
@@ -464,7 +473,7 @@ def test_a_yes_after_the_watch_ended_or_was_replaced_sends_nothing(
 def test_stop_drops_what_was_held(addon, models, cards):
     _arm(addon, models, cards)
     run(wi.handle_web_intelligence({"mode": "stop"}))
-    assert held() is None and wi.SNIPPETS_CARD in cards.closed
+    assert held() is None and not cards.is_open(wi.SNIPPETS_CARD)
     assert answer("yes") is None
     assert models.syntheses == []
 
@@ -474,6 +483,79 @@ def test_stop_drops_it_even_when_nothing_is_being_watched(addon, models, cards):
     conn.status = [watch("idle")]
     run(wi.handle_web_intelligence({"mode": "stop"}))
     assert held() is None
+
+
+@pytest.mark.parametrize("reply", ["yes", "no", "Yes?", "okay open youtube"])
+def test_any_answer_takes_the_pieces_off_the_screen(addon, models, cards, reply):
+    """The pieces are page text the person was asked about; once the question
+    is answered -- whichever way -- they are not left on a card."""
+    _arm(addon, models, cards)
+    answer(reply)
+    assert not cards.is_open(wi.SNIPPETS_CARD), "the pieces are still on a card"
+
+
+def test_a_new_question_that_needs_no_yes_ends_the_one_waiting(addon, models, cards):
+    """Otherwise a later "yes" would send the old question's pieces."""
+    addon(searches=[found(result(public=False)), found(result())])
+    assert explain() == ex.NEEDS_YES and held() is not None
+    explain("where is the second thing set")
+    assert len(models.syntheses) == 1
+    assert held() is None, "the first question is still waiting for a yes"
+    assert not cards.is_open(wi.SNIPPETS_CARD)
+    assert answer("yes") is None
+    assert len(models.syntheses) == 1, "a yes sent the old pieces"
+
+
+def test_a_question_held_by_another_principal_is_neither_replaced_nor_shown(
+        addon, models, cards):
+    """The arm is refused (`try_arm` applies the owner check): the other
+    question stays, nothing is asked, and no pieces go on a card."""
+    state = actions.pending_web_snippet
+    theirs = object()
+    state.set(theirs, principal="device:other")
+    try:
+        addon(searches=[found(result(public=False))])
+        assert explain() == wi.CANT_ASK_NOW
+        assert state.owned_by("device:other") and state.payload is theirs, \
+            "the other principal's question was replaced"
+        assert cards.shown(wi.SNIPPETS_CARD) == []
+        assert models.syntheses == []
+    finally:
+        state._payload = None
+        state._principal = None
+
+
+@pytest.mark.parametrize("failure", ["__LLM_UNAVAILABLE__", RuntimeError("provider down")],
+                         ids=["unavailable", "raised"])
+def test_a_model_that_fails_after_a_yes_still_marks_the_session_private(
+        addon, models, cards, failure):
+    """The piece left the PC before the model failed."""
+    _arm(addon, models, cards)
+    models.explanation = failure
+    reply = answer("yes")
+    assert len(models.syntheses) == 1
+    assert reply.startswith(ex.MODEL_DOWN)
+    assert private_output.session_has_private(), "a private piece was sent, unmarked"
+
+
+def test_an_unusable_explanation_after_a_yes_still_marks_the_session_private(
+        addon, models, cards):
+    _arm(addon, models, cards)
+    models.explanation = "NOT_FOUND"
+    reply = answer("yes")
+    assert len(models.syntheses) == 1
+    assert reply.startswith(ex.NO_EXPLANATION)
+    assert private_output.session_has_private(), "a private piece was sent, unmarked"
+
+
+def test_a_public_send_does_not_mark_the_session_private(addon, models, cards):
+    """The control for the two above: the mark follows the piece, not the
+    failure."""
+    addon(searches=[found(result())])
+    models.explanation = "__LLM_UNAVAILABLE__"
+    assert explain().startswith(ex.MODEL_DOWN)
+    assert len(models.syntheses) == 1
+    assert not private_output.session_has_private()
 
 
 # ─── who may say yes: through main.py's real pending loop ────────────────────
@@ -914,6 +996,103 @@ def test_a_model_that_cannot_be_reached_is_not_nothing_found(addon, models, card
     assert explain() == ex.MODEL_DOWN
 
 
+def test_terms_already_searched_for_are_not_searched_again(addon, models, cards):
+    """A later round repeats a term that found nothing: it is dropped, so the
+    round searches only what is new."""
+    conn = addon(searches=[NOTHING, NOTHING])
+    models.terms = [['{"terms": ["costOne"]}'], ['{"terms": ["costOne", "costTwo"]}']]
+    explain()
+    assert conn.searched()[:2] == [["costOne"], ["costTwo"]]
+
+
+def test_an_explaining_model_that_cannot_be_reached_says_so(addon, models, cards):
+    """Its sentinel is "the model is down", never an explanation, and never
+    "it doesn't explain it"."""
+    addon(searches=[found(result())])
+    models.explanation = "__LLM_UNAVAILABLE__"
+    reply = explain()
+    assert reply.startswith(ex.MODEL_DOWN) and "app.js, line 12" in reply
+    assert "__" not in reply
+
+
+def test_a_reply_cannot_set_an_emotion_tag_or_carry_a_sentinel():
+    out = ex.clean_explanation("[angry] __LLM_UNAVAILABLE__ " + EXPLANATION, ())
+    assert out == EXPLANATION
+
+
+def test_an_explanation_is_cut_at_its_limit():
+    """The limit written out, not read from the constant: a test that reads
+    the constant moves with it."""
+    out = ex.clean_explanation(" ".join([EXPLANATION] * 40), ())
+    assert out and EXPLANATION in out
+    assert len(out) <= 450
+    assert len(out) > 450 - len(EXPLANATION) - 2, "cut far shorter than the limit"
+
+
+# ─── the add-on's search results, as checked (`session._search_result`) ──────
+
+def _raw(**over):
+    r = {"fileName": "a.js", "type": "script", "line": 1, "column": 1,
+         "snippet": "x", "scanWindow": "x", "public": True, "reason": "public"}
+    r.update(over)
+    return r
+
+
+def test_a_well_formed_result_is_kept():
+    r = session._search_result(_raw())
+    assert r is not None and r["public"] is True and r["scan_window"] == "x"
+
+
+@pytest.mark.parametrize("public", ["true", "yes", "false", 1, 1.0, [1], {"a": 1}, None])
+def test_public_is_true_only_when_the_add_on_sent_exactly_true(public):
+    """The gate tests feed the gate; this is the coercion before it. Anything
+    but `true` itself is not public -- fail closed."""
+    assert session._search_result(_raw(public=public))["public"] is False
+
+
+@pytest.mark.parametrize("reason", [["public"], {"x": 1}, 7, "made up by a page"])
+def test_a_reason_the_add_on_does_not_give_is_not_kept(reason):
+    """Shown on the card beside the piece; only the add-on's own fixed
+    reasons. A value that cannot even be looked up is dropped too, not
+    raised: one bad field must not end the whole search."""
+    assert session._search_result(_raw(reason=reason))["reason"] is None
+
+
+def test_a_reason_the_add_on_gives_is_kept():
+    assert session._search_result(_raw(reason="address has a query"))["reason"] \
+        == "address has a query"
+
+
+def test_a_window_over_its_limit_cannot_be_checked():
+    r = session._search_result(_raw(scanWindow="x" * (session.MAX_SCAN + 1)))
+    assert r["scan_window"] is None
+    assert gate.needs_approval(r) and gate.NOT_CHECKABLE in gate.needs_approval(r)
+
+
+@pytest.mark.parametrize("over", [{"line": None}, {"line": 0}, {"line": True},
+                                  {"line": "3"}, {"column": 0}, {"column": None},
+                                  {"snippet": ""}, {"snippet": None}, {"snippet": 5}])
+def test_a_result_that_cannot_be_cited_or_shown_is_dropped(over):
+    assert session._search_result(_raw(**over)) is None
+
+
+def test_a_piece_over_its_limit_is_refused_not_cut():
+    """A piece that was cut is not the piece that was checked."""
+    assert session._search_result(_raw(snippet="x" * session.MAX_SNIPPET)) is not None
+    assert session._search_result(_raw(snippet="x" * (session.MAX_SNIPPET + 1))) is None
+
+
+@pytest.mark.parametrize("terms", [
+    [], ["ab"], ["x" * (session.TERM_MAX + 1)], "abc", [1, 2], None,
+    ["okay"] * (session.TERMS_MAX + 1),
+])
+def test_search_terms_the_add_on_would_refuse_are_never_sent(addon, terms):
+    conn = addon()
+    with pytest.raises(ValueError):
+        run(session.search(terms))
+    assert conn.calls == [], "the call was made anyway"
+
+
 # ─── ESC ─────────────────────────────────────────────────────────────────────
 
 def test_esc_stops_between_rounds(addon, models, cards):
@@ -936,6 +1115,22 @@ def test_esc_after_the_search_words_stops_before_the_search(addon, models, cards
     assert conn.searched() == [] and models.syntheses == []
 
 
+def test_esc_during_the_search_that_finds_something_sends_nothing(addon, models, cards):
+    """The search that finds something is the last await before the send; the
+    check just before the model call is the only one left on that path."""
+    from assistant.automation.web_intelligence import sent as sent_record
+    sent_record.drop()
+    conn = addon(searches=[found(result())])
+    conn.on_search = lambda: abort.request_abort("test")
+    try:
+        assert "stop" in explain().lower()
+        assert conn.searched(), "never searched -- the test proves nothing"
+        assert models.syntheses == []
+        assert sent_record.current() is None, "recorded as sent"
+    finally:
+        sent_record.drop()
+
+
 def test_esc_before_the_yes_is_acted_on_sends_nothing(addon, models, cards):
     _arm(addon, models, cards)
     abort.request_abort("test")
@@ -954,6 +1149,71 @@ def test_no_piece_and_no_address_is_logged(addon, models, cards, caplog):
     text = "\n".join(r.getMessage() for r in caplog.records)
     assert caplog.records, "nothing was logged -- the check proves nothing"
     assert MARK not in text and "ZQXURL" not in text and "shop.example" not in text
+
+
+def _response_log_calls():
+    """Every `logger.<level>(f"... Response: ...")` call in main.py."""
+    tree = ast.parse((_ROOT / "assistant" / "main.py").read_text(encoding="utf-8"))
+    calls = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and ast.unparse(node.func.value) == "logger" and node.args):
+            continue
+        text = "".join(n.value for n in ast.walk(node.args[0])
+                       if isinstance(n, ast.Constant) and isinstance(n.value, str))
+        if "Response: " in text:
+            calls.append(node)
+    return calls
+
+
+def _scrubbed(call: ast.Call) -> bool:
+    """Every value the line prints goes through `loggable_reply`."""
+    values = [n for n in ast.walk(call.args[0]) if isinstance(n, ast.FormattedValue)]
+    return bool(values) and all(
+        isinstance(v.value, ast.Call) and ast.unparse(v.value.func).endswith("loggable_reply")
+        for v in values)
+
+
+def test_every_response_log_line_in_main_prints_the_reply_through_the_scrub():
+    """Both of them -- the dispatch path and the streaming one. A turn kept
+    out of history is logged as a placeholder, whichever path it took."""
+    calls = _response_log_calls()
+    assert len(calls) >= 2, f"found {len(calls)} -- the check proves nothing"
+    bad = [ast.unparse(c) for c in calls if not _scrubbed(c)]
+    assert bad == []
+
+
+@pytest.mark.parametrize("planted", [
+    'logger.info(f"Response: {response_text}")',
+    "logger.info(f'Response: '\n            f'\"{response_text}\"')",
+    'logger.info(f"Response: {_private_output.loggable_reply(a)} {b}")',
+])
+def test_the_response_sweep_sees_an_unscrubbed_line(planted):
+    call = next(n for n in ast.walk(ast.parse(planted)) if isinstance(n, ast.Call))
+    assert ast.unparse(call.func) == "logger.info"
+    assert not _scrubbed(call)
+
+
+def test_the_avatar_bridge_never_traces_a_page_reply(caplog):
+    """The handler hands its reply to the bridge as a thought bubble, and
+    both bridges trace what they are given at DEBUG -- which `debug.log` keeps
+    whenever DEBUG reaches it. In a turn kept out of history, the trace
+    names the action only."""
+    from assistant.io.unity_bridge import NullBridge, UnityBridge
+    caplog.set_level(logging.DEBUG)
+
+    async def _send_all():
+        for bridge in (NullBridge(), UnityBridge()):
+            await bridge.send_thought("done", f"It reads {MARK}.")
+            await bridge.send_command("show_text", text=f"It reads {MARK}.")
+
+    run(_send_all())
+    assert MARK in caplog.text, "control: an ordinary turn is traced"
+    caplog.clear()
+    private_output.keep_out_of_history()          # the page turn
+    run(_send_all())
+    assert caplog.records, "nothing was traced -- the check proves nothing"
+    assert MARK not in caplog.text
 
 
 def test_a_turn_with_page_text_is_kept_out_but_a_status_turn_is_not(addon, models, cards):

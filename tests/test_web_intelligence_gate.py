@@ -91,6 +91,20 @@ def test_the_checked_field_names_are_judged_the_same_way():
     assert gate.needs_approval(checked) is None
 
 
+def test_a_piece_that_looks_secret_alone_asks_though_its_window_does_not():
+    """The other direction: cut out of a longer word, the piece starts at a
+    label (`password=`) that its window does not have at a word start. Only
+    the check of the piece itself holds it."""
+    value = "Zk9fQ2xVrT8mNp1Lw0"
+    window = "xmypassword=" + value
+    piece = "password=" + value
+    assert piece in window
+    assert gate.needs_approval(addon_result(snippet=window, scanWindow=window)) is None, \
+        "the window alone must be clean, or this test proves nothing"
+    reason = gate.needs_approval(addon_result(snippet=piece, scanWindow=window))
+    assert reason == gate.MAY_HOLD_SECRET
+
+
 def test_both_reasons_are_given_when_both_hold():
     reason = gate.needs_approval(addon_result(public=False,
                                               scanWindow=SECRET + PIECE))
@@ -116,6 +130,22 @@ def test_a_plain_name_is_kept():
 ])
 def test_a_name_that_is_not_plain_or_could_carry_a_secret_is_withheld(name):
     assert gate.shown_name(name) is None
+
+
+@pytest.mark.parametrize("name", ["evil.com", "www.evil.org", "cdn.shop.io/app.js",
+                                  "10.0.0.1/app.js"])
+def test_a_name_that_is_an_address_is_withheld(name):
+    """Plain enough for the name rule and clean for the secret check: only
+    the address check withholds it."""
+    from assistant.core.redact import redact_secrets_strict
+    assert gate._NAME.fullmatch(name), "the name rule would hold it"
+    assert redact_secrets_strict(name) == name, "the secret check would hold it"
+    assert gate.shown_name(name) is None
+
+
+@pytest.mark.parametrize("name", ["app.min.js", "main.chunk.css", "vendor-1a2b.js"])
+def test_an_ordinary_file_name_with_dots_is_kept(name):
+    assert gate.shown_name(name) == name
 
 
 @pytest.mark.parametrize("text", [
@@ -254,6 +284,24 @@ def test_ordinary_code_chains_and_module_paths_are_left_alone(code):
 ])
 def test_the_scrub_errs_toward_scrubbing(text, why):
     assert gate.ADDRESS in gate.without_addresses(text), why
+
+
+@pytest.mark.parametrize("text", ["see www.intranet now", "www.intranet",
+                                  'go("www.devbox")'])
+def test_a_www_name_with_no_known_top_level_domain_is_still_an_address(text):
+    """Only the `www.` rules find these: no listed TLD, no path, no port."""
+    assert gate.has_address(text)
+    out = gate.without_addresses(text)
+    assert gate.ADDRESS in out and "www." not in out, out
+
+
+@pytest.mark.parametrize("text", ["client.net(url)", "app.org.internal", "x.com.y",
+                                  "pkg.edu_tools"])
+def test_a_call_or_a_longer_dotted_name_is_not_a_bare_address(text):
+    """The bare-TLD rule stops where code goes on: a call after the name, or
+    a longer dotted name. Over-scrubbing these would cost the model the code."""
+    assert not gate.has_address(text)
+    assert gate.without_addresses(text) == text
 
 
 @pytest.mark.parametrize("text", [

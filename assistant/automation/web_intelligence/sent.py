@@ -70,7 +70,8 @@ def _now() -> float:
 
 def on_drop(callback: "Callable[[], None]") -> None:
     """Call `callback` whenever a record is dropped (to close its card).
-    Called outside the lock; an exception from it is the caller's own."""
+    Called outside the lock. An exception from it is swallowed: a card that
+    will not close must not stop the others, nor keep the text."""
     _on_drop.append(callback)
 
 

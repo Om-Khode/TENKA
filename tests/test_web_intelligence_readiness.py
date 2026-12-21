@@ -100,7 +100,7 @@ def test_an_answer_asked_as_a_question_sends_nothing(addon, models, cards, text)
     reply = answer(text)
     assert models.syntheses == [], f"{text!r} was taken as consent"
     assert reply == wi.ASKED_NOT_ANSWERED
-    assert held() is None and wi.SNIPPETS_CARD in cards.closed
+    assert held() is None and not cards.is_open(wi.SNIPPETS_CARD)
 
 
 @pytest.mark.parametrize("text", ["Yes.", "yes!", "Yes, please."])
@@ -279,6 +279,51 @@ def test_a_timer_that_wakes_early_waits_out_the_rest(addon, models, cards,
     while sent._record is not None and time.monotonic() < deadline:
         time.sleep(0.02)
     assert sent._record is None, "an early wake left the text held"
+
+
+def test_it_is_kept_no_longer_than_the_add_on_keeps_a_stopped_watch():
+    """Ten minutes, as `status_reply` tells the person. Written out: a test
+    that reads the constant moves with it."""
+    assert 0 < sent.TTL_S <= 10 * 60
+
+
+def test_a_newer_send_stops_the_older_record_s_timer(monkeypatch):
+    """Replaced, the old record's timer is cancelled -- not left counting
+    towards a drop of the newer record's card."""
+    import threading
+    made = []
+    real = threading.Timer
+
+    class _Timer(real):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            self.was_cancelled = False
+            made.append(self)
+
+        def cancel(self):
+            self.was_cancelled = True
+            super().cancel()
+
+    monkeypatch.setattr(threading, "Timer", _Timer)
+    sent.remember("a", 1.0, (sent.SentPiece("one", None),))
+    sent.remember("b", 1.0, (sent.SentPiece("two", None),))
+    assert len(made) == 2, "the timers were not the ones made here"
+    assert made[0].was_cancelled, "the older record's timer is still counting"
+    assert not made[1].was_cancelled
+    assert sent.current().question == "b"
+
+
+def test_a_card_that_will_not_close_does_not_stop_the_drop(monkeypatch):
+    """Every drop callback runs, and the text goes, even if one raises."""
+    calls = []
+
+    def _bad():
+        raise RuntimeError("card would not close")
+
+    monkeypatch.setattr(sent, "_on_drop", [_bad, lambda: calls.append(1)])
+    sent.remember("q", 1.0, (sent.SentPiece("text", None),))
+    assert sent.drop() is True
+    assert sent.current() is None and calls == [1]
 
 
 def test_it_is_held_in_memory_only():
@@ -492,7 +537,7 @@ def test_a_yes_sends_nothing_while_a_newer_private_card_covers_the_pieces(
     reply = answer("yes")
     assert models.syntheses == [] and sent.current() is None
     assert reply == wi.PIECES_NOT_IN_FRONT
-    assert held() is None and wi.SNIPPETS_CARD in cards.closed
+    assert held() is None and not cards.is_open(wi.SNIPPETS_CARD)
     assert MARK not in reply
 
 
@@ -538,6 +583,17 @@ def test_the_newest_private_card_is_in_front_even_when_opened_again():
     assert bus.private_on_top("b", "body b")
     bus.close_card("b", "done")
     assert not bus.private_on_top("b", "body b")
+
+
+def test_in_front_is_about_the_card_named_not_only_its_text():
+    """Two private cards showing the same text: only the newest is in front,
+    so a yes about the other sends nothing."""
+    from assistant.io.ui_bus import UiBus
+    bus = UiBus()
+    bus.secret("a", "k", "A", "same body", [])
+    bus.secret("b", "k", "B", "same body", [])
+    assert bus.private_on_top("b", "same body")
+    assert not bus.private_on_top("a", "same body")
 
 
 def test_the_yes_no_card_names_the_pieces_card_as_its_own(addon, models, cards,
@@ -781,6 +837,20 @@ def test_the_list_leaves_them_out_too(repo):
             for c in run(_runtime().conversations(at_this_machine=True))}
     assert set(here) == {"s0", "s1"}
     assert here["s1"].message_count == 2 and here["s1"].title == PAGE_Q
+
+
+@pytest.mark.parametrize("flag", [1, "True", "yes", object()])
+def test_the_session_list_shows_page_turns_only_for_exactly_true(repo, flag):
+    """The repository's own check, below the runtime's `here`: a truthy value
+    that is not True counts nothing a page wrote and titles nothing with it."""
+    def _s1(**kw):
+        return {s["session_id"]: s for s in repo.list_conversation_sessions(20, **kw)}
+
+    hidden = _s1(include_page_derived=flag)
+    assert set(hidden) == {"s1"} and hidden["s1"]["turn_count"] == 1
+    assert hidden["s1"]["last_input"] != PAGE_Q
+    shown = _s1(include_page_derived=True)
+    assert shown["s1"]["turn_count"] == 2 and "s0" in shown, "control"
 
 
 def _get_on(policy_name: str, path: str):

@@ -295,6 +295,48 @@ def test_the_crash_recovery_summary(repo, monkeypatch):
     assert REFUSED_Q not in repr(seen)
 
 
+def _row_id(db, user_input):
+    return db.fetchone("SELECT id FROM conversations WHERE user_input = ?",
+                       (user_input,))["id"]
+
+
+def test_the_graph_s_provenance_never_shows_a_page_turn(repo, monkeypatch):
+    """By behaviour, not only by the text sweep: an entity learned from a page
+    turn has no conversation to show; one from an ordinary turn has."""
+    from assistant import knowledge_graph as kg
+    _, db = repo
+
+    class _Repo:
+        _db = db
+
+    monkeypatch.setattr(kg, "_get_repo", lambda: _Repo)
+    ids = {}
+    for name, q in (("from-page", PAGE_Q), ("from-chat", PLAIN_Q)):
+        db.execute(
+            "INSERT INTO kg_entities (type, canonical_name, display_name, source, "
+            "created_at, updated_at, source_turn_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("thing", name, name, "chat", "t", "t", f"s1:{_row_id(db, q)}"))
+        ids[name] = db.fetchone("SELECT id FROM kg_entities WHERE canonical_name = ?",
+                                (name,))["id"]
+    db.commit()
+    page = kg.why_do_you_think_that(entity_id=ids["from-page"])
+    plain = kg.why_do_you_think_that(entity_id=ids["from-chat"])
+    assert plain and plain["conversation"]["user_input"] == PLAIN_Q, "control"
+    assert page is not None and page["conversation"] is None
+    _no_page(repr(page))
+
+
+def test_the_shutdown_snapshot_never_reads_a_page_turn(repo):
+    """By behaviour: what the shutdown snapshot hands the summarizer."""
+    from assistant import main as m
+    turns = m._snapshot_turns("s1")
+    assert turns and PLAIN_Q in repr(turns), "control: read nothing"
+    _no_page(repr(turns))
+    # A refused turn is still read here; the summarizer leaves it out by its
+    # own mark (KI-28), which this keeps.
+    assert any(t["security_skip"] for t in turns)
+
+
 def test_the_studio_transcript_shows_it_only_at_this_machine(repo):
     """The person's own transcript, read at this machine, still shows it; a
     read that does not say it is here leaves it out (the rest is
