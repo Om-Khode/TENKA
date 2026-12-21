@@ -296,7 +296,7 @@ def _notes(reply: "session.SearchReply | None") -> "tuple[str, ...]":
     if n:
         notes.append(f"{n} file{'s' if n != 1 else ''} couldn't be searched.")
     if reply.truncated or reply.unreadable:
-        notes.append("There were more matches than I could look at.")
+        notes.append("There were more matches than I used.")
     return tuple(notes)
 
 

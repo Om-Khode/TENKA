@@ -130,8 +130,8 @@ def _pieces(n: int) -> str:
     rows = []
     for i in range(n):
         text = (f"piece{i}-" + "abcdefghij" * 40)[:400]
-        rows.append(f"app.js, line {i + 1}, column 3  -- needs your yes: the file "
-                    f"isn't public\n{text}")
+        rows.append(f"column 3  -- needs your yes: the file isn't public\n"
+                    f"file: app.js, line {i + 1}\n{text}")
     return "\n\n".join(rows)
 
 

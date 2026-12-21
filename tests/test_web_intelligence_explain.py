@@ -45,7 +45,7 @@ if str(_ROOT) not in sys.path:
 import assistant.actions as actions  # noqa: E402
 from assistant.actions import web_intelligence as wi  # noqa: E402
 from assistant.automation.web_intelligence import explain as ex  # noqa: E402
-from assistant.automation.web_intelligence import gate, session  # noqa: E402
+from assistant.automation.web_intelligence import gate, sent, session  # noqa: E402
 from assistant.core import private_output  # noqa: E402
 from assistant.core import webintel_protocol as proto  # noqa: E402
 from assistant.core.abort import abort  # noqa: E402
@@ -382,6 +382,79 @@ def test_yes_sends_it_and_the_reply_never_quotes_it(addon, models, cards):
     assert private_output.session_has_private()
     assert private_output.kept_out_of_history()
     assert held() is None
+
+
+# A card the person approves is the text that is sent: the same function
+# (`gate.for_model`) on both, so an address the card shows is one the model gets.
+ADDRESS_IN_PIECE = "https://api.example/v1/cost?k=ZQXADDR"
+PIECE_WITH_ADDRESS = f"fetch('{ADDRESS_IN_PIECE}'); /* {MARK} */ return base * 2;"
+
+
+def three_pieces():
+    """No file name, an address in the text, and a public piece with neither:
+    one of each kind, in an order that puts no kind first or last."""
+    return found(
+        result(public=False, name=None, line=3, snippet=f"nameless {MARK}-A"),
+        result(public=False, name="b.js", line=40, snippet=PIECE_WITH_ADDRESS),
+        result(public=True, name="c.js", line=7, snippet=f"public {MARK}-C"))
+
+
+def card_for(places, texts):
+    """The whole card, written out from the rule and not by `_places_card`: for
+    each piece its column and, if it needs a yes, why; then the text as sent."""
+    rows = []
+    for p, text in zip(places, texts, strict=True):
+        head = f"column {p.column}"
+        if p.reason:
+            head += f"  -- needs your yes: {p.reason}"
+        rows.append(f"{head}\n{text}")
+    return "\n\n".join(rows)
+
+
+def _no_raw_address(text):
+    for part in (ADDRESS_IN_PIECE, "api.example", "ZQXADDR"):
+        assert part not in text, f"{part!r} is on the card"
+    assert gate.ADDRESS in text
+
+
+def test_the_card_is_each_piece_exactly_as_the_model_gets_it(addon, models, cards):
+    sent.drop()
+    addon(searches=[three_pieces()])
+    assert explain() == ex.NEEDS_YES
+    places = held().places
+    assert len(places) == 3 and places[0].name is None and places[2].reason is None
+    card = cards.shown(wi.SNIPPETS_CARD)[0]
+    _no_raw_address(card)
+    answer("yes")
+    try:
+        record = sent.current()
+        assert record is not None and len(record.pieces) == 3, "nothing was sent"
+        texts = [piece.text for piece in record.pieces]
+        # Every piece, not the last one only: the whole card, from the sent texts.
+        assert card == card_for(places, texts)
+        assert "(name withheld)" in texts[0] and gate.ADDRESS in texts[1]
+        assert all(text in models.syntheses[0]["prompt"] for text in texts)
+        # The file and line are in the sent text, and the header does not say them twice.
+        assert card.count("b.js") == 1 and card.count("line 40") == 1
+    finally:
+        sent.drop()
+
+
+def test_every_card_that_shows_pieces_shows_them_as_sent(addon, models, cards):
+    sent.drop()
+    addon(searches=[three_pieces()])
+    assert explain() == ex.NEEDS_YES
+    places = held().places
+    expected = card_for(places, [gate.for_model(p) for p in places])
+    answer("no")
+    assert cards.shown(wi.DETAILS_CARD)[-1] == expected
+    addon(searches=[three_pieces()])
+    assert explain() == ex.NEEDS_YES
+    answer("yes")
+    try:
+        assert cards.shown(wi.EXPLAIN_CARD)[0] == EXPLANATION + "\n\n" + expected
+    finally:
+        sent.drop()
 
 
 @pytest.mark.parametrize("text", ["no", "No.", "nope", "no thanks", "cancel"])
@@ -972,7 +1045,8 @@ def test_skipped_files_and_cut_results_are_said(addon, models, cards):
                                    "unfinished": 0})])
     reply = explain()
     assert "3 files couldn't be searched." in reply
-    assert "more matches than I could look at" in reply
+    assert "more matches than I used" in reply
+    assert "could look at" not in reply
 
 
 def test_skipped_files_are_said_when_nothing_was_found(addon, models, cards):

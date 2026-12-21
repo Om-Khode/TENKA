@@ -369,13 +369,22 @@ def _question(params, llm_response) -> str:
 
 
 def _places_card(places) -> str:
+    """The pieces as the person reads them: for each, a header (the column, and
+    why it needs a yes -- neither is in the sent text), then exactly the text
+    `gate.for_model` gives for it. That is the function the model's prompt and
+    the record of what was sent use too, so what is approved is what is sent,
+    addresses replaced and all, and the file and line are said once, in it.
+
+    The card text equals what is sent except for one thing: on its way to the
+    model `core/fence.py _neutralise` escapes a fence-shaped tag inside a piece
+    (a page cannot spell the delimiters), which the card does not show."""
+    from ..automation.web_intelligence import gate
     rows = []
     for p in places:
-        name = p.name or "(file name kept back)"
-        head = f"{name}, line {p.line}, column {p.column}"
+        head = f"column {p.column}"
         if p.reason:
             head += f"  -- needs your yes: {p.reason}"
-        rows.append(f"{head}\n{p.snippet}")
+        rows.append(f"{head}\n{gate.for_model(p)}")
     return "\n\n".join(rows)
 
 
