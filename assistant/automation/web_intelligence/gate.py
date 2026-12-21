@@ -51,6 +51,10 @@ ADDRESS = "[address]"
 #     them (`https:\/\/x.io\/p`, `"\/api\/v2"`);
 #   - a dotted host followed by a path that starts with a letter, or by a
 #     port (`api.example.com/v1`, `printer.local:631`), in any case;
+#   - a dotted host followed by any path, a digit first too, where a string
+#     or an attribute value starts (`"api.example.io/2.0/users"`,
+#     `src="cdn.example.io/3.6.0/lib.js"`, `href=git.corp.internal/1234`);
+#   - a host under a top-level domain in punycode (`xn--p1ai`), anywhere;
 #   - a dotless host with a port and a path (`localhost:8080/api`), where it
 #     starts text, a word, a string or an argument -- not after `{` or `,`,
 #     where minified code writes `{w:100/e}`; with no path, only `localhost`
@@ -85,6 +89,10 @@ _CODE_END = r"(?=$|[\s;)}\]])"
 _CONSTANT_AT = (rf"(?-i:[A-Za-z][A-Za-z0-9]*\.[A-Z]{{2,24}}){_SL}"
                 rf"[a-z_$][\w$]*{_CODE_END}")
 _TERNARY_AT = rf"(?<=\?)[a-z0-9\-]+\.[a-z]{{2,24}}:\d{{2,5}}{_CODE_END}"
+# Where a string or an attribute value starts: a quote, or an attribute or a
+# CSS function that holds an address. Each a fixed-width look-behind.
+_VALUE_AT = (r"(?:(?<=[\"'`])|(?<=\bsrc=)|(?<=\bhref=)|(?<=\baction=)"
+             r"|(?<=\bposter=)|(?<=\bsrcset=)|(?<=\burl\())")
 
 
 def _p(pattern: str) -> "re.Pattern[str]":
@@ -130,6 +138,17 @@ _PATTERNS: "tuple[re.Pattern[str], ...]" = (
     _p(rf"{_V6}(?::\d{{2,5}}\b|{_SL}){_TAIL}"),
     # A bare name under a generic top-level domain.
     _p(rf"(?<![\w.@/])(?:[a-z0-9\-]+\.)+{_TLDS}\b(?![.\w(])"),
+    # A dotted host with any path where a string or an attribute value starts
+    # (`"api.example.io/2.0/users"`, `src=cdn.example.io/3.6.0/lib.js`,
+    # `url(cdn.example.io/3/x.png)`): code divides by a number
+    # (`a.length/2`), but not at the start of a string. Tried only right
+    # after a quote or one of those few openings, so each try runs to the
+    # next stop character at most.
+    _p(rf"{_VALUE_AT}{_HOST}{_SL}{_TAIL}"),
+    # A host under a top-level domain in punycode (`xn--p1ai`), with all that
+    # follows it: no code names a property `xn--`. Tried only where a run of
+    # name characters starts, so a long run costs one pass.
+    _p(rf"(?<![\w.@/\-])(?:[a-z0-9](?:[a-z0-9\-]*[a-z0-9])?\.)+xn--[a-z0-9\-]+{_TAIL}"),
 )
 _STOP = "\t\n\v\f\r \"'`<>)]"
 #: The two with an IPv6 address in them, which takes a `]`.
