@@ -1124,3 +1124,113 @@ since "on" as often names a website.
 **Shape of a fix:** ask Windows whether the window the step went to still exists before judging the step from a screenshot.
 
 **Status:** fixed for native click and key steps. Live run 2026-12-17: the window closed and the reply said so. The vision loop's own replies are unchanged.
+
+---
+
+## KI-81: Saying "stop watching" can replace the Drover token
+
+**Priority:** Medium
+**Discovered:** 2026-12-18, live test of Web Intelligence
+
+**Symptom:** the classifier sent "stop watching" to the browser-extension setup handler with a mode it does not know. Nothing was stopped, and the browser add-on's connection token was replaced, which disconnected it.
+
+**Root cause:** `browser_extension_setup` treats every mode it does not recognise as "set up", and setting up mints a new token. The phrase was never meant for that handler; Web Intelligence's own "stop" mode is the one that stops a watch.
+
+**Shape of a fix:** an unknown mode answers without minting, and the phrase routes to Web Intelligence's stop mode.
+
+**Status:** open. Deferred by the person on 2026-12-18 while the rest of the work went on. The add-on's own Stop button is unaffected.
+
+---
+
+## KI-82: A script run reported a change it never made
+
+**Priority:** Medium
+**Discovered:** 2026-12-18, live test of Web Intelligence
+
+**Symptom:** asked to change a value in a page's code, the code executor ran a script that only read facts about the machine, and the reply said the change was made.
+
+**Root cause:** the reply was written from the request, not from what the run did. The rule in `automation/outcome.py` (a reply may claim only effects the run shows) does not cover this path.
+
+**Shape of a fix:** build the reply for this intent from the list of what the run did, as the other paths do, and say plainly when nothing was changed. Web Intelligence itself only reads; it has no way to change a page at this stage.
+
+**Status:** open. Deferred by the person on 2026-12-18.
+
+---
+
+## KI-83: Explaining a page can stop after one search round and miss the function
+
+**Priority:** Low
+**Discovered:** 2026-12-18, live test of Web Intelligence
+
+**Symptom:** asked where a page calculates a cost, the explanation found where the purchase was made but not the formula.
+
+**Root cause:** the explain step asks the model for search terms once, searches, and answers from what that round found.
+
+**Shape of a fix:** allow a bounded second round driven by what the first one found, within the same limits on pieces sent.
+
+**Status:** open.
+
+---
+
+## KI-84: The file-handling context hint passes web replies on unfenced
+
+**Priority:** Low
+**Discovered:** 2026-12-17, review of Web Intelligence
+
+**Symptom:** replies built from a web search or a fetched page can reach a later prompt through the file-handling context hint without the untrusted-text fence.
+
+**Root cause:** the hint copies the previous reply as it is. This predates Web Intelligence, which keeps its own replies out of every such reader.
+
+**Shape of a fix:** fence the hint at the producer, as KI-35 did for screen text.
+
+**Status:** open.
+
+---
+
+## KI-85: Three tests can drive the real desktop if a stub misses
+
+**Priority:** Low
+**Discovered:** 2026-12-17, review of Web Intelligence
+
+**Symptom:** `test_6a5_predispatch_gate.py::test_run_procedure_refuses_with_an_empty_grant_set`, five tests in `test_instant_keys.py` and six cases in `test_policy_patterns.py` have no guard against reaching the keyboard or mouse when a stub does not intercept.
+
+**Shape of a fix:** make each inert for the whole file (see `.claude/rules/testing.md`, "A stub that does not intercept"), or mark it `live_automation`.
+
+**Status:** open. Agents were told to skip them; run them only on an idle machine.
+
+---
+
+## KI-86: A Web Intelligence question needs "this page", "this game" or the feature's name
+
+**Priority:** Low
+**Discovered:** 2026-12-20, live test of Web Intelligence
+
+**Symptom:** "why does the cost go up?" with a tab watched goes to the classifier, which treats it as a web search.
+
+**Root cause:** the classifier cannot know a tab is being watched. A sentence is recognised in code only when it asks why, how or where something is worked out, says "this page", "this game", "this site", "this tab" or names the feature, and a watch is running (a page, site or tab wording is answered even with nothing watched).
+
+**Shape of a fix:** pass the classifier a one-line hint while a watch is running, as it already gets the active topic.
+
+**Status:** open.
+
+---
+
+## KI-87: Small gaps in the Web Intelligence cards
+
+**Priority:** Low
+**Discovered:** 2026-12-20, review of Web Intelligence
+
+**Symptom:** closing the pieces card leaves the yes/no question on screen until it lapses (a yes then sends nothing); **See card** opens only the newest private card; the address scrub's remaining gaps are listed in `tests/test_web_intelligence_gate.py` (`test_what_the_address_scrub_still_lets_through`).
+
+**Status:** open. None sends anything without a yes.
+
+---
+
+## KI-88: Three small faults in the Drover connection code
+
+**Priority:** Low
+**Discovered:** 2026-12-17, review of Web Intelligence
+
+**Symptom:** a token compare that can raise on non-ASCII input (`extension_ws.py`), an unguarded `first.get` on a first frame that is not an object (`app.py`), and comments that still describe the code before the second socket existed.
+
+**Status:** open. Found while reading the shared handshake; Drover itself is unchanged.
