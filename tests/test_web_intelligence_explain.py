@@ -1032,6 +1032,23 @@ def test_a_place_is_not_public_unless_the_add_on_said_exactly_true():
     assert gate.Place(name="a.js", line=1, column=1, snippet="x", reason=None).public is False
 
 
+def test_a_question_is_cut_before_it_is_scrubbed():
+    """The scrub has a slow shape (`-a.-a.`), quadratic in what it is given;
+    the question is cut to its length first, so a long one costs no more
+    than a short one."""
+    long = "-a." * 20_000
+    start = time.perf_counter()
+    q = ex.clean_question(long)
+    took = time.perf_counter() - start
+    assert took < 0.5, f"{took:.2f}s"
+    assert len(q) <= ex.QUESTION_CHARS
+
+
+def test_a_cut_question_still_has_no_address():
+    q = ex.clean_question("why " + "x" * (ex.QUESTION_CHARS - 20) + " https://evil.example/k?t=S")
+    assert "evil" not in q and "t=S" not in q
+
+
 def test_an_explaining_model_that_cannot_be_reached_says_so(addon, models, cards):
     """Its sentinel is "the model is down", never an explanation, and never
     "it doesn't explain it"."""

@@ -142,11 +142,15 @@ _CONTROL = re.compile(r"[\x00-\x1f\x7f\u2028\u2029]")
 
 
 def clean_question(text: object) -> str:
-    """The person's words, as sent: one line, capped, no addresses."""
+    """The person's words, as sent: one line, capped, no addresses.
+
+    Cut before it is scrubbed: the scrub's cost grows with what it is given,
+    and a question is bounded only here. An address cut short is still
+    scrubbed as far as it goes."""
     if not isinstance(text, str):
         return ""
-    one_line = " ".join(_CONTROL.sub(" ", text).split())
-    return gate.without_addresses(one_line)[:QUESTION_CHARS].strip()
+    one_line = " ".join(_CONTROL.sub(" ", text[:4 * QUESTION_CHARS]).split())
+    return gate.without_addresses(one_line[:QUESTION_CHARS])[:QUESTION_CHARS].strip()
 
 
 def parse_terms(raw: object, tried: "list[tuple[str, ...]]") -> "tuple[str, ...]":
