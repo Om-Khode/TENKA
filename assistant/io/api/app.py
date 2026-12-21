@@ -843,8 +843,8 @@ def create_app(runtime: StudioRuntime, vault: TokenVault, *,
 
     # ─── the Web Intelligence add-on's socket ───────────────────────────
     # The second add-on door, closed the same way: no capability, its own
-    # listener, its own token in the `hello` frame. The session itself lives
-    # in `webintel_ws.py`.
+    # listener, its own token, proved by both sides and never sent. The
+    # session itself lives in `webintel_ws.py`.
     @app.websocket("/webintel")
     async def webintel(websocket: WebSocket) -> None:
         from .webintel_ws import serve_session

@@ -147,12 +147,26 @@ def _connect(port: int):
 
 
 async def _say_hello(sock, token: str) -> None:
+    """Hello, then the proof made with `token`, whether or not the server's
+    proof checked out: what is pinned here is what the server does with it.
+    The next frame received is the server's verdict."""
+    import hashlib
+    import hmac
+
+    client_nonce = "ab" * proto.Proof.NONCE_BYTES
     await sock.send(json.dumps({
         "type": proto.Frame.HELLO,
         "protocolVersion": proto.PROTOCOL_VERSION,
-        "token": token,
-        "browser": "firefox",
         "extensionVersion": "0.1.0",
+        "nonce": client_nonce,
+    }))
+    challenge = await _receive(sock)
+    assert challenge["type"] == proto.Frame.CHALLENGE, challenge
+    message = (f"{proto.Proof.CLIENT_LABEL}\n{client_nonce}\n"
+               f"{challenge['nonce']}").encode()
+    await sock.send(json.dumps({
+        "type": proto.Frame.PROOF,
+        "proof": hmac.new(token.encode(), message, hashlib.sha256).hexdigest(),
     }))
 
 
