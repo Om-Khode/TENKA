@@ -2285,16 +2285,19 @@ async def _turn_pipeline(source: str, transcription: str, bridge: UnityBridge,
             # Web Intelligence's own sentences (`automation/web_intelligence/
             # route.py`): "forget what you sent" before the memory rules can
             # take it, and a question about the watched tab before the
-            # classifier, which cannot know one is being watched.
+            # classifier, which cannot know one is being watched. Only at this
+            # machine: whether one is taken says whether a watch is running.
             from .automation.web_intelligence import route as _webintel_route
             from .intent import IntentResult
-            if _webintel_route.forgets_sent(intent_input):
+            if _webintel_route.forgets_sent(intent_input,
+                                            at_this_machine=at_this_machine):
                 _regex_result = IntentResult(
                     intent="web_intelligence", response=transcription,
                     params={"mode": "forget_sent"})
             else:
                 _regex_result = regex_router.pre_route(intent_input)
-            if not _regex_result and await _webintel_route.claims(intent_input):
+            if not _regex_result and await _webintel_route.claims(
+                    intent_input, at_this_machine=at_this_machine):
                 _regex_result = IntentResult(
                     intent="web_intelligence", response=transcription,
                     params={"mode": "explain", "question": intent_input})
