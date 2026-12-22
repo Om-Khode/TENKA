@@ -273,13 +273,28 @@ def _said_name(p: gate.Place) -> str:
     return p.name or "a file whose name I kept back"
 
 
+def locations(places: "tuple[gate.Place, ...]") -> "list[str]":
+    """Each place the reply can name, once: what is said (a name, or the same
+    words for every private file) and the line. Several places on one line --
+    one minified line holds many -- are one location, in the order found."""
+    said: "list[str]" = []
+    for p in places:
+        text = f"{_said_name(p)}, line {p.line}"
+        if text not in said:
+            said.append(text)
+    return said
+
+
 def where(places: "tuple[gate.Place, ...]") -> str:
     """Where it is, from the add-on's results only. The reply is spoken, so
-    only a public file is named; the rest are on the private card."""
-    said = [f"{_said_name(p)}, line {p.line}" for p in places[:REPLY_PLACES]]
+    only a public file is named; the rest are on the private card. At most
+    `REPLY_PLACES` distinct locations are named, and "N more" counts the
+    distinct ones that are not."""
+    every = locations(places)
+    said = every[:REPLY_PLACES]
     if not said:
         return ""
-    more = len(places) - len(said)
+    more = len(every) - len(said)
     text = said[0] if len(said) == 1 else ", ".join(said[:-1]) + " and " + said[-1]
     tail = f", and {more} more" if more > 0 else ""
     return f"It's in {text}{tail}."

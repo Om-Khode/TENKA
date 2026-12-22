@@ -1095,6 +1095,41 @@ def test_where_names_only_a_public_file_aloud(public):
     assert (ex.PRIVATE_FILE in said) is not public
 
 
+def _at(name, line, column=1, public=True):
+    return gate.Place(name=name, line=line, column=column, snippet="x", reason=None,
+                      public=public)
+
+
+def test_where_names_each_file_and_line_once():
+    """Three places on one minified line are one location, however many columns."""
+    said = ex.where((_at("app.js", 9, 39122), _at("app.js", 9, 39626),
+                     _at("app.js", 9, 39977)))
+    assert said == "It's in app.js, line 9."
+    assert said.count("line 9") == 1 and "more" not in said
+
+
+def test_where_counts_locations_not_places():
+    places = (_at("app.js", 9, 1), _at("app.js", 9, 2), _at("b.js", 2), _at("app.js", 9, 3),
+              _at("c.js", 5), _at("d.js", 8), _at("d.js", 8, 4), _at("e.js", 11))
+    assert ex.REPLY_PLACES == 3
+    # Five locations; three named, in the order they were found, and two not.
+    assert ex.where(places) == "It's in app.js, line 9, b.js, line 2 and c.js, line 5, and 2 more."
+    assert ex.locations(places) == ["app.js, line 9", "b.js, line 2", "c.js, line 5",
+                                    "d.js, line 8", "e.js, line 11"]
+
+
+def test_where_keeps_a_line_of_another_file_or_another_line_of_the_same():
+    said = ex.where((_at("app.js", 9), _at("other.js", 9), _at("app.js", 10)))
+    assert said == "It's in app.js, line 9, other.js, line 9 and app.js, line 10."
+
+
+def test_where_says_one_private_file_once_per_line():
+    """What is said is the same for every private file, so it is one mention."""
+    said = ex.where((_at("a.js", 9, public=False), _at("b.js", 9, public=False),
+                     _at("a.js", 9, 7, public=False), _at("c.js", 4, public=False)))
+    assert said == f"It's in {ex.PRIVATE_FILE}, line 9 and {ex.PRIVATE_FILE}, line 4."
+
+
 def test_a_place_is_not_public_unless_the_add_on_said_exactly_true():
     for value in (None, "true", 1, False):
         raw = result()

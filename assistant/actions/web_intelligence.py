@@ -460,7 +460,7 @@ def _deliver(result) -> str:
     if result.places and _show("Web Intelligence: where it is",
                                _places_card(result.places), DETAILS_CARD):
         from ..automation.web_intelligence import explain as ex
-        if len(result.places) > ex.REPLY_PLACES:
+        if len(ex.locations(result.places)) > ex.REPLY_PLACES:
             return f"{result.reply} {REST_ON_CARD}"
     return result.reply
 

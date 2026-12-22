@@ -497,6 +497,17 @@ def test_where_it_is_says_the_rest_are_on_a_card_only_when_they_are(
     assert not _claims_a_card(hidden) and "2 more" in hidden
 
 
+def test_where_it_is_does_not_say_there_is_more_when_the_places_share_a_line(
+        addon, models, cards):
+    """Five places, two locations: all are named, so nothing is left for the card."""
+    five = [{**result(line=9), "column": 100 * i + 1} for i in range(4)] + [result(line=2)]
+    addon(searches=[found(*five)])
+    shown = explain()
+    assert cards.shown(wi.DETAILS_CARD), "no card"
+    assert not shown.endswith(wi.REST_ON_CARD) and "more" not in shown
+    assert shown.count("line 9") == 1 and shown.count("line 2") == 1
+
+
 def test_what_was_sent_is_not_said_to_be_on_a_card_without_the_notch(
         addon, models, cards):
     addon(searches=[found(result())])
